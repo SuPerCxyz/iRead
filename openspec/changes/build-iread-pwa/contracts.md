@@ -275,7 +275,8 @@ SW预缓存仅包含版本化Shell静态资产和本地安装图标；API、原�
 - 意图状态机：`awaiting-upload → uploading → stored|duplicate|failed|cancelled|expired`。stored/duplicate/cancelled/expired 为终态；failed 的 content 重试从头写临时文件；stored/duplicate 再发 content 返回 409 并提示 GET；无断点续传、无 offset/chunk 提交。
 - 取消：`awaiting-upload`/`uploading`/`failed` 可转 `cancelled` 并清理临时文件，重复取消返回 200；`stored`/`duplicate` 返回 409 `upload_completed`，不得借取消删除原件。取消与最终提交使用同一状态锁/提交检查互斥，取消先赢则不能再 stored，提交先赢则取消 409。
 - 校验限制：ZIP 条目 ≤20,000；总解压量 ≤4 GiB；单条目 ≤1 GiB；`uncompressed > 16 MiB && ratio > 100:1` 拒绝；归档路径 ≤1024 字节且拒绝绝对路径、`..`、盘符和 NUL；图片 ≤1 亿像素且单边 ≤32,767；校验超时 60 秒。EPUB/CBZ 必须通过 ZIP 安全检查，PDF 必须通过结构解析；加密/DRM 的 EPUB/PDF 仍保存原件但标记 `unsupported`，不是 422，也不排 `book.index` 任务。
-- 阶段2格式校验边界：EPUB 需 ZIP 签名、`mimetype` 存在且解压后严格等于 `application/epub+zip`（允许被压缩或不在首个条目，读取上限 64 字节）、`container.xml` 与 OPF 可解析；PDF 需 `%PDF-` 签名且 xref/trailer/页数可解析，无渲染器时封面为 null；CBZ 需 ZIP 安全、图片可按自然序识别且通过像素限制，首图可作为封面来源；任何格式都不得修改或转换原件字节。
+- 阶段2格式校验边界：EPUB 需 ZIP 签名、`mimetype` 存在且解压后严格等于 `application/epub+zip`（允许被压缩或不在首个条目，读取上限 64 字节）、`container.xml` 与 OPF 可解析；PDF 需 `%PDF-` 签名且 xref/trailer/页数可解析；CBZ 需 ZIP 安全、图片可按自然序识别且通过像素限制，首图可作为封面来源；任何格式都不得修改或转换原件字节。
+- PDF 首屏封面（阶段10）：`IREAD_PDF_COVER=auto`（默认）时用 `pdftoppm -f 1 -l 1 -jpeg -r 80 -scale-to 800 -singlefile` 渲染第一页，5 秒预算，输出 ≤10 MiB，临时文件随机命名于容器 tmp，以非 root 执行，不接受任何客户端渲染参数；渲染失败/超时/工具缺失只 WARN，封面保持 `null` 且 `extraction_status` 仍可为 `ok`。`off` 完全跳过渲染。封面仍走既有 grid 400×600 / detail 800×1200 JPEG 派生与 `covers/<bookId>/<indexVersion>/` 路径。
 - CBR 阶段2只验证 RAR4/RAR5 签名与文件大小；通过后保存原件并标记 `unsupported`，不创建 `book.index` 任务、不做深度 RAR 解析、不生成页面、不宣称可读。深度 RAR 解析和漫画阅读属于阶段6。
 - 上传/校验错误使用第1节统一包络：413 `payload_too_large`；扩展名、声明媒体类型或请求形态不受支持为 415 `unsupported_media_type`；允许格式的内容签名不符、容器损坏或安全校验失败为 422 `invalid_file`，`details.reason` 仅限 `server/internal/formats` 已定义的白名单：`mime_mismatch`、`empty_file`、`corrupt_container`、`encrypted_archive`、`archive_path_traversal`、`archive_symlink`、`archive_entry_limit`、`archive_uncompressed_limit`、`archive_compression_ratio`、`image_pixel_limit`、`pdf_encrypted`、`parser_timeout`。`extension_not_allowed` 由上传层映射为 415，不出现在 422；未知 reason 不得由实现临时扩展。422 校验失败必须把同一 reason 写入 `upload_intents.error_reason`，记录不含内容/绝对路径的 WARN 日志，并在 GET UploadDTO 的 `error.reason` 中返回；重试、取消、提交或转为其他失败时清空该字段，旧记录 NULL 必须可读。
 
@@ -285,6 +286,20 @@ SW预缓存仅包含版本化Shell静态资产和本地安装图标；API、原�
 - 端点要求有效会话并校验书籍归属；只服务已索引且 `v` 等于当前 `books.index_version` 的派生封面。旧 `v` 返回 404 `not_found`，不得回退到新版本或原图；无封面/尚未提取时返回 404，`BookDTO.cover` 为 `null`。
 - 响应使用强 ETag 和 `If-None-Match`：命中返回 304 无 body；成功响应 `Cache-Control: private, no-cache`，不得进入公共缓存或静态目录。封面是受限派生资源，原图不得直接作为书架缩略图。
 - 阶段2 `readingCapabilities.canRead=false`、`unavailableReason='reader_not_available'`，即使书籍状态为 `ready` 也不得显示“开始阅读”或伪装阅读器已接入。
+
+### 13.4.1 在线元数据抓取（阶段10）
+
+- 目标：上传索引完成后可自动补全缺失元数据与封面；无网络、无 API key 或 provider 限流时只降级，不改变本地元数据与 `ready` 状态，不把索引任务标为失败。
+- 内置 provider：`google`（Google Books Volumes，免 key 有配额，`IREAD_GOOGLE_BOOKS_KEY` 可选）、`openlibrary`（搜索与 `/isbn/{isbn}.json`，免 key）、`douban`（`/isbn/{isbn}/` HTML 白名单解析，默认关闭，`IREAD_DOUBAN_ENABLED=1` 开启）。启用顺序由 `IREAD_METADATA_PROVIDERS` 决定，未知名称启动失败；`IREAD_METADATA_AUTO=on|off` 默认 `on`。
+- 预算：单 provider 请求 8 秒，整轮 15 秒；自动抓取使用独立 20 秒预算，不继承索引任务取消。单 provider 失败不影响其他 provider，失败只记录 source 名，不记录 URL、认证头或 key。
+- 只填空字段：抓取与 `apply` 都只在 `book_metadata` 目标字段为 `NULL`/空白、`authors_json` 为空数组时写入；`books.display_title` 仅在 `display_title_user_set=0` 且本地 `metadata.title` 仍为空（即显示名来自文件名 fallback）时升级为正式书名。用户 `PATCH /books/{bookId}` 后 `display_title_user_set=1`，在线元数据永不覆盖。
+- 文件名 fallback 清洗：去扩展名、`(z-library.sk, 1lib.sk, z-lib.sk)`/`(z-lib.org)` 等来源标记、前导 `\d+-` 序号、重复空白，以及仅当与 `authors` 匹配时的结尾 `(作者)`；保留书名主体与系列括号，不覆盖用户改名。
+- 外部 provider：`metadata_providers` 存 `{name,baseUrl,authHeader,authValue,enabled,priority,allowPrivate}`；`authValue` 只写不读，任何响应只返回 `hasAuthValue`，日志不记录。契约 `GET {baseUrl}/search?title=&author=&isbn=` → `{"results":[Candidate...]}`，可选 `GET {baseUrl}/isbn/{isbn}` → 单个 Candidate。默认拒绝 localhost/私网/链路本地/云元数据（含 `169.254.169.254`），只有 `allowPrivate=true` 的源才允许内网主机；封面下载必须与允许私网的源同主机才放宽，其余一律严格白名单。
+- 字段来源优先级：`GET/PUT /api/v1/metadata/field-priority` 存 `{title,author,cover,series}` 的来源顺序，仅用于候选排序配置；实际写入仍遵循“只填缺失字段”。
+- 缓存：`metadata_cache(query_key,source,response_json,fetched_at)`，默认 7 天；键只含规范化 ISBN/标题/作者与 provider 名，不含 key。缓存命中不访问网络。
+- 端点：`POST /books/{id}/metadata/refresh`（抓取并只填空字段，返回 `filledFields/coverFilled/metadataSource/coverSource/fetchedAt/failedSources/candidateCount`）、`GET /books/{id}/metadata/candidates?q=`、`POST /books/{id}/metadata/apply`（只写显式给出的字段）、`GET/POST/PUT/DELETE /api/v1/metadata-providers`（别名 `/api/v1/metadata/providers`）。
+- 封面下载：仅 `http/https`、≤10 MiB、10 秒超时、通过 SSRF 校验、必须可解码为图片；写入与索引相同的 grid/detail 派生路径，`cover_resource_id` 仍为 `cover:<indexVersion>`，不递增 `books.index_version`，不影响阅读器 manifest 版本语义。已有封面时不再写入。
+- 失败语义：provider 全失败或无网时 `refresh` 仍返回 200，`filledFields=[]`、`failedSources` 列出实际失败源，本地元数据与 `ready` 不变；非法/被 SSRF 拒绝的 `baseUrl` 或 `coverUrl` 返回 422 `invalid_request`（`details.reason=blocked_url`）。
 
 ### 13.5 后台任务状态机
 
@@ -383,3 +398,52 @@ SW预缓存仅包含版本化Shell静态资产和本地安装图标；API、原�
 
 
 补充内部读取元数据：PDF清单总页数为0仅表示索引时未知，ReaderShell可在当前引擎ready后读取正式getPageCount，按engine/bookId/fileVersion所有权解析UI导航和locator，不回写HTTP/SQLite；换书、换版本或旧mount迟到结果不得覆盖当前文档。Slider标签接线限reader私有Root-ref适配，官方组件及模板守卫保持原样。
+
+## 阶段9阅读统计与书架实现决策
+
+本节补充上文第1、6、8节，冻结 `0006_reading_stats_shelves.sql` 的数据边界与 HTTP 形状；产品行为以 `specs/reading-stats-shelves/spec.md` 为准。服务端只保存客户端上报的阅读会话并聚合，不采集心跳、不回溯历史、不伪造时长。
+
+### 15.1 迁移与约束
+
+- `0006_reading_stats_shelves.sql` 只新增表与 `book_metadata` 列，不改写 `0001`–`0005`；`ALTER TABLE book_metadata ADD COLUMN series TEXT NULL / series_index REAL NULL CHECK(series_index IS NULL OR series_index >= 0)`，旧行保持 `NULL`，`created_at/updated_at` 等既有数据不变。
+- `reading_sessions`：`session_id` 为 32 位 hex 主键；`profile IN ('web','mobile')`；`duration_seconds` 限 0–1800；`book_id` 级联删除；索引 `(started_at)` 与 `(book_id, started_at DESC)`。
+- `collections`：`collection_id` 为 32 位 hex 主键；`name` 长度 1–100（服务端 trim 后校验）；`sort_order` 默认 0；索引 `(sort_order, created_at, collection_id)`。
+- `collection_books`：主键 `(collection_id, book_id)`，两侧均级联删除；`position` 默认 0，`added_at` 为 UTC；索引 `(book_id, collection_id)` 支撑书籍侧反查。
+- `smart_scopes`：本期只建表（`scope_id/name/rule_json/sort_order/created_at/updated_at`），内置六类规则写死在 store，不读写该表；后续自定义规则编辑器再启用。
+- `reading_goals`：`year` 主键（1970–9999），`target_books` 限 0–100000；`targetBooks=0` 表示清除目标（删除行）。这是本期年度目标的持久化来源，不塞进 `app_settings`。
+- `Store.Check` 增加五张新表；健康检查仍只返回通用存储错误，不暴露表结构或 SQL。
+
+### 15.2 阅读会话与会话校验
+
+- `POST /api/v1/reading/sessions`，JSON `{bookId,profile,startedAt,endedAt,durationSeconds,pagesDelta?}`；成功 `201 {data:{sessionId,bookId,profile,startedAt,endedAt,durationSeconds,pagesDelta,createdAt}}`。
+- 认证 + CSRF/Origin 必须有；`bookId` 非 32 位 hex 或不存在 → 404；`profile` 非 `web|mobile` → 422；时间非 RFC3339 → 422；`endedAt <= startedAt` → 422；`durationSeconds` 不在 0–1800 → 422；未知 JSON 字段/类型不符 → 422；JSON 语法错误 → 400；非 JSON Content-Type → 415；超过 64 KiB → 413。错误 `details` 只含 `field`/`reason`，不含 SQL 或表名。
+- `sessionId` 与 `createdAt` 由服务端生成；客户端不能指定。服务端不因会话重叠或重复提交做去重，本期不提供幂等键。
+
+### 15.3 统计口径与连续天数
+
+- `GET /api/v1/reading/stats?range=week|month|year&tz=<IANA>`，认证后返回 `{readingDays,totalSeconds,currentStreak,longestStreak,finishedBooks,inProgressBooks,byDay:[{date,seconds}],byBook:[{bookId,title,seconds}],yearGoal:null|{target,finished,percent},range,tz}`；`range` 默认 `week`，`tz` 默认 `Asia/Shanghai`，非法值分别 400。
+- 区间为本地自然周（周一 00:00）/自然月/自然年至今；`byDay` 只含区间内有会话的日期，`date` 为本地 `YYYY-MM-DD`，`seconds` 为区间内时长之和。`byBook` 按区间时长降序，最多 10 本，标题取 `books.display_title`。
+- `readingDays` 只统计区间内有正时长会话的本地日期数，不等于连续天数；`totalSeconds` 只含区间内会话。`durationSeconds=0` 的会话可保存（页数变化审计）但不计入阅读天数、时长与连续天数。`currentStreak/longestStreak` 基于全部历史会话的本地日期集合计算：今天有会话则从今天倒数，否则从昨天开始（当天结束前不中断）；`longestStreak` 取历史最长连续段。
+- `finishedBooks/inProgressBooks` 是实时书架口径（全量，不按区间）：`finished` 与内置 scope 相同的进度判定（`progressPercent >= 99.5`，或 PDF/漫画 locator 页到达 `page_count`）；`inProgress` 为有进度且未完成。
+- `yearGoal` 使用 `reading_goals` 当年目标；未设置或 `target=0` 返回 `null`。`finished` 使用 `reading_progress.updated_at` 落在当年的已完成书籍数（进度表无独立完成时间，这是本期已知近似，README 与契约同时说明）；`percent` 四舍五入为整数，可能超过 100。
+- 历史统计不补：升级前的阅读行为没有会话行，因此不计入任何时长/连续天数。
+
+### 15.4 书架与智能范围
+
+- `GET /api/v1/shelves` → `{system:[{key,label,count}]×6, collections:[CollectionDTO], series:[{name,count}]}`；`system` 顺序固定为 `reading/unread/finished/recent/quick/metadata_missing`，count 为实时联表统计。
+- 内置规则：`reading` = 有进度且 `0 < progressPercent < 99.5` 且未完成；`unread` = 无进度或 `progressPercent = 0`；`finished` = 同完成表达式；`recent` = `books.created_at` 在最近 30 天内；`quick` = `page_count BETWEEN 1 AND 300`，或页数未知/为 0 且 `byte_size < 5 MiB`；`metadata_missing` = 无封面 `cover_resource_id`，或 `authors_json` 为空数组/空串，或 `series` 为 `NULL`/空白。
+- `GET/POST /api/v1/collections`、`GET/PATCH/DELETE /api/v1/collections/{id}`：`CollectionDTO={collectionId,name,description,icon,color,sortOrder,bookCount,createdAt,updatedAt}`；`name` 去空白后 1–100 字符，空/超长/含 NUL → 422；空 PATCH 视为无变化并返回当前记录；未知 ID → 404；DELETE 成功 204 且级联清归属，不删除书籍。
+- `PUT /api/v1/collections/{id}/books`，JSON `{add?:[],remove?:[],order?:[]}`，单事务执行且全部幂等：重复 add 不改变已有 position；order 只更新已存在归属的 position；remove 不存在视为成功；任一书/收藏不存在 → 404 并整体回滚。成功 `200 {collectionId,bookIds:[...]}`，数组按 position/added_at/book_id 排序。
+- `GET/PUT /api/v1/books/{bookId}/collections`：GET 返回 `{bookId,collections:[...]}`；PUT `{collectionIds:[...]}` 用给定集合替换归属（幂等，保留已有 position），未知书籍或收藏 → 404。
+- `GET /api/v1/books` 在既有 `q/format/readingState/sort/cursor/limit` 之外增加 `collection={id}`、`scope={key}`、`series={name}`，可与搜索/格式/排序/分页组合；非法 `scope` → 400，非法/未知 `collection` → 404（保持与收藏资源一致），空或超 200 字符的 `series` → 400。游标 payload 绑定新增三项，任一变化返回 400 要求重置游标。
+
+### 15.5 系列与作者聚合
+
+- 索引任务写入 `book_metadata.series/series_index`：EPUB 优先 `calibre:series` + `calibre:series_index`，其次 EPUB3 `belongs-to-collection`（`collection-type=series` 时）与 `group-position`；CBZ/CBR 按原始文件名解析 `第N卷/册/集/部`、`Vol./Volume N`、`#N`，去掉卷号后的文本作为系列名，纯卷号文件名不生成数字系列；PDF 本期不提取（保持 `NULL`）。
+- 系列名为 trim 后 ≤200 字符；无系列时保持 `NULL`，不进入 `GET /api/v1/series` 与 `?series=` 过滤，也不因无系列被标记索引失败。
+- `GET /api/v1/series` → `{items:[{name,count}],total}`，按系列名不区分大小写升序；`GET /api/v1/authors` → `{items:[{name,count}],total}`，通过 `json_each` 展开 `authors_json`，空作者不计入。
+
+### 15.6 年度目标
+
+- `GET /api/v1/reading/goals?year=YYYY`：有记录返回 `{year,targetBooks,updatedAt}`，无记录返回 `{data:null}`；`year` 缺省为服务端默认时区的当年，非法 → 400。
+- `PUT /api/v1/reading/goals`，JSON `{year,targetBooks}`：`year` 1970–9999、`targetBooks` 0–100000，越界/缺失 → 422；`targetBooks=0` 删除目标并返回 `{year,targetBooks:0}`。写操作需 CSRF。

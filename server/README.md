@@ -13,6 +13,8 @@ Go 标准库 HTTP 服务、SQLite 持久化、单管理员认证/会话/CSRF、�
 
 本 README 只描述 Server 的运行、API 与边界，不重复声明 Web/容器/QA 的完整结果。
 
+在线元数据抓取为可选增强：内置 Google Books 与 Open Library 均免 key，豆瓣默认关闭。当前开发环境实测 Google Books 返回 `429`、Open Library 返回 `000`（DNS/连接不可达）、豆瓣 `301`，因此真实外网抓取未在本机验证；无网路径由 `httptest` mock 与单测覆盖，失败时保留本地元数据、不阻断索引。
+
 ## 环境要求
 
 - Go 1.26.x（本仓库验证版本 1.26.8）
@@ -55,6 +57,11 @@ go build -ldflags "-X main.version=1.2.3" -o iread ./cmd/iread
 | `IREAD_LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `IREAD_LOG_FORMAT` | `text` | `text`/`json` |
 | `IREAD_INDEX_WORKERS` | `1` | 阶段2索引 worker 数；上限固定为 1，非法/越界值收敛为 1 |
+| `IREAD_PDF_COVER` | `auto` | PDF 首屏封面：`auto` 用 `pdftoppm` 渲染第一页（工具缺失/失败/超时只 WARN，不阻断索引）；`off` 完全跳过 |
+| `IREAD_METADATA_AUTO` | `on` | 索引完成且书籍 `ready` 后异步抓取在线元数据；失败只记录，不改变本地元数据 |
+| `IREAD_METADATA_PROVIDERS` | `google,openlibrary` | 内置 provider 启用顺序；仅支持 `google/openlibrary/douban`，未知值启动失败 |
+| `IREAD_GOOGLE_BOOKS_KEY` | 空 | 可选 Google Books API key；未设置时走免 key 配额，不写入日志 |
+| `IREAD_DOUBAN_ENABLED` | `0` | 是否启用豆瓣 provider（HTML 解析，默认关闭） |
 
 启动时会将路径转为绝对路径并清理，创建三个存储目录（权限 `0750`），再写入临时文件验证可写。三个存储目录与 `IREAD_WEB_DIR` 规范化并解析符号链接后不得相同或相互包含（含父子关系）；`IREAD_WEB_DIR` 必须存在、不得为 `/`，并通过 `os.Stat`/`os.SameFile` 检查是否与存储目录指向同一底层目录（含 bind mount）。配置或数据库初始化失败会输出错误并以非零状态退出，不会静默换目录。Web 目录内缺少或清空 `index.html` 时，客户端路由统一 404，健康检查返回 503。
 
@@ -134,9 +141,16 @@ Cookie 与有效期：
 - `POST /api/v1/tasks/{taskId}/retry`、`POST /api/v1/tasks/{taskId}/cancel`：JSON `{baseRevision}`；重试/取消受 revision 与状态机约束，成功分别返回 `202`。`book.index` 重试会把书籍重新置为 `indexing`；`cache.clear`（`bookId=null`）重试只重排任务，不写书籍或元数据状态。
 - `GET /api/v1/cache/usage`：服务端阅读派生缓存真实用量 `{derivedBytes,entries,byKind:{covers:{bytes,entries},comic:{bytes,entries}},task:null|TaskDTO}`。只遍历 `cache/covers/**` 与 `cache/comic/**` 的普通文件，不跟随符号链接，不计入原件或 SQLite；`task` 为最近一次 `cache.clear` 任务。
 - `POST /api/v1/cache/clear`：JSON `{scope:"reading-derived"}` + CSRF，成功 `202 {taskId}`。已有 queued/running 的 `cache.clear` 时返回同一任务（幂等），终态后再次请求创建新任务。清理范围仅限上述派生目录，绝不删除 books/db、原件、阅读进度、书签、单书偏好或全局设置；部分失败以 `cache_clear_failed`、`retryable=true` 反映，可通过 `POST /api/v1/tasks/{taskId}/retry` 重试同一任务，也可重新发起清理。`CacheHandlers.RegisterCacheRoutes` 负责注册这两个路由，由 Server 集成层接入。
+- 在线元数据（新增，全部要求有效会话；写操作需要 `X-CSRF-Token`）：
+  - `POST /api/v1/books/{bookId}/metadata/refresh`：按当前元数据（ISBN 优先，其次 title+author）抓取候选，只补写空白字段。响应 `{bookId,filledFields,coverFilled,metadataSource,coverSource,fetchedAt,failedSources,candidateCount}`。无候选时 `filledFields=[]` 且 `fetchedAt` 仍更新；上游全部失败时返回 200 并只列 `failedSources`，本地元数据不变。
+  - `GET /api/v1/books/{bookId}/metadata/candidates?q=`：返回 `{candidates:[{title,subtitle,authors,publisher,publishedAt,language,identifier,series,seriesIndex,coverUrl,source,score}]}`；`q` 为空时用书籍自身 title/author/ISBN。`coverUrl` 只是候选展示值，服务端不会直接把它写入书籍。
+  - `POST /api/v1/books/{bookId}/metadata/apply`：JSON `{source,title,subtitle,authors,publisher,publishedAt,language,identifier,series,seriesIndex,coverUrl,applyTitleToDisplay}`。只写请求中显式给出的字段，且只填空字段；`applyTitleToDisplay` 默认 `false`，即使为 `true` 也不会覆盖用户通过 `PATCH` 改过的显示书名。封面地址必须通过 SSRF 校验与图片解码。
+  - `GET/POST /api/v1/metadata-providers`、`PUT/DELETE /api/v1/metadata-providers/{id}`（`/api/v1/metadata/providers` 为同组别名）：外部源 `{name,baseUrl,authHeader,authValue,enabled,priority,allowPrivate}`。`authValue` 只写不读，响应仅返回 `hasAuthValue`；`baseUrl` 默认拒绝 localhost/私网/链路本地/云元数据，只有 `allowPrivate=true` 才允许内网地址。外部源契约：`GET {baseUrl}/search?title=&author=&isbn=` 返回 `{"results":[Candidate...]}`；可选 `GET {baseUrl}/isbn/{isbn}` 返回单个 Candidate。
+  - `GET/PUT /api/v1/metadata/field-priority`：`{priority:{title:[source...],author:[...],cover:[...],series:[...]}}`，字段名受限，来源去重；只影响候选选择顺序的配置，不改变“只填空字段”。
+- 元数据候选缓存写入 `metadata_cache(query_key,source,response_json,fetched_at)`，读取有效期默认 7 天，低频维护删除超过 30 天的行；缓存键只含规范化查询与 provider 名，不含 key。索引完成后的自动抓取独立预算 20s，单 provider 8s、整轮 15s；无网络时 provider 失败只记录，不影响 `ready`。`field-priority` 只决定候选选择顺序（按 `title/author/cover/series` 的来源顺序选首个匹配候选），实际写入仍严格只填空白字段。重索引时若新提取结果缺少某可选字段，会保留既有值，不清空在线补全或用户 apply 的内容。
 - manifest、阅读资源、进度、书签与阅读设置路由见下一节；未知子路径仍返回 JSON 404。
 
-上传成功后的任务由 SQLite 队列 + 单 worker 执行；worker 空闲时按 1 秒轮询并接受任务重试/取消的即时唤醒。`book.index` 阶段为 metadata → toc → cover → finalize，封面写入 `<IREAD_CACHE_DIR>/covers/<bookId>/<indexVersion>/`，失败不阻塞书籍进入 `ready`，以 `partial` 反映提取不完整。EPUB 的 `META-INF/encryption.xml` 只在声明内容加密或未知算法时标记不可读；IDPF/Adobe 字体混淆不阻止元数据、目录和封面提取。CBR 索引直接调用 C6 漫画解析器构建 manifest：`page_count` 与自然排序页列表来自真实 RAR4/RAR5 解析（含固实归档），TOC 固定为空数组，封面取自然排序首图的 screen 派生图再生成 grid/detail；索引成功写 `ready` 并递增 `index_version`，原件字节不变。加密、多卷、不安全路径/链接、归档预算超限、损坏和解析超时分别以 `encrypted_archive`、`unsupported_archive`、`unsafe_archive`、`archive_limit`、`invalid_archive`、`parser_timeout` 失败，书籍落到 `error` 且不写页数或封面；其中仅 `parser_timeout` 与原件暂时不可用（`file_unavailable`）允许重试。漫画解析使用 C6 的 60 秒单次预算并继承任务级 timeout/cancel，失败任务不会卡住后续队列。`cache.clear` 与 `book.index` 共用同一 FIFO 队列串行执行，进度阶段为 `clear → done`，不会删除派生目录之外的内容。worker 启动时及每 24 小时低频清理超过 30 天的进度幂等记录（每书仍保留最近 200 条）、过期上传意图和终态旧任务；每本书/每种任务的最新任务始终保留。
+上传成功后的任务由 SQLite 队列 + 单 worker 执行；worker 空闲时按 1 秒轮询并接受任务重试/取消的即时唤醒。`book.index` 阶段为 metadata → toc → cover → finalize，封面写入 `<IREAD_CACHE_DIR>/covers/<bookId>/<indexVersion>/`，失败不阻塞书籍进入 `ready`，以 `partial` 反映提取不完整。PDF 在 `IREAD_PDF_COVER=auto` 时用容器内 `pdftoppm -f 1 -l 1 -jpeg -r 80 -scale-to 800` 渲染首屏（5s 预算、输出 ≤10 MiB、临时文件随机命名并写入容器 tmp、子进程不继承敏感环境）；渲染失败/超时/工具缺失只 WARN，封面保持 `null` 且 `extraction_status` 仍为 `ok`，因为元数据与页数完整。EPUB 的 `META-INF/encryption.xml` 只在声明内容加密或未知算法时标记不可读；IDPF/Adobe 字体混淆不阻止元数据、目录和封面提取。CBR 索引直接调用 C6 漫画解析器构建 manifest：`page_count` 与自然排序页列表来自真实 RAR4/RAR5 解析（含固实归档），TOC 固定为空数组，封面取自然排序首图的 screen 派生图再生成 grid/detail；索引成功写 `ready` 并递增 `index_version`，原件字节不变。加密、多卷、不安全路径/链接、归档预算超限、损坏和解析超时分别以 `encrypted_archive`、`unsupported_archive`、`unsafe_archive`、`archive_limit`、`invalid_archive`、`parser_timeout` 失败，书籍落到 `error` 且不写页数或封面；其中仅 `parser_timeout` 与原件暂时不可用（`file_unavailable`）允许重试。漫画解析使用 C6 的 60 秒单次预算并继承任务级 timeout/cancel，失败任务不会卡住后续队列。`cache.clear` 与 `book.index` 共用同一 FIFO 队列串行执行，进度阶段为 `clear → done`，不会删除派生目录之外的内容。worker 启动时及每 24 小时低频清理超过 30 天的进度幂等记录（每书仍保留最近 200 条）、过期上传意图和终态旧任务；每本书/每种任务的最新任务始终保留。
 
 ### 阅读器数据与原件（阶段3–6 Server 部分）
 
@@ -151,6 +165,22 @@ Cookie 与有效期：
 - `GET/PUT /api/v1/books/{bookId}/reader-settings?profile=web|mobile`：单书稀疏覆盖与继承结果；兼容 `/reader-overrides` 旧路径。`profile` 省略默认 `web`，非法值返回 422 `invalid_request`（`details.field=profile`）。单书覆盖按 web/mobile 两套 profile 隔离存储为 `{"schemaVersion":1,"profiles":{...}}`，两 profile 共享同一本书的 revision 与 CAS；PUT 只更新指定 profile，另一个原样保留。旧版顶层 `{reflow,pdf,comic}` 覆盖作为两个 profile 的回退，首次按 profile 写入时复制到两个 profile；旧客户端无 profile 按 web 处理。未知字段、`null`、旧 `fileVersion` 或旧 revision 均明确拒绝，不静默写回。
 - PDF 默认缩放：无任何显式覆盖时 `pdf.zoomMode="manual"`、`manualScale=1.0`（100%），`fieldSources` 标 `built-in`。旧全局或单书 `fit-width` 仍可读取并保留其来源，不自动改写，也不返回 500。
 - 阅读设置颜色：`reflow.background/text/link/selection` 接受 `inherit|auto|template|paper|white|gray|midnight` 或小写 `#rrggbb`。同一请求中同时给出 hex 的 `text`/`background`、`link`/`background`、`selection`/`text` 颜色对必须满足 WCAG 2.1 对比度 ≥4.5:1；不足返回 422 `invalid_request`，`details` 含 `field`、`pair`、`foreground`、`background`、`ratio`、`minimum`。预设名、`inherit` 与未同时给出的继承值不在服务端计算；非法值不写入，读取已持久化的非法值时返回 500 `internal_error`，不会静默应用。
+
+### 阅读统计与书架（阶段9 Server 部分）
+
+迁移 `0006_reading_stats_shelves.sql` 新增 `reading_sessions`、`collections`、`collection_books`、`smart_scopes`、`reading_goals`，并给 `book_metadata` 增加 `series`/`series_index`（`ALTER TABLE ADD COLUMN`，旧行保持 `NULL`）。以下端点均要求有效会话；写操作还需要 `X-CSRF-Token` 与同源校验。**服务端只保存客户端上报的阅读会话并聚合，不采集心跳、不回溯升级前的历史阅读，也不伪造时长**。
+
+- `POST /api/v1/reading/sessions`：JSON `{bookId,profile:"web"|"mobile",startedAt,endedAt,durationSeconds,pagesDelta?}`，成功 `201` 返回含服务端 `sessionId`/`createdAt` 的会话。`durationSeconds` 限 0–1800，`endedAt` 必须晚于 `startedAt`；未知书籍 404，字段/枚举/时间越界 422，语法错误 400，非 JSON 415，超 64 KiB 413。
+- `GET /api/v1/reading/stats?range=week|month|year&tz=Asia/Shanghai`：返回 `{readingDays,totalSeconds,currentStreak,longestStreak,finishedBooks,inProgressBooks,byDay:[{date,seconds}],byBook:[{bookId,title,seconds}],yearGoal:null|{target,finished,percent},range,tz}`。区间为本地自然周（周一起）/月/年至今；`byDay` 用本地日期，`byBook` 按区间时长降序最多 10 本。`durationSeconds=0` 的会话可保存但不计入阅读天数/时长/连续天数。**连续天数基于全部已上报会话的本地日期**：今天有阅读从今天倒数，否则从昨天开始（当天结束前不清零）；`longestStreak` 为历史最长连续段。`finishedBooks/inProgressBooks` 是实时全量书架口径（`progressPercent>=99.5` 或 PDF/漫画页到达 `pageCount` 即已完成）。`tz` 默认 `Asia/Shanghai`，可用 IANA 名称覆盖。
+- `GET/PUT /api/v1/reading/goals`：年度目标存 `reading_goals(year,target_books)`。GET 支持 `?year=`，无记录返回 `{data:null}`；PUT JSON `{year,targetBooks}`，`year` 1970–9999、`targetBooks` 0–100000，`targetBooks=0` 删除目标（首页 widget 显示“设置目标”）。统计响应里的 `yearGoal.finished` 使用 `reading_progress.updated_at` 落在当年的已完成书籍数——进度表没有独立完成时间，这是本期已知近似；`percent` 四舍五入，可能超过 100。
+- `GET /api/v1/shelves`：`{system:[{key,label,count}]×6, collections:[CollectionDTO], series:[{name,count}]}`。`system` 固定顺序 `reading/unread/finished/recent/quick/metadata_missing`，数量实时联表统计。规则：`reading` 有进度且 `0<p<99.5` 未完成；`unread` 无进度或 `p=0`；`finished` 同完成表达式；`recent` 创建于最近 30 天；`quick` `page_count` 为 1–300，或页数未知/为 0 且 `byte_size<5 MiB`；`metadata_missing` 无封面或作者数组为空或系列为空。
+- `GET/POST /api/v1/collections`、`GET/PATCH/DELETE /api/v1/collections/{collectionId}`：`CollectionDTO={collectionId,name,description,icon,color,sortOrder,bookCount,createdAt,updatedAt}`。`name` trim 后 1–100 字符，空/超长/含 NUL 返回 422；未知 ID 404；DELETE 成功 204，级联删除归属但不删除书籍。
+- `PUT /api/v1/collections/{collectionId}/books`：JSON `{add?:[],remove?:[],order?:[]}`，单事务且全部幂等（重复 add 不改变已有 position，remove 不存在视为成功，order 只调整已存在归属）；任一书籍/收藏不存在返回 404 并整体回滚；成功 `200 {collectionId,bookIds}`。
+- `GET/PUT /api/v1/books/{bookId}/collections`：GET 返回 `{bookId,collections}`；PUT `{collectionIds:[...]}` 用给定集合替换归属（幂等、保留已有 position），未知书籍/收藏 404。
+- `GET /api/v1/series`、`GET /api/v1/authors`：`{items:[{name,count}],total}`，按名称不区分大小写升序；作者由 `authors_json` 展开，空作者不计入；没有系列的书籍不进入聚合。
+- `GET /api/v1/books` 新增 `collection={id}`、`scope={key}`、`series={name}`，可与既有 `q/format/readingState/sort/cursor/limit` 组合；非法 `scope` 400，非法/未知 `collection` 404，空或超 200 字符 `series` 400。列表游标绑定这三项，任一变化返回 400 要求重置游标。`ReadingState` 与 `scope` 可组合，但结果取交集，不互相覆盖。
+
+索引任务现在会写入系列：EPUB 优先 `calibre:series`/`calibre:series_index`，其次 EPUB3 `belongs-to-collection`（`collection-type=series`）与 `group-position`；CBZ/CBR 从原始文件名解析 `第N卷/册/集/部`、`Vol./Volume N`、`#N`，去掉卷号后的文本作为系列名，纯卷号文件名不生成数字系列；PDF 本期不提取。系列为空保持 `NULL`，不视为索引失败。`smart_scopes` 表本期只建结构，内置六类范围规则固定为服务端 SQL，后续自定义规则编辑器再启用。
 
 本目录只声明 Server 端点与数据边界；阅读引擎、共享 ReaderShell、搜索与设置编辑器在 `web/`。阶段3–6 前端已由独立 Web E2E 覆盖，阶段8 独立 E2E/Q 尚未收口；未注册端点仍按未实现处理，UI 不得把 manifest 存在当作“阅读器已验收”。
 
@@ -228,6 +258,8 @@ Cookie 与有效期：
   - `0003_library.sql`：`books`、`book_files`、`book_metadata`、`background_tasks`、`upload_intents` 及书库查询/任务/上传索引；含活动任务部分唯一索引。
   - `0004_reader.sql`：`book_manifests`、`reading_progress`、`progress_mutations`、`bookmarks`、`book_reader_overrides` 及进度/书签索引；为 manifest/进度/书签/单书设置提供持久化。
   - `0005_upload_error_reason.sql`：`upload_intents.error_reason TEXT NULL`，保存校验失败的稳定原因；旧行保持 NULL，重试/取消/提交时清空。
+  - `0006_reading_stats_shelves.sql`：`reading_sessions`、`collections`、`collection_books`、`smart_scopes`、`reading_goals` 及统计/收藏索引；`ALTER TABLE book_metadata ADD COLUMN series/series_index`，旧行保持 NULL。
+  - `0007_metadata.sql`：在线元数据来源字段、`books.display_title_user_set`、provider/优先级/缓存表；`series/series_index` 由 `0006` 提供，本迁移不重复添加。
 - 阶段2已在 `0002`/`0003` schema 上接入认证、上传、书库、任务与封面；`0004` 已支撑 manifest、PDF 原件流、进度、书签与阅读设置端点的持久化，不含阅读引擎/前端阅读器（它们在 `web/`）。服务启动时自动执行未登记迁移，旧阶段1数据库升级保留 `app_settings` 及外观数据；阶段3–6的 `0004` 升级保留既有书库/原件/任务数据；`0005` 保留既有上传记录。
 - 新建数据库及其 `-wal`/`-shm` 文件权限收紧到 `0600`；新建存储目录按 `0750` 创建，既有用户卷目录/数据库文件不会被 chmod 改写权限。权限约束仅对本进程首次新建的文件/目录生效。
 - 阶段1为单用户、单进程设计：外观写入使用进程内互斥锁 + SQLite 事务做 compare-and-swap，首次插入使用 `ON CONFLICT DO NOTHING` 后重读返回 409；多个服务进程同时写同一数据库不在阶段1保证范围内。如未来多进程部署，需要重新评估锁与事务策略。
@@ -240,12 +272,21 @@ Cookie 与有效期：
 - 未在本目录：EPUB/PDF/漫画阅读引擎、共享 ReaderShell、搜索与设置编辑器在 `web/`；同仓前端已接入并有独立 Web 测试覆盖，阶段8独立 E2E/Q 未收口。复杂书签管理/高亮仍属后续；已认证的未知 API 仍按 404 处理。
 - 数据边界：`fileVersion` 只保存 64 位小写 SHA-256；当前版本校验、locator 语义校验、`resourceId` URL 生成、`effectiveValues/fieldSources` 解析在 DTO/格式/服务层完成。`book_reader_overrides` 不存 fileVersion，也不复制全局设置。
 - 进度以 `baseRevision` 做 CAS，`clientMutationId + request_hash` 保证重试幂等；同 id 不同请求体为状态冲突。书签按 `(bookId, clientMutationId)` 和 `(bookId, fileVersion, locator_key)` 去重，删除使用 `If-Match` revision。幂等记录每书保留最近 200 条且不超过 30 天，由 `jobs.Manager` 启动时及每日低频触发清理。
-- `Store.Check` 已包含五张阅读器表；健康检查仍只返回通用 `storage_unavailable`，不暴露 SQL、表结构或数据库路径。
+- `Store.Check` 已包含五张阅读器表；健康检查仍只返回通用 `storage_unavailable`，不暴露 SQL、表结构或数据库路径。阶段9的统计/书架表同样在 `Store.Check` 中做可读性检查。
+
+## 阅读统计与书架边界（阶段9 Server 部分）
+
+- 已接入 Server：阅读会话写入与统计聚合、年度目标、书架系统范围计数、收藏 CRUD 与批量归属、书籍侧收藏替换、系列/作者聚合、`GET /books` 的 `collection/scope/series` 组合筛选。
+- 统计只使用升级后上报的 `reading_sessions`，不采集心跳、不回溯历史；没有会话时所有时长/连续天数为 0，不编造数据。
+- `finishedBooks` 与 `yearGoal.finished` 的口径不同：前者是实时书架完成数，后者按 `reading_progress.updated_at` 落在当年近似。进度表没有独立完成时间，这是已知限制；后续若增加完成事件需单独迁移并重算。
+- `smart_scopes` 表已建但本期不读写，内置六类规则固定为服务端 SQL；自定义规则编辑器、跨书库/多用户隔离不在本期范围。
+- 时区默认 `Asia/Shanghai`，可用 `tz` 覆盖；会话时间入库为 UTC，按天聚合与连续天数在 Go 中按目标时区换算，避免 SQLite 固定偏移在夏令时下出错。
 
 ## 阶段2 实现边界
 
 - 已实现：管理员 setup/login/logout、Argon2id 密码散列、数据库会话、预认证上下文、CSRF/Origin 门禁、登录限流、会话过期/撤销/重启持久；两步上传、格式/归档校验、原子保存与重复检测；真实书库分页/详情、受限封面、任务查询/重试/取消；SQLite 持久任务队列与 `book.index` worker。
-- `main.go` 在数据库迁移后先执行书库启动恢复，再启动 `jobs.Manager`，最后启动 HTTP；优雅退出先停止 worker（运行中任务释放回队列），再关闭 HTTP 和数据库。`IREAD_INDEX_WORKERS` 上限为 1。
+- `main.go` 在数据库迁移后先执行书库启动恢复，再启动 `jobs.Manager`，最后启动 HTTP；优雅退出先停止 worker（运行中任务释放回队列），再关闭 HTTP 和数据库。`IREAD_INDEX_WORKERS` 上限为 1。元数据服务同时作为 `jobs.Manager` 的 `MetadataHook`：索引事务提交成功后才异步触发，失败不影响任务终态。
+- 迁移：`0007_metadata.sql` 为 `book_metadata` 增加 `metadata_source/cover_source/metadata_fetched_at`，为 `books` 增加 `display_title_user_set`，并新增 `metadata_providers`、`metadata_field_priority`、`metadata_cache`；`series/series_index` 由 `0006_reading_stats_shelves.sql` 提供，本迁移不重复添加。
 - 上传与 worker 共享 `IREAD_BOOKS_DIR`/`IREAD_CACHE_DIR`；封面 writer 与读取端都使用 `<IREAD_CACHE_DIR>/covers/<bookId>/<indexVersion>/`。漫画页的 screen 派生图写入 `<IREAD_CACHE_DIR>/comic/<bookId>/<fileVersion>/`；`book.index` 的 CBR 索引复用同一 C6 漫画解析器与 screen 档位，任务结束即释放该任务持有的 RAR 会话；Server 关闭时释放漫画 handler 缓存的 RAR 会话。上传成功后任务进入 SQLite 队列，worker 通过 1 秒轮询执行，重试/取消会即时唤醒；worker 同时负责启动及每日的数据库低频清理，失败只记录日志，不阻塞任务队列。
 - `IREAD_PUBLIC_ORIGIN` 已由配置读取并用于同源与 Secure Cookie 判定；默认 `http://127.0.0.1:8080`。HTTPS 部署必须在反向代理终止 TLS，并把该变量设为浏览器实际访问的 `https://...` 来源。
 - 上传 1 GiB、JSON 64 KiB、意图 24 小时、单次空闲 5 分钟/总时限 30 分钟、归档/图片校验等限额属于服务端强制契约（见 `openspec/changes/build-iread-pwa/contracts.md` 阶段2节），不提供放宽限额的环境变量。上传处理已通过 `http.ResponseController` 覆盖全局 15 秒读超时。
