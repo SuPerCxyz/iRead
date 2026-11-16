@@ -166,6 +166,30 @@ export function isInteractiveTarget(target: EventTarget | null): boolean {
   )
 }
 
+/**
+ * 上下方向键/翻屏键的滚动方向：向下为 1，向上为 -1，非滚动键为 0。
+ * Shift+方向键属于键盘扩选，Shift+Space 才是“上一页”。
+ */
+export function readerScrollKeyDirection(event: KeyboardEvent): -1 | 0 | 1 {
+  if ((event.ctrlKey || event.metaKey || event.altKey) && event.key !== " ") {
+    return 0
+  }
+  if (event.shiftKey && event.key !== " ") {
+    return 0
+  }
+  if (event.key === "ArrowDown" || event.key === "PageDown") return 1
+  if (event.key === "ArrowUp" || event.key === "PageUp") return -1
+  if (event.key === " ") return event.shiftKey ? -1 : 1
+  return 0
+}
+
+/** PageDown/PageUp/Space 按整屏推进；方向键只推进很小一段。 */
+export function readerScrollKeyIsScreen(event: KeyboardEvent): boolean {
+  return (
+    event.key === "PageDown" || event.key === "PageUp" || event.key === " "
+  )
+}
+
 export function enginePlaceholderTitle(format: BookFormat | null): string {
   if (format === "epub") {
     return "EPUB 阅读引擎当前不可用"

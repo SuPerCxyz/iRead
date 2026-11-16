@@ -61,6 +61,22 @@ const EPUB_UNAVAILABLE_FEATURES = [
 
 const EPUB_MIN_ZOOM = 0.5
 const EPUB_MAX_ZOOM = 3
+/** 分页模式下滚轮/触控板连续 delta 的合并窗口，避免一次手势连翻多页。 */
+const EPUB_WHEEL_LOCK_MS = 200
+/** 滚动模式到达章节边界后接续跨章的锁，避免一次手势跳多章。 */
+const EPUB_WHEEL_CROSS_CHAPTER_MS = 260
+/** 滚动模式两次滚轮之间视为同一手势的间隔，用于累积平滑滚动目标。 */
+const EPUB_WHEEL_SETTLE_MS = 180
+/** 键盘翻页/滚动的最小步长，防止极小视口下退化成原地不动。 */
+const EPUB_MIN_SCROLL_STEP = 48
+
+const EPUB_SCROLL_KEYS = new Set([
+  "ArrowDown",
+  "ArrowUp",
+  "PageDown",
+  "PageUp",
+  " ",
+])
 
 function clampZoom(value: number): number {
   if (!Number.isFinite(value)) {
@@ -153,6 +169,11 @@ export class EpubEngine implements EpubReaderEngine {
   private navigationQueue: Promise<void> = Promise.resolve()
   private navigationEpoch = 0
   private reflowTimer: number | null = null
+  private wheelLockUntil = 0
+  private wheelAccum = 0
+  private wheelLastAt = 0
+  private wheelTargetTop = 0
+  private hostWheelListener: ((event: WheelEvent) => void) | null = null
   private readonly cache: ReaderCacheRuntime | null
   private prefetchIndex = -1
   private prefetchNextIndex = -1
@@ -251,6 +272,29 @@ export class EpubEngine implements EpubReaderEngine {
     this.zoomLayer = layer
     this.applyZoomTransform()
     this.guardRenderer(view)
+  }
+
+  /**
+   * 滚轮监听挂在阅读宿主上（不含 iframe 内部）。
+   * `wheel` 会从 iframe 冒泡到父文档的宿主，因此分页/滚动两种模式
+   * 都能收到；监听是 passive:false，可按模式 preventDefault。
+   */
+  private bindWheel(): void {
+    const host = this.host
+    if (host === null || this.hostWheelListener !== null) {
+      return
+    }
+    const listener = (event: WheelEvent) => this.handleWheel(event)
+    host.addEventListener("wheel", listener, { passive: false })
+    this.hostWheelListener = listener
+  }
+
+  private unbindWheel(): void {
+    const host = this.host
+    if (host !== null && this.hostWheelListener !== null) {
+      host.removeEventListener("wheel", this.hostWheelListener)
+    }
+    this.hostWheelListener = null
   }
 
   private applyZoomTransform(): void {
@@ -382,7 +426,13 @@ export class EpubEngine implements EpubReaderEngine {
       if (!this.mounted || this.disposed || !input.event.isTrusted) return
       for (const listener of this.contentListeners) listener(input)
     }
-    const keydown = (event: KeyboardEvent) => emit({ kind: "keydown", event, document: doc })
+    const keydown = (event: KeyboardEvent) => {
+      // 导航键在转发前先阻止默认行为，避免 iframe 内插入点移动；
+      // 真正的翻页/滚动由 Shell 统一执行，确保一次按键只触发一次。
+      this.suppressNavigationKeyDefault(event, doc)
+      emit({ kind: "keydown", event, document: doc })
+    }
+    const wheel = (event: WheelEvent) => this.handleWheel(event)
     const pointer = (event: PointerEvent) => {
       const frame = doc.defaultView?.frameElement
       if (frame === null || frame === undefined) return
@@ -480,6 +530,7 @@ export class EpubEngine implements EpubReaderEngine {
     }
     const cleanup = () => {
       doc.removeEventListener("keydown", keydown)
+      doc.removeEventListener("wheel", wheel, { capture: true })
       doc.removeEventListener("pointerdown", pointer)
       doc.removeEventListener("pointermove", pointer)
       doc.removeEventListener("pointerup", pointer)
@@ -497,6 +548,9 @@ export class EpubEngine implements EpubReaderEngine {
     }
     this.contentDocuments.set(doc, { index, cleanup })
     doc.addEventListener("keydown", keydown)
+    // 滚轮在 iframe 内部不冒泡到父文档，必须在内容文档里监听；
+    // 非 passive 才能在分页模式阻止浏览器默认的链接式滚动。
+    doc.addEventListener("wheel", wheel, { passive: false, capture: true })
     doc.addEventListener("pointerdown", pointer)
     doc.addEventListener("pointermove", pointer)
     doc.addEventListener("pointerup", pointer)
@@ -637,6 +691,7 @@ export class EpubEngine implements EpubReaderEngine {
       view.addEventListener("external-link", this.handleExternalLink)
       this.attachViewLayer(view)
       this.applyViewAttributes()
+      this.bindWheel()
       await view.open(this.book)
       if (signal.aborted) {
         throw abortError()
@@ -676,6 +731,7 @@ export class EpubEngine implements EpubReaderEngine {
 
   unmount(): void {
     this.mounted = false
+    this.unbindWheel()
     for (const entry of [...this.contentDocuments.values()]) entry.cleanup()
     this.mountAbort?.abort()
     this.mountAbort = null
@@ -821,6 +877,203 @@ export class EpubEngine implements EpubReaderEngine {
     return () => {
       this.listeners.delete(listener)
     }
+  }
+
+  /**
+   * 滚轮/键盘统一入口：分页模式折算为翻页，滚动模式按像素平滑滚动。
+   * 滚动到当前章节边界后继续调用 foliate 的 next/prev 进入相邻章节。
+   */
+  async scrollBy(delta: number): Promise<ReaderEngineResult> {
+    if (!Number.isFinite(delta) || delta === 0) {
+      return { ok: true }
+    }
+    this.cancelReflowRestore()
+    this.zoomGuardUntil = 0
+    if (!this.ensureMounted()) {
+      return fail("阅读引擎尚未挂载。", true)
+    }
+    const view = this.view
+    const renderer = view?.renderer
+    if (view === null || renderer === undefined || renderer === null) {
+      return fail("阅读引擎尚未就绪。", true)
+    }
+    const step =
+      Math.abs(delta) < EPUB_MIN_SCROLL_STEP
+        ? Math.sign(delta) * EPUB_MIN_SCROLL_STEP
+        : delta
+    try {
+      if (renderer.scrolled !== true) {
+        // 分页模式没有可滚动内容：一次输入只翻一页/一屏。
+        return await this.advance(step > 0 ? "next" : "previous")
+      }
+      const container = this.paginatorContainer()
+      if (container !== null) {
+        const max = container.scrollHeight - container.clientHeight
+        const target = Math.min(max, Math.max(0, container.scrollTop + step))
+        if (Math.abs(target - container.scrollTop) > 0.5) {
+          container.scrollBy({ top: step, behavior: "smooth" })
+          return { ok: true }
+        }
+      }
+      // 已经到本章顶部/底部：交给 foliate 的跨章滚动（原生语义）。
+      const previousDocument = this.currentContentDocument()
+      await (step > 0 ? view.next(Math.abs(step)) : view.prev(Math.abs(step)))
+      if (this.currentContentDocument() !== previousDocument) {
+        this.applyReaderStyles()
+      }
+      return { ok: true }
+    } catch (error) {
+      if (isAbortError(error)) {
+        return fail("滚动已取消。", true)
+      }
+      return fail(describeError(error), true)
+    }
+  }
+
+  /** 键盘/PageDown 的滚动步长：视口高度的 86%，至少 48px。 */
+  private scrollStep(): number {
+    const height =
+      this.viewport?.height ?? this.host?.getBoundingClientRect().height ?? 0
+    return Math.max(EPUB_MIN_SCROLL_STEP, Math.round(height * 0.86))
+  }
+
+  /**
+   * wheel 事件统一处理。分页模式用 200ms 锁合并一次触控板手势；
+   * 滚动模式不拦截原生滚动，只在到达章节边界后接续跨章。
+   */
+  private readonly handleWheel = (event: WheelEvent): void => {
+    if (!this.mounted || this.disposed) {
+      return
+    }
+    // 修饰键滚动保留给浏览器（缩放/历史导航）。
+    if (event.ctrlKey || event.metaKey) {
+      return
+    }
+    const renderer = this.view?.renderer
+    if (renderer === undefined || renderer === null) {
+      return
+    }
+    const delta =
+      Math.abs(event.deltaY) >= Math.abs(event.deltaX)
+        ? event.deltaY
+        : event.deltaX
+    if (!Number.isFinite(delta) || delta === 0) {
+      return
+    }
+    const scaled =
+      event.deltaMode === 1
+        ? delta * 16
+        : event.deltaMode === 2
+          ? delta * this.scrollStep()
+          : delta
+    if (renderer.scrolled === true) {
+      const container = this.paginatorContainer()
+      if (container === null) {
+        return
+      }
+      const max = container.scrollHeight - container.clientHeight
+      const now = performance.now()
+      // 平滑滚动是异步的，事件里的 scrollTop 会滞后于用户手势；
+      // 用一个短窗口内的目标累积器，让一次触控板手势能连续、顺滑推进，
+      // 而不是逐帧重新读取尚未追上的 scrollTop。
+      if (now - this.wheelLastAt > EPUB_WHEEL_SETTLE_MS) {
+        this.wheelTargetTop = container.scrollTop
+      }
+      this.wheelLastAt = now
+      const before = this.wheelTargetTop
+      const target = Math.min(max, Math.max(0, before + scaled))
+      if (Math.abs(target - before) > 0.5) {
+        event.preventDefault()
+        this.wheelTargetTop = target
+        container.scrollTo({ top: target, behavior: "smooth" })
+        // 真实滚动开始后清掉上一章边界留下的锁，让下一次到边界能立刻跨章。
+        this.wheelLockUntil = 0
+        return
+      }
+      // 已经到本章顶部/底部：接续跨章，但把这一帧剩余 delta 丢掉，
+      // 避免同一次手势在下一章继续触发第二次跳转。
+      event.preventDefault()
+      if (now < this.wheelLockUntil) {
+        return
+      }
+      this.wheelLockUntil = now + EPUB_WHEEL_CROSS_CHAPTER_MS
+      void this.scrollBy(Math.sign(scaled) * this.scrollStep())
+      return
+    }
+    // 分页模式必须阻止默认链式滚动，否则外层容器会跟着动。
+    event.preventDefault()
+    const now = performance.now()
+    if (now < this.wheelLockUntil) {
+      return
+    }
+    if (now - this.wheelLastAt > EPUB_WHEEL_LOCK_MS) {
+      this.wheelAccum = 0
+    }
+    this.wheelLastAt = now
+    this.wheelAccum += scaled
+    // 一次鼠标滚轮通常远超阈值；触控板的小 delta 需要累积。
+    const threshold = Math.max(24, Math.min(120, this.scrollStep() * 0.1))
+    if (Math.abs(this.wheelAccum) < threshold) {
+      return
+    }
+    const direction = this.wheelAccum > 0 ? "next" : "previous"
+    this.wheelAccum = 0
+    this.wheelLockUntil = now + EPUB_WHEEL_LOCK_MS
+    void this.advance(direction)
+  }
+
+  /** iframe → #view → paginator 的 #container（closed shadow root 内）。 */
+  private paginatorContainer(): HTMLElement | null {
+    const frame = this.currentContentDocument()?.defaultView?.frameElement
+    const container = frame?.parentElement?.parentElement
+    return container instanceof HTMLElement ? container : null
+  }
+
+  /**
+   * 内容区导航键在转发给 Shell 前先阻止默认行为（iframe 内插入点/原生滚动），
+   * 但不在引擎里执行翻页：Shell 是唯一翻页入口，避免按键触发两次。
+   */
+  private suppressNavigationKeyDefault(
+    event: KeyboardEvent,
+    doc: Document,
+  ): void {
+    if (event.defaultPrevented || event.isComposing) {
+      return
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return
+    }
+    // Shift+方向键是键盘扩选，必须保留浏览器默认行为；
+    // Shift+Space 是“上一页”，仍要阻止默认的向上滚动。
+    if (event.shiftKey && event.key !== " ") {
+      return
+    }
+    if (
+      !EPUB_SCROLL_KEYS.has(event.key) &&
+      event.key !== "ArrowLeft" &&
+      event.key !== "ArrowRight"
+    ) {
+      return
+    }
+    const target = event.target
+    const element =
+      target !== null && typeof target === "object" && "closest" in target
+        ? (target as Element)
+        : null
+    if (
+      element?.closest(
+        "a[href],button,input,textarea,select,label,[contenteditable],[role='button'],[role='slider']",
+      ) != null
+    ) {
+      return
+    }
+    const selection = doc.getSelection()
+    if (selection !== null && !selection.isCollapsed) {
+      // 键盘扩选期间保留浏览器默认的选区扩展。
+      return
+    }
+    // 只阻止默认：Shell 收到转发的 keydown 后决定翻页或滚动。
+    event.preventDefault()
   }
 
   handleViewportChange(metrics: ReaderViewportMetrics): void {
@@ -1167,6 +1420,7 @@ export class EpubEngine implements EpubReaderEngine {
     next.addEventListener("external-link", this.handleExternalLink)
     this.attachViewLayer(next)
     this.applyViewAttributes()
+    this.bindWheel()
     await next.open(book)
     this.guardRenderer(next)
     this.applyViewAttributes()

@@ -92,6 +92,8 @@ import {
   isTextInputTarget,
   pageLocationForManifest,
   readerPageCount,
+  readerScrollKeyDirection,
+  readerScrollKeyIsScreen,
 } from "./reader-shell-model"
 import { ReaderTocPanel } from "./toc-panel"
 import { ReaderSettingsPanel } from "./settings-panel"
@@ -107,6 +109,7 @@ import {
   fetchReaderManifest,
 } from "./reader-api"
 import { useReaderProgress } from "./use-reader-progress"
+import { useReadingSession } from "./use-reading-session"
 import { useReaderSettingsDraft } from "./use-reader-settings-draft"
 import { useReaderProfile } from "../settings/reader-profile"
 import { readerQueryKeys } from "./query-keys"
@@ -414,6 +417,18 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
       ? null
       : initialLocationForManifest(manifest)
   const location = sessionLocation ?? progressLocation ?? fallbackLocation
+
+  // 阅读会话计时：正文引擎就绪（必要时完成初始恢复）后才开始，
+  // 不产生任何 React 状态，不影响现有渲染路径。
+  const { markInteraction: markReadingInteraction } = useReadingSession({
+    bookId,
+    enabled:
+      engineReady &&
+      manifest !== null &&
+      !progressLoading &&
+      (progressLocation === null || initialRestoreDone),
+    location,
+  })
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
@@ -1721,8 +1736,10 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
 
   const onContentInput = gestures.onContentInput
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) {
+    const handleReaderKey = (event: KeyboardEvent, fromContent: boolean) => {
+      // iframe 内转发的事件已由引擎在转发前 preventDefault，这里不能再按
+      // defaultPrevented 跳过，否则正文里的方向键/空格永远不生效。
+      if ((!fromContent && event.defaultPrevented) || event.isComposing) {
         return
       }
       if (
@@ -1740,7 +1757,17 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
         setSearchOpen(true)
         return
       }
-      if (event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight"))) {
+      if (
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        // Shift+方向键是键盘扩选；Shift+Space 是“上一页”，必须继续处理。
+        (event.shiftKey &&
+          (event.key === "ArrowLeft" ||
+            event.key === "ArrowRight" ||
+            event.key === "ArrowUp" ||
+            event.key === "ArrowDown"))
+      ) {
         return
       }
       if (isTextInputTarget(event.target)) {
@@ -1787,6 +1814,29 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
         requestPage("next")
         return
       }
+      const direction = readerScrollKeyDirection(event)
+      if (direction !== 0) {
+        // 上下键/翻屏键直接滚动正文，不再落回浏览器默认行为
+        //（iframe 内会移动文本插入点，这正是原先“只移动光标”的原因）。
+        if (engine?.scrollBy === undefined) {
+          return
+        }
+        event.preventDefault()
+        setNotice(null)
+        const height = stageRef.current?.getBoundingClientRect().height ?? 0
+        // 滚动模式：翻屏键按视口 86%，方向键只推进约一行的距离；
+        // 分页模式下引擎会忽略具体像素值，统一折算成一页/一屏。
+        const screen = Math.max(120, Math.round(height * 0.86))
+        const step = readerScrollKeyIsScreen(event)
+          ? screen
+          : Math.max(48, Math.round(screen * 0.12))
+        void engine.scrollBy(direction * step).then((result) => {
+          if (!result.ok && !result.retryable) {
+            setNotice(result.reason)
+          }
+        })
+        return
+      }
       if (event.key === "f" || event.key === "F") {
         if (canFullscreen) {
           event.preventDefault()
@@ -1802,18 +1852,27 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     }
     const unsubscribe = isEpubReaderEngine(engine) && engineReady
       ? engine.subscribeContentInput((input) => {
+          // 会话计时：iframe 内的交互不会冒泡到 window，需显式标记。
+          markReadingInteraction()
           if (input.kind === "keydown") {
             const selection = input.document.getSelection()
-            if ((input.event.key === "ArrowLeft" || input.event.key === "ArrowRight") && selection !== null && !selection.isCollapsed) return
-            onKeyDown(input.event)
+            // 正文里存在非折叠选区（键盘扩选/拖选）时保留浏览器默认行为，
+            // 不把方向键/空格解释成翻页。
+            if (selection !== null && !selection.isCollapsed) {
+              return
+            }
+            handleReaderKey(input.event, true)
+          } else if (stageRef.current !== null) {
+            onContentInput(input, stageRef.current.getBoundingClientRect())
           }
-          else if (stageRef.current !== null) onContentInput(input, stageRef.current.getBoundingClientRect())
         })
       : undefined
-    window.addEventListener("keydown", onKeyDown)
+    const onWindowKeyDown = (event: KeyboardEvent) =>
+      handleReaderKey(event, false)
+    window.addEventListener("keydown", onWindowKeyDown)
     return () => {
       unsubscribe?.()
-      window.removeEventListener("keydown", onKeyDown)
+      window.removeEventListener("keydown", onWindowKeyDown)
     }
   }, [
     canFullscreen,
@@ -1822,6 +1881,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     onContentInput,
     handleExit,
     manifest,
+    markReadingInteraction,
     requestPage,
     searchOpen,
     shell.panel,

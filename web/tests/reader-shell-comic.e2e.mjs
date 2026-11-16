@@ -778,6 +778,29 @@ async function main() {
     assert.equal(snapshot.box?.width, 1200)
     assert.equal(snapshot.box?.height, 820)
     assert.match(snapshot.position ?? "", /第 1 \/ 12 页/)
+    assert.equal(
+      await page.locator("[data-reader-engine-status]").count(),
+      0,
+      "漫画 ready 后底栏不得残留读取状态文本节点",
+    )
+    assert.equal(
+      ((snapshot.position ?? "").match(/%/g) ?? []).length,
+      1,
+      `漫画位置文案只能出现一处百分比：${snapshot.position}`,
+    )
+    // 漫画引擎自己的 PageDown 必须继续生效，不得被 EPUB 滚动逻辑接管。
+    await page.locator("[data-reader-comic]").first().click({
+      position: { x: 40, y: 40 },
+    })
+    await page.keyboard.press("PageDown")
+    await waitForComicPage(page, 2)
+    await page.keyboard.press("PageUp")
+    await waitForComicPage(page, 1)
+    assert.equal(
+      await page.locator("[data-reader-epub] foliate-view").count(),
+      0,
+      "漫画页面不得出现 EPUB 引擎",
+    )
 
     logStep("顶栏 1920/1440/1024/768/390：单行对齐、徽标断点与操作区完整")
     await assertReaderToolbarLayout(page, {

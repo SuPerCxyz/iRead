@@ -335,6 +335,10 @@ export function ReaderBottomToolbar({
   const wideStatus = !engineReady ? "正在读取…" : navigationUnavailableReason
   const compactStatus = !engineReady ? "读取中" : navigationUnavailableReason
   const pdfControlsDisabled = !engineReady
+  // ready 且可翻页后不再渲染读取状态；占位是空 span + 固定宽度，
+  // 避免在 DOM/读屏里再复制一份“正在读取…”造成重复文案。
+  const widePlaceholder = wideStatus === null
+  const compactPlaceholder = compactStatus === null
 
   const parseJump = (): number | null => {
     if (pageCount === null) {
@@ -381,30 +385,44 @@ export function ReaderBottomToolbar({
       <div className="iread-reader-shell__position">
         <span className="iread-reader-shell__position-text iread-reader-shell__position-text--wide">
           {positionText}
-          <span
-            className="iread-reader-shell__position-status"
-            data-reader-engine-status
-            aria-hidden="true"
-            data-placeholder={wideStatus === null ? "true" : undefined}
-          >
-            {" · "}
-            {wideStatus ?? "正在读取…"}
-          </span>
+          {wideStatus === null ? null : (
+            <span
+              className="iread-reader-shell__position-status"
+              data-reader-engine-status
+            >
+              {" · "}
+              {wideStatus}
+            </span>
+          )}
+          {widePlaceholder ? (
+            <span
+              className="iread-reader-shell__position-status"
+              data-reader-engine-status-placeholder="wide"
+              aria-hidden="true"
+            />
+          ) : null}
         </span>
         <span
           className="iread-reader-shell__position-text-compact"
           data-reader-compact-position
         >
           {compactPositionText}
-          <span
-            className="iread-reader-shell__position-status"
-            data-reader-engine-status
-            aria-hidden="true"
-            data-placeholder={compactStatus === null ? "true" : undefined}
-          >
-            {" · "}
-            {compactStatus ?? "读取中"}
-          </span>
+          {compactStatus === null ? null : (
+            <span
+              className="iread-reader-shell__position-status"
+              data-reader-engine-status
+            >
+              {" · "}
+              {compactStatus}
+            </span>
+          )}
+          {compactPlaceholder ? (
+            <span
+              className="iread-reader-shell__position-status"
+              data-reader-engine-status-placeholder="compact"
+              aria-hidden="true"
+            />
+          ) : null}
         </span>
         {percent === null || !isPaged ? null : (
           <Slider

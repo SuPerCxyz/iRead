@@ -69,6 +69,12 @@ export interface ReaderEngine {
   updatePinch?(scale: number, x: number, y: number): void
   endPinch?(commit?: boolean): void
   resetZoom?(): void
+  /**
+   * 按视口滚动正文：正数向下、负数向上。
+   * 分页模式折算为翻页，滚动模式按像素滚动；未实现该能力的格式
+   * （PDF/漫画）保持浏览器默认行为，Shell 不猜测格式细节。
+   */
+  scrollBy?(delta: number): Promise<ReaderEngineResult>
 }
 
 const UNAVAILABLE_REASONS: Record<BookFormat, string> = {

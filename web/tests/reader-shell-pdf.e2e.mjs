@@ -1436,6 +1436,55 @@ async function main() {
     )
     await waitForShellPage(page, 1)
     console.log(`[E2E] Shell 位置：${await shellPosition(page)}`)
+
+    logStep("PDF：上下键/空格保持引擎原有的滚动语义，不被 EPUB 滚动接管")
+    assert.equal(
+      await page.locator("[data-reader-engine-status]").count(),
+      0,
+      "PDF ready 后底栏不得残留读取状态文本节点",
+    )
+    const pdfBarText =
+      (await page
+        .locator(".iread-reader-shell__position-text--wide")
+        .innerText()) ?? ""
+    assert.equal(
+      (pdfBarText.match(/%/g) ?? []).length,
+      1,
+      `PDF 位置文案只能出现一处百分比：${pdfBarText}`,
+    )
+    assert.equal(
+      await page.locator("[data-reader-epub] foliate-view").count(),
+      0,
+      "PDF 页面不得出现 EPUB 引擎",
+    )
+    const pdfSnapshot = () =>
+      page.evaluate(() => {
+        const viewport = document.querySelector(".iread-pdf__viewport")
+        return {
+          scrollTop: viewport?.scrollTop ?? null,
+          page: document
+            .querySelector(".iread-pdf")
+            ?.getAttribute("data-pdf-page"),
+          position:
+            document
+              .querySelector(".iread-reader-shell__position-text")
+              ?.textContent?.trim() ?? "",
+        }
+      })
+    const pdfBefore = await pdfSnapshot()
+    await page.locator(".iread-pdf__viewport").first().click({
+      position: { x: 40, y: 40 },
+    })
+    await page.keyboard.press("PageDown")
+    await page.waitForTimeout(600)
+    const pdfAfter = await pdfSnapshot()
+    assert.ok(
+      pdfAfter.scrollTop !== pdfBefore.scrollTop ||
+        pdfAfter.page !== pdfBefore.page ||
+        pdfAfter.position !== pdfBefore.position,
+      "PDF PageDown 应仍由 PDF 引擎/浏览器推进，而不是被 EPUB 逻辑吞掉",
+    )
+
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, "desktop-pdf-page-1.png"),
     })
