@@ -29,6 +29,8 @@ interface BookListItemProps {
   showSubtitle: boolean
   coverRatio: LibraryCoverRatio
   showActions?: boolean
+  showShelfAction?: boolean
+  onShelfSaved?: (message: string) => void
 }
 
 export function BookListItem({
@@ -40,6 +42,8 @@ export function BookListItem({
   showSubtitle,
   coverRatio,
   showActions = false,
+  showShelfAction = false,
+  onShelfSaved,
 }: BookListItemProps) {
   const authors = bookAuthorsFor(book).join("、")
   const subtitle = bookSubtitleFor(book)
@@ -128,6 +132,8 @@ export function BookListItem({
             variant="inline"
             size="icon-sm"
             iconOnly
+            showShelfAction={showShelfAction}
+            onShelfSaved={onShelfSaved}
           />
         </div>
       ) : null}

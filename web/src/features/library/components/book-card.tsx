@@ -23,6 +23,11 @@ interface BookCardProps {
   showSubtitle?: boolean
   coverRatio?: LibraryCoverRatio
   showActions?: boolean
+  /** 卡片操作包含「加入书架」；首页 compact 变体不启用。 */
+  showShelfAction?: boolean
+  onShelfSaved?: (message: string) => void
+  /** compact：首页最近添加小卡，只保留封面 + 2 行标题 + 小进度点。 */
+  variant?: "standard" | "compact"
 }
 
 export function BookCard({
@@ -34,11 +39,50 @@ export function BookCard({
   showSubtitle = false,
   coverRatio = "original",
   showActions = false,
+  showShelfAction = false,
+  onShelfSaved,
+  variant = "standard",
 }: BookCardProps) {
   const authors = bookAuthorsFor(book).join("、")
   const subtitle = bookSubtitleFor(book)
   const links = readingLinkFor(book)
   const navigationState = { from, scrollY: 0 }
+
+  if (variant === "compact") {
+    return (
+      <article
+        className="iread-book-card iread-book-card--compact"
+        data-book-card={book.bookId}
+      >
+        <Link
+          className="iread-book-card__cover-link"
+          to={links.coverTarget}
+          state={navigationState}
+          aria-label={links.labels.cover}
+        >
+          <BookCover book={book} variant="grid" ratio="2:3" />
+          {book.progress !== null ? (
+            <span
+              className="iread-book-card__compact-dot"
+              data-progress-dot
+              title={`已读 ${formatProgressPercent(book.progress.progressPercent)}`}
+              aria-hidden="true"
+            />
+          ) : null}
+        </Link>
+        <Link
+          className="iread-book-card__link"
+          to={links.infoTarget}
+          state={navigationState}
+          aria-label={links.labels.info}
+        >
+          <h3 className="iread-book-card__title" title={book.title}>
+            {book.title}
+          </h3>
+        </Link>
+      </article>
+    )
+  }
 
   return (
     <article className="iread-book-card" data-book-card={book.bookId}>
@@ -107,7 +151,11 @@ export function BookCard({
       </Link>
       {showActions ? (
         <div className="iread-book-card__actions">
-          <BookActions book={book} />
+          <BookActions
+            book={book}
+            showShelfAction={showShelfAction}
+            onShelfSaved={onShelfSaved}
+          />
         </div>
       ) : null}
     </article>

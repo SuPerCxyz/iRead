@@ -546,8 +546,8 @@ async function main() {
     )
     assert.equal(
       await cardActions.locator("button").count(),
-      1,
-      "操作区应提供编辑按钮",
+      2,
+      "操作区应提供编辑按钮与加入书架按钮",
     )
     assert.equal(
       await cardActions.evaluate((node) => node.closest("a") === null),
@@ -1627,8 +1627,8 @@ async function main() {
     )
     assert.equal(
       await firstListItem.locator(".iread-book-list__actions button").count(),
-      1,
-      "列表应提供编辑入口",
+      2,
+      "列表应提供编辑入口与加入书架入口",
     )
     assert.equal(
       await firstListItem

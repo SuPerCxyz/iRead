@@ -1,5 +1,6 @@
 import { ApiError, apiGet, apiPatch, apiPost, isRecord } from "@/lib/api"
 
+import type { LibraryShelf } from "./shelves/shelf"
 import {
   parseBackgroundTask,
   parseBookDetail,
@@ -22,6 +23,34 @@ export interface BookListParams {
   limit?: number
   cursor?: string | null
   sort?: BookSort
+  /** 书架过滤：系统范围、收藏或系列，三者互斥。 */
+  shelf?: LibraryShelf | null
+  collection?: string | null
+  scope?: string | null
+  series?: string | null
+}
+
+function appendShelfParams(
+  search: URLSearchParams,
+  params: BookListParams,
+): void {
+  const shelf = params.shelf ?? null
+  if (shelf?.kind === "collection") {
+    search.set("collection", shelf.collectionId)
+  } else if (shelf?.kind === "system") {
+    search.set("scope", shelf.key)
+  } else if (shelf?.kind === "series") {
+    search.set("series", shelf.name)
+  }
+  if (params.collection !== null && params.collection !== undefined) {
+    search.set("collection", params.collection)
+  }
+  if (params.scope !== null && params.scope !== undefined) {
+    search.set("scope", params.scope)
+  }
+  if (params.series !== null && params.series !== undefined) {
+    search.set("series", params.series)
+  }
 }
 
 function isAbortError(error: unknown): boolean {
@@ -99,6 +128,7 @@ export async function fetchBookListPage(
   if (params.sort !== undefined && params.sort !== "recent-added") {
     search.set("sort", params.sort)
   }
+  appendShelfParams(search, params)
 
   let response: Response
   try {

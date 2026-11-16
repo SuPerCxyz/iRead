@@ -58,6 +58,7 @@ import {
 } from "@/features/library/errors"
 import { useLoginOnAuthError } from "@/features/library/hooks"
 import { libraryQueryKeys } from "@/features/library/query-keys"
+import { BookCollections } from "@/features/library/shelves/book-collections"
 import {
   FORMAT_LABELS,
   formatProgressPercent,
@@ -596,6 +597,8 @@ export function BookPage() {
           </header>
 
           <DetailFacts book={book} />
+
+          <BookCollections bookId={book.bookId} title={book.title} />
 
           <Separator />
 

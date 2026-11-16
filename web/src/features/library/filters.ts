@@ -3,6 +3,11 @@ import {
   type BookFormat,
   type BookSort,
 } from "./types"
+import {
+  parseShelfParam,
+  shelfParamValue,
+  type LibraryShelf,
+} from "./shelves/shelf"
 
 export const LIBRARY_READING_STATES = [
   "unread",
@@ -26,6 +31,7 @@ export interface LibraryFilters {
   format: BookFormat | null
   readingState: LibraryReadingState | null
   sort: BookSort
+  shelf: LibraryShelf | null
   cursor: string | null
   limit: number
 }
@@ -35,6 +41,7 @@ export const DEFAULT_LIBRARY_FILTERS: LibraryFilters = {
   format: null,
   readingState: null,
   sort: "recent-added",
+  shelf: null,
   cursor: null,
   limit: DEFAULT_LIBRARY_LIMIT,
 }
@@ -90,6 +97,9 @@ export function parseLibraryFilters(
   const readingState = firstValue(params, "readingState")
   const sort = firstValue(params, "sort")
   const q = params.get("q")?.trim() ?? ""
+  const shelf =
+    parseShelfParam(params.get("shelf")) ??
+    legacyShelfParam(params)
 
   return {
     q,
@@ -104,13 +114,36 @@ export function parseLibraryFilters(
     sort: (LIBRARY_SORTS as readonly string[]).includes(sort ?? "")
       ? (sort as BookSort)
       : "recent-added",
+    shelf,
     cursor: firstValue(params, "cursor"),
     limit: parseLimit(params),
   }
 }
 
-export function buildLibrarySearchParams(
-  filters: LibraryFilters,
+/** 兼容首页旧链接 `?scope=` 与手工分享的 `?collection=` / `?series=`。 */
+function legacyShelfParam(params: URLSearchParams): LibraryShelf | null {
+  const scope = firstValue(params, "scope")
+  if (scope !== null) {
+    const shelf = parseShelfParam(`system:${scope}`)
+    if (shelf !== null) {
+      return shelf
+    }
+  }
+  const collection = firstValue(params, "collection")
+  if (collection !== null) {
+    const shelf = parseShelfParam(`collection:${collection}`)
+    if (shelf !== null) {
+      return shelf
+    }
+  }
+  const series = firstValue(params, "series")
+  if (series !== null) {
+    return parseShelfParam(`series:${series}`)
+  }
+  return null
+}
+
+export function buildLibrarySearchParams(  filters: LibraryFilters,
   options: { includeCursor?: boolean } = {},
 ): URLSearchParams {
   const params = new URLSearchParams()
@@ -127,6 +160,9 @@ export function buildLibrarySearchParams(
   if (filters.sort !== "recent-added") {
     params.set("sort", filters.sort)
   }
+  if (filters.shelf !== null) {
+    params.set("shelf", shelfParamValue(filters.shelf))
+  }
   if (filters.limit !== DEFAULT_LIBRARY_LIMIT) {
     params.set("limit", String(filters.limit))
   }
@@ -142,6 +178,7 @@ export function libraryFiltersKey(filters: LibraryFilters): string {
     filters.format ?? "",
     filters.readingState ?? "",
     filters.sort,
+    filters.shelf === null ? "" : shelfParamValue(filters.shelf),
     String(filters.limit),
     filters.cursor ?? "",
   ].join("\u0000")

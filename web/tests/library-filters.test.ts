@@ -22,6 +22,7 @@ describe("library URL filters", () => {
       format: "pdf",
       readingState: "reading",
       sort: "title",
+      shelf: null,
       limit: 48,
       cursor: "abc",
     })
@@ -43,6 +44,7 @@ describe("library URL filters", () => {
       format: "epub",
       readingState: null,
       sort: "recent-added",
+      shelf: null,
       limit: 24,
       cursor: "should-not-be-written",
     })
@@ -56,6 +58,7 @@ describe("library URL filters", () => {
         format: null,
         readingState: "finished",
         sort: "updated",
+        shelf: null,
         limit: 48,
         cursor: "cursor-1",
       },
