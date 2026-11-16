@@ -122,9 +122,11 @@ func newLibraryHTTPEnv(t *testing.T, validator library.Validator, auth, csrf Mid
 	}
 	handlers, err := NewLibraryHandlers(LibraryOptions{
 		Service:     service,
+		Store:       database,
 		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		RequireAuth: auth,
 		RequireCSRF: csrf,
+		Now:         clock.Now,
 	})
 	if err != nil {
 		_ = database.Close()

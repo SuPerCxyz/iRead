@@ -93,18 +93,23 @@ type bookDTO struct {
 }
 
 type bookMetadataDTO struct {
-	Title            *string  `json:"title"`
-	Subtitle         *string  `json:"subtitle"`
-	Language         *string  `json:"language"`
-	Publisher        *string  `json:"publisher"`
-	PublishedAt      *string  `json:"publishedAt"`
-	Identifier       *string  `json:"identifier"`
-	Authors          []string `json:"authors"`
-	PageCount        *int64   `json:"pageCount"`
-	CoverResourceID  *string  `json:"coverResourceId"`
-	IndexVersion     int64    `json:"indexVersion"`
-	ExtractionStatus string   `json:"extractionStatus"`
-	ExtractedAt      *string  `json:"extractedAt"`
+	Title             *string  `json:"title"`
+	Subtitle          *string  `json:"subtitle"`
+	Language          *string  `json:"language"`
+	Publisher         *string  `json:"publisher"`
+	PublishedAt       *string  `json:"publishedAt"`
+	Identifier        *string  `json:"identifier"`
+	Authors           []string `json:"authors"`
+	PageCount         *int64   `json:"pageCount"`
+	CoverResourceID   *string  `json:"coverResourceId"`
+	IndexVersion      int64    `json:"indexVersion"`
+	ExtractionStatus  string   `json:"extractionStatus"`
+	ExtractedAt       *string  `json:"extractedAt"`
+	Series            *string  `json:"series"`
+	SeriesIndex       *float64 `json:"seriesIndex"`
+	MetadataSource    *string  `json:"metadataSource"`
+	CoverSource       *string  `json:"coverSource"`
+	MetadataFetchedAt *string  `json:"metadataFetchedAt"`
 }
 
 type bookDetailDTO struct {
@@ -288,18 +293,23 @@ func bookDTOFrom(summary store.BookSummary, subtitle *string, extractionStatus s
 
 func bookDetailDTOFrom(detail store.BookDetail) bookDetailDTO {
 	metadata := &bookMetadataDTO{
-		Title:            detail.Metadata.Title,
-		Subtitle:         nullableText(detail.Metadata.Subtitle),
-		Language:         detail.Metadata.Language,
-		Publisher:        detail.Metadata.Publisher,
-		PublishedAt:      detail.Metadata.PublishedAt,
-		Identifier:       detail.Metadata.Identifier,
-		Authors:          authorsOrEmpty(detail.Metadata.Authors),
-		PageCount:        detail.Metadata.PageCount,
-		CoverResourceID:  detail.Metadata.CoverResourceID,
-		IndexVersion:     detail.Metadata.IndexVersion,
-		ExtractionStatus: detail.Metadata.ExtractionStatus,
-		ExtractedAt:      apiOptionalTime(detail.Metadata.ExtractedAt),
+		Title:             detail.Metadata.Title,
+		Subtitle:          nullableText(detail.Metadata.Subtitle),
+		Language:          detail.Metadata.Language,
+		Publisher:         detail.Metadata.Publisher,
+		PublishedAt:       detail.Metadata.PublishedAt,
+		Identifier:        detail.Metadata.Identifier,
+		Authors:           authorsOrEmpty(detail.Metadata.Authors),
+		PageCount:         detail.Metadata.PageCount,
+		CoverResourceID:   detail.Metadata.CoverResourceID,
+		IndexVersion:      detail.Metadata.IndexVersion,
+		ExtractionStatus:  detail.Metadata.ExtractionStatus,
+		ExtractedAt:       apiOptionalTime(detail.Metadata.ExtractedAt),
+		Series:            detail.Metadata.Series,
+		SeriesIndex:       detail.Metadata.SeriesIndex,
+		MetadataSource:    detail.Metadata.MetadataSource,
+		CoverSource:       detail.Metadata.CoverSource,
+		MetadataFetchedAt: apiOptionalTime(detail.Metadata.MetadataFetchedAt),
 	}
 	return bookDetailDTO{
 		BookID:              detail.BookID,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -59,6 +60,17 @@ func countRows(t *testing.T, db *sql.DB, table string) int {
 func migrationCount(t *testing.T, db *sql.DB) int {
 	t.Helper()
 	return countRows(t, db, "schema_migrations")
+}
+
+// expectedMigrationCount 从内嵌迁移目录计算当前版本数，避免并行新增迁移时
+// 在多个用例里硬编码版本号。新增迁移只需保证文件名版本递增。
+func expectedMigrationCount(t *testing.T) int {
+	t.Helper()
+	files, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	if err != nil {
+		t.Fatalf("枚举迁移文件失败: %v", err)
+	}
+	return len(files)
 }
 
 func mustExec(t *testing.T, db execer, query string, args ...any) {
@@ -122,8 +134,8 @@ func TestOpenUpgradesStageOneDatabaseAndPreservesSettings(t *testing.T) {
 
 	database := openTestStore(t, dir)
 	ctx := context.Background()
-	if got := migrationCount(t, database.db); got != 5 {
-		t.Fatalf("升级后迁移数量 = %d，期望 5", got)
+	if got := migrationCount(t, database.db); got != expectedMigrationCount(t) {
+		t.Fatalf("升级后迁移数量 = %d，期望 %d", got, expectedMigrationCount(t))
 	}
 	record, err := database.GetAppearance(ctx)
 	if err != nil {
@@ -166,16 +178,16 @@ func TestMigrationsAreIdempotentAcrossReopen(t *testing.T) {
 	if err := rows.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if len(appliedAt) != 5 {
-		t.Fatalf("首次迁移数量 = %d，期望 5", len(appliedAt))
+	if len(appliedAt) != expectedMigrationCount(t) {
+		t.Fatalf("首次迁移数量 = %d，期望 %d", len(appliedAt), expectedMigrationCount(t))
 	}
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
 
 	second := openTestStore(t, dir)
-	if got := migrationCount(t, second.db); got != 5 {
-		t.Fatalf("重开后迁移数量 = %d，期望 5", got)
+	if got := migrationCount(t, second.db); got != expectedMigrationCount(t) {
+		t.Fatalf("重开后迁移数量 = %d，期望 %d", got, expectedMigrationCount(t))
 	}
 	for version, want := range appliedAt {
 		var got string

@@ -27,6 +27,9 @@ type BookListParams struct {
 	Query        string
 	Format       string
 	ReadingState string
+	CollectionID string
+	Scope        string
+	Series       string
 	Sort         string
 	Cursor       *BookCursor
 	Limit        int
@@ -72,6 +75,27 @@ func (s *Service) ListBooks(ctx context.Context, params BookListParams) (BookLis
 	default:
 		return BookListPage{}, newError(400, "invalid_request", "readingState 仅支持 unread/reading/finished")
 	}
+	collectionID := strings.TrimSpace(params.CollectionID)
+	if collectionID != "" {
+		if !validOpaqueID(collectionID) {
+			return BookListPage{}, newError(404, "not_found", "收藏不存在")
+		}
+		if _, err := s.store.GetCollection(ctx, collectionID); err != nil {
+			if errors.Is(err, store.ErrCollectionNotFound) {
+				return BookListPage{}, newError(404, "not_found", "收藏不存在")
+			}
+			s.logger.Error("读取收藏失败", "collectionId", collectionID, "error", err)
+			return BookListPage{}, newError(500, "internal_error", "服务器内部错误")
+		}
+	}
+	scope := strings.ToLower(strings.TrimSpace(params.Scope))
+	if scope != "" && !store.BuiltinScopeValid(scope) {
+		return BookListPage{}, newError(400, "invalid_request", "scope 不受支持")
+	}
+	series := strings.TrimSpace(params.Series)
+	if utf8.RuneCountInString(series) > 200 || strings.ContainsRune(series, 0) {
+		return BookListPage{}, newError(400, "invalid_request", "series 过长或包含非法字符")
+	}
 	sortOrder := strings.TrimSpace(params.Sort)
 	if sortOrder == "" {
 		sortOrder = "recent-added"
@@ -86,8 +110,12 @@ func (s *Service) ListBooks(ctx context.Context, params BookListParams) (BookLis
 		Query:        query,
 		Format:       format,
 		ReadingState: readingState,
+		CollectionID: collectionID,
+		Scope:        scope,
+		Series:       series,
 		Sort:         sortOrder,
 		Limit:        params.Limit,
+		Now:          s.clock(),
 	}
 	if params.Cursor != nil {
 		if !validOpaqueID(params.Cursor.ID) {

@@ -177,6 +177,14 @@ var requiredTables = []string{
 	"progress_mutations",
 	"bookmarks",
 	"book_reader_overrides",
+	"reading_sessions",
+	"collections",
+	"collection_books",
+	"smart_scopes",
+	"reading_goals",
+	"metadata_providers",
+	"metadata_field_priority",
+	"metadata_cache",
 }
 
 // Check 执行轻量真实查询，供健康检查使用；只返回表级错误，不泄露数据库路径。

@@ -27,6 +27,9 @@ type bookCursorPayload struct {
 	Query        string `json:"q,omitempty"`
 	Format       string `json:"format,omitempty"`
 	ReadingState string `json:"readingState,omitempty"`
+	Collection   string `json:"collection,omitempty"`
+	Scope        string `json:"scope,omitempty"`
+	Series       string `json:"series,omitempty"`
 	Key          string `json:"key"`
 	ID           string `json:"id"`
 	HasProgress  bool   `json:"hasProgress,omitempty"`
@@ -69,6 +72,7 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 	allowed := map[string]bool{
 		"q": true, "format": true, "sort": true, "readingState": true,
 		"cursor": true, "limit": true,
+		"collection": true, "scope": true, "series": true,
 	}
 	for key := range values {
 		if !allowed[key] {
@@ -82,6 +86,23 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeLibraryError(w, r, http.StatusBadRequest, "invalid_request",
 			"readingState 仅支持 unread/reading/finished", map[string]any{"field": "readingState"})
+		return
+	}
+	collectionID := strings.TrimSpace(values.Get("collection"))
+	if collectionID != "" && !validReaderID(collectionID) {
+		writeLibraryError(w, r, http.StatusNotFound, "not_found", "收藏不存在", nil)
+		return
+	}
+	scope := strings.ToLower(strings.TrimSpace(values.Get("scope")))
+	if scope != "" && !store.BuiltinScopeValid(scope) {
+		writeLibraryError(w, r, http.StatusBadRequest, "invalid_request",
+			"scope 不受支持", map[string]any{"field": "scope"})
+		return
+	}
+	series := strings.TrimSpace(values.Get("series"))
+	if values.Has("series") && !isValidSeriesName(series) {
+		writeLibraryError(w, r, http.StatusBadRequest, "invalid_request",
+			"series 必须为 1 到 200 个字符", map[string]any{"field": "series"})
 		return
 	}
 
@@ -119,7 +140,8 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if payload.Sort != sortOrder || payload.Query != query || payload.Format != format ||
-			payload.ReadingState != readingState {
+			payload.ReadingState != readingState || payload.Collection != collectionID ||
+			payload.Scope != scope || payload.Series != series {
 			writeLibraryError(w, r, http.StatusBadRequest, "invalid_request",
 				"cursor 与当前筛选/排序不匹配", map[string]any{"field": "cursor"})
 			return
@@ -131,6 +153,9 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 		Query:        query,
 		Format:       format,
 		ReadingState: readingState,
+		CollectionID: collectionID,
+		Scope:        scope,
+		Series:       series,
 		Sort:         sortOrder,
 		Cursor:       cursor,
 		Limit:        limit,
@@ -153,6 +178,9 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 			Query:        query,
 			Format:       format,
 			ReadingState: readingState,
+			Collection:   collectionID,
+			Scope:        scope,
+			Series:       series,
 			Key:          page.NextCursor.Key,
 			ID:           page.NextCursor.ID,
 			HasProgress:  page.NextCursor.HasProgress,

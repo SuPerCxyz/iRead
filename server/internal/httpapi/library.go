@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"iread/server/internal/library"
+	"iread/server/internal/store"
 )
 
 const (
@@ -26,17 +27,21 @@ type Middleware func(http.Handler) http.Handler
 // LibraryOptions 构造书库 HTTP 处理器。
 type LibraryOptions struct {
 	Service     *library.Service
+	Store       *store.Store
 	Logger      *slog.Logger
 	RequireAuth Middleware
 	RequireCSRF Middleware
+	Now         func() time.Time
 }
 
 // LibraryHandlers 暴露上传与书库只读端点；不修改阶段1 Server 结构。
 type LibraryHandlers struct {
 	service     *library.Service
+	store       *store.Store
 	logger      *slog.Logger
 	requireAuth Middleware
 	requireCSRF Middleware
+	now         func() time.Time
 }
 
 // NewLibraryHandlers 构造处理器；缺失认证/CSRF 依赖时按拒绝一切处理（fail closed）。
@@ -48,11 +53,19 @@ func NewLibraryHandlers(options LibraryOptions) (*LibraryHandlers, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	now := options.Now
+	if now == nil {
+		now = time.Now
+	}
+	// 书架/统计端点直接读写 store；未提供时只注册上传/书库基础路由，
+	// 保持既有最小测试构造方式，同时生产入口始终提供 Store。
 	return &LibraryHandlers{
 		service:     options.Service,
+		store:       options.Store,
 		logger:      logger,
 		requireAuth: options.RequireAuth,
 		requireCSRF: options.RequireCSRF,
+		now:         now,
 	}, nil
 }
 
@@ -66,6 +79,9 @@ func (h *LibraryHandlers) RegisterLibraryRoutes(mux *http.ServeMux) {
 	mux.Handle("/api/v1/books", h.authenticated(http.HandlerFunc(h.handleBookCollection)))
 	mux.Handle("/api/v1/books/", h.authenticated(http.HandlerFunc(h.handleBookItem)))
 	mux.Handle("/api/v1/settings/library", h.authenticated(http.HandlerFunc(h.handleLibrarySettings)))
+	if h.store != nil {
+		h.registerShelfRoutes(mux)
+	}
 }
 
 // RegisterLibraryRoutes 是方法版本的包级包装，便于集成方按函数名接线。
@@ -110,6 +126,12 @@ func writeLibraryError(w http.ResponseWriter, r *http.Request, status int, code,
 		RequestID: requestIDFromRequest(r),
 		Details:   details,
 	}})
+}
+
+// internalError 只记录服务端错误并返回通用消息，不泄露 SQL、路径或内部细节。
+func (h *LibraryHandlers) internalError(w http.ResponseWriter, r *http.Request, logMessage string, err error) {
+	h.logger.Error(logMessage, "error", err, "requestId", requestIDFromRequest(r))
+	writeLibraryError(w, r, http.StatusInternalServerError, "internal_error", "服务器内部错误", nil)
 }
 
 func (h *LibraryHandlers) writeServiceError(w http.ResponseWriter, r *http.Request, apiErr *library.Error) {

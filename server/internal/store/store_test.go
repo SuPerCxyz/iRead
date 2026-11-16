@@ -46,8 +46,8 @@ func TestOpenEnablesWALAndMigrates(t *testing.T) {
 	if err := database.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil {
 		t.Fatal(err)
 	}
-	if migrations != 5 {
-		t.Fatalf("迁移数量 = %d，期望 5", migrations)
+	if migrations != expectedMigrationCount(t) {
+		t.Fatalf("迁移数量 = %d，期望 %d", migrations, expectedMigrationCount(t))
 	}
 
 	var table string
@@ -71,8 +71,8 @@ func TestMigrationsAreRepeatable(t *testing.T) {
 	if err := second.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil {
 		t.Fatal(err)
 	}
-	if migrations != 5 {
-		t.Fatalf("重复打开后迁移数量 = %d", migrations)
+	if migrations != expectedMigrationCount(t) {
+		t.Fatalf("重复打开后迁移数量 = %d，期望 %d", migrations, expectedMigrationCount(t))
 	}
 }
 

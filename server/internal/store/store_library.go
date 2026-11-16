@@ -109,18 +109,23 @@ type BookFile struct {
 
 // BookMetadata 是 book_metadata 的持久化投影；TOC 仅在详情中按需读取。
 type BookMetadata struct {
-	Title            *string
-	Subtitle         *string
-	Language         *string
-	Publisher        *string
-	PublishedAt      *string
-	Identifier       *string
-	Authors          []string
-	PageCount        *int64
-	CoverResourceID  *string
-	IndexVersion     int64
-	ExtractionStatus string
-	ExtractedAt      *string
+	Title             *string
+	Subtitle          *string
+	Language          *string
+	Publisher         *string
+	PublishedAt       *string
+	Identifier        *string
+	Authors           []string
+	Series            *string
+	SeriesIndex       *float64
+	PageCount         *int64
+	CoverResourceID   *string
+	IndexVersion      int64
+	ExtractionStatus  string
+	ExtractedAt       *string
+	MetadataSource    *string
+	CoverSource       *string
+	MetadataFetchedAt *string
 }
 
 // BookSummary 是书库列表所需的联表投影。
@@ -152,12 +157,17 @@ type BookListQuery struct {
 	Query             string
 	Format            string
 	ReadingState      string
+	CollectionID      string
+	Scope             string
+	Series            string
 	Sort              string
 	HasCursor         bool
 	CursorKey         string
 	CursorID          string
 	CursorHasProgress bool
 	Limit             int
+	// Now 用于“最近添加/快速读完”等时间相关范围；零值回退当前时间。
+	Now time.Time
 }
 
 // BookListResult 是书库列表结果。
@@ -210,6 +220,14 @@ func int64Ptr(value sql.NullInt64) *int64 {
 		return nil
 	}
 	copied := value.Int64
+	return &copied
+}
+
+func float64Ptr(value sql.NullFloat64) *float64 {
+	if !value.Valid {
+		return nil
+	}
+	copied := value.Float64
 	return &copied
 }
 
@@ -633,7 +651,7 @@ func (s *Store) RenameBook(ctx context.Context, bookID, displayTitle, originalFi
 	defer func() { _ = tx.Rollback() }()
 
 	result, err := tx.ExecContext(ctx, `
-		UPDATE books SET display_title = ?, updated_at = ? WHERE id = ?`,
+		UPDATE books SET display_title = ?, display_title_user_set = 1, updated_at = ? WHERE id = ?`,
 		displayTitle, dbTime(now), bookID)
 	if err != nil {
 		return fmt.Errorf("store: 更新书籍标题失败: %w", err)
@@ -863,8 +881,8 @@ func (s *Store) ListBooks(ctx context.Context, query BookListQuery) (BookListRes
 }
 
 func bookListFilter(query BookListQuery) (string, []any) {
-	clauses := make([]string, 0, 4)
-	args := make([]any, 0, 6)
+	clauses := make([]string, 0, 7)
+	args := make([]any, 0, 10)
 	if query.Format != "" {
 		clauses = append(clauses, " AND b.format = ?")
 		args = append(args, query.Format)
@@ -877,6 +895,29 @@ func bookListFilter(query BookListQuery) (string, []any) {
 			COALESCE(m.authors_json, '') LIKE ? ESCAPE '\' OR
 			COALESCE(f.original_file_name, '') LIKE ? ESCAPE '\')`)
 		args = append(args, pattern, pattern, pattern, pattern)
+	}
+	if query.CollectionID != "" {
+		clauses = append(clauses, ` AND EXISTS (
+			SELECT 1 FROM collection_books cb
+			WHERE cb.collection_id = ? AND cb.book_id = b.id)`)
+		args = append(args, query.CollectionID)
+	}
+	if query.Scope != "" {
+		now := query.Now
+		if now.IsZero() {
+			now = time.Now()
+		}
+		if where, scopeArgs, ok := scopeFilter(query.Scope, now); ok {
+			clauses = append(clauses, where)
+			args = append(args, scopeArgs...)
+		} else {
+			// 未知范围不匹配任何行，避免优雅降级成“全部书籍”泄露非预期结果。
+			clauses = append(clauses, " AND 1 = 0")
+		}
+	}
+	if query.Series != "" {
+		clauses = append(clauses, " AND trim(COALESCE(m.series, '')) = ?")
+		args = append(args, query.Series)
 	}
 	switch query.ReadingState {
 	case "unread":
@@ -943,6 +984,9 @@ func (s *Store) GetBookDetail(ctx context.Context, bookID string) (BookDetail, e
 	var coverID sql.NullString
 	var fileCreatedAt string
 	var metadataTitle, subtitle, language, publisher, publishedAt, identifier, extractedAt sql.NullString
+	var metadataSource, coverSource, metadataFetchedAt sql.NullString
+	var series sql.NullString
+	var seriesIndex sql.NullFloat64
 	var pageCount sql.NullInt64
 	var metadataIndexVersion sql.NullInt64
 	var extractionStatus sql.NullString
@@ -957,6 +1001,7 @@ func (s *Store) GetBookDetail(ctx context.Context, bookID string) (BookDetail, e
 			f.created_at,
 			m.title, m.subtitle, m.language, m.publisher, m.published_at, m.identifier,
 			m.page_count, m.index_version, m.extraction_status, m.extracted_at,
+			m.series, m.series_index, m.metadata_source, m.cover_source, m.metadata_fetched_at,
 			rp.progress_percent, rp.updated_at
 		FROM books b
 		JOIN book_files f ON f.book_id = b.id
@@ -969,6 +1014,7 @@ func (s *Store) GetBookDetail(ctx context.Context, bookID string) (BookDetail, e
 		&detail.File.SHA256, &detail.File.StorageRelPath, &fileCreatedAt,
 		&metadataTitle, &subtitle, &language, &publisher, &publishedAt, &identifier,
 		&pageCount, &metadataIndexVersion, &extractionStatus, &extractedAt,
+		&series, &seriesIndex, &metadataSource, &coverSource, &metadataFetchedAt,
 		&progressPercent, &progressUpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return BookDetail{}, ErrBookNotFound
@@ -1004,18 +1050,23 @@ func (s *Store) GetBookDetail(ctx context.Context, bookID string) (BookDetail, e
 		detail.ProgressUpdatedAt = &parsed
 	}
 	detail.Metadata = BookMetadata{
-		Title:            stringPtr(metadataTitle),
-		Subtitle:         stringPtr(subtitle),
-		Language:         stringPtr(language),
-		Publisher:        stringPtr(publisher),
-		PublishedAt:      stringPtr(publishedAt),
-		Identifier:       stringPtr(identifier),
-		Authors:          detail.Authors,
-		PageCount:        int64Ptr(pageCount),
-		CoverResourceID:  stringPtr(coverID),
-		IndexVersion:     metadataIndexVersion.Int64,
-		ExtractionStatus: extractionStatus.String,
-		ExtractedAt:      stringPtr(extractedAt),
+		Title:             stringPtr(metadataTitle),
+		Subtitle:          stringPtr(subtitle),
+		Language:          stringPtr(language),
+		Publisher:         stringPtr(publisher),
+		PublishedAt:       stringPtr(publishedAt),
+		Identifier:        stringPtr(identifier),
+		Authors:           detail.Authors,
+		Series:            stringPtr(series),
+		SeriesIndex:       float64Ptr(seriesIndex),
+		PageCount:         int64Ptr(pageCount),
+		CoverResourceID:   stringPtr(coverID),
+		IndexVersion:      metadataIndexVersion.Int64,
+		ExtractionStatus:  extractionStatus.String,
+		ExtractedAt:       stringPtr(extractedAt),
+		MetadataSource:    stringPtr(metadataSource),
+		CoverSource:       stringPtr(coverSource),
+		MetadataFetchedAt: stringPtr(metadataFetchedAt),
 	}
 
 	var taskID sql.NullString
