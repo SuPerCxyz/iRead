@@ -42,10 +42,12 @@ type epubContainer struct {
 }
 
 type epubMeta struct {
+	ID       string `xml:"id,attr"`
 	Name     string `xml:"name,attr"`
 	Content  string `xml:"content,attr"`
 	Property string `xml:"property,attr"`
 	Refines  string `xml:"refines,attr"`
+	Value    string `xml:",chardata"`
 }
 
 type epubItem struct {
@@ -226,6 +228,7 @@ func extractEPUB(ctx context.Context, filePath, displayTitle string, report phas
 	result.PublishedAt = firstTrimmed(pkg.Metadata.Dates)
 	result.Identifier = epubIdentifier(&pkg)
 	result.Authors = uniqueStrings(pkg.Metadata.Creators)
+	result.Series, result.SeriesIndex = seriesFromEPUB(&pkg)
 
 	navPath, ncxPath := tocSources(&pkg, files, opfDir)
 	coverPath := coverSource(&pkg, opfDir)

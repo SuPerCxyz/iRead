@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 
 # 阶段1 单容器镜像：Web 构建 -> Go 构建 -> 最小运行层。
-# 运行层非 root，仅包含二进制、静态产物、CA 证书与时区数据。
+# 运行层非 root，包含二进制、静态产物、CA 证书、时区数据与 pdftoppm
+# （PDF 首屏封面）。poppler-utils 使镜像增加约 20–25 MB。
 ARG NODE_IMAGE=node:24-alpine
 ARG GO_IMAGE=golang:1.26-alpine
 ARG RUNTIME_IMAGE=alpine:3.22
@@ -43,7 +44,9 @@ RUN CGO_ENABLED=0 GOFLAGS=-buildvcs=false GOPROXY=${GOPROXY} \
 
 FROM ${RUNTIME_IMAGE}
 
-RUN apk add --no-cache ca-certificates tzdata \
+# poppler-utils 固定到 alpine 3.22 当前可用版本，升级基础镜像时需同步核对；
+# 只安装 pdftoppm 依赖所需包，避免拉入完整 poppler 桌面栈。
+RUN apk add --no-cache ca-certificates tzdata poppler-utils \
     && addgroup -S -g 10001 iread \
     && adduser -S -D -H -u 10001 -G iread -s /sbin/nologin iread \
     && mkdir -p /app/web \
@@ -61,7 +64,11 @@ ENV IREAD_ADDR=0.0.0.0:8080 \
     IREAD_WEB_DIR=/app/web \
     IREAD_BOOKS_DIR=/data/books \
     IREAD_DB_DIR=/data/db \
-    IREAD_CACHE_DIR=/data/cache
+    IREAD_CACHE_DIR=/data/cache \
+    IREAD_PDF_COVER=auto \
+    IREAD_METADATA_AUTO=on \
+    IREAD_METADATA_PROVIDERS=google,openlibrary \
+    IREAD_DOUBAN_ENABLED=0
 
 USER 10001:10001
 EXPOSE 8080

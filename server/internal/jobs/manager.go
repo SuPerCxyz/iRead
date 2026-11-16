@@ -51,6 +51,15 @@ type Options struct {
 	Poll        time.Duration
 	TaskTimeout time.Duration
 	Logger      *slog.Logger
+	// PDFCover 控制 PDF 首屏封面；空值等价 auto。
+	PDFCover PDFCoverMode
+	// Metadata 是索引完成后自动抓取在线元数据的钩子；nil 表示关闭。
+	Metadata MetadataHook
+}
+
+// MetadataHook 由元数据服务实现；索引成功提交后异步调用，失败只记录。
+type MetadataHook interface {
+	FetchAfterIndex(ctx context.Context, bookID string)
 }
 
 // Manager 是后台任务 worker 的生命周期与执行入口。
@@ -63,6 +72,9 @@ type Manager struct {
 	poll     time.Duration
 	timeout  time.Duration
 	logger   *slog.Logger
+
+	pdfCoverMode PDFCoverMode
+	metadata     MetadataHook
 
 	mu      sync.Mutex
 	ctx     context.Context
@@ -123,16 +135,22 @@ func NewManager(options Options) (*Manager, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	coverMode := options.PDFCover
+	if coverMode == "" {
+		coverMode = PDFCoverModeFrom(os.Getenv("IREAD_PDF_COVER"))
+	}
 	return &Manager{
-		store:    options.Store,
-		booksDir: booksDir,
-		cacheDir: cacheDir,
-		workers:  workers,
-		lease:    lease,
-		poll:     poll,
-		timeout:  timeout,
-		logger:   logger,
-		wake:     make(chan struct{}, 1),
+		store:        options.Store,
+		booksDir:     booksDir,
+		cacheDir:     cacheDir,
+		workers:      workers,
+		lease:        lease,
+		poll:         poll,
+		timeout:      timeout,
+		logger:       logger,
+		pdfCoverMode: coverMode,
+		metadata:     options.Metadata,
+		wake:         make(chan struct{}, 1),
 	}, nil
 }
 
@@ -268,11 +286,12 @@ func (m *Manager) runMaintenance(ctx context.Context) {
 		}
 		return
 	}
-	if result.ProgressMutations > 0 || result.UploadIntents > 0 || result.TerminalTasks > 0 {
+	if result.ProgressMutations > 0 || result.UploadIntents > 0 || result.TerminalTasks > 0 || result.MetadataCache > 0 {
 		m.logger.Info("已清理过期数据",
 			"progressMutations", result.ProgressMutations,
 			"uploadIntents", result.UploadIntents,
 			"terminalTasks", result.TerminalTasks,
+			"metadataCache", result.MetadataCache,
 		)
 	}
 }
@@ -382,8 +401,15 @@ func (m *Manager) executeTask(ctx context.Context, task store.Task) error {
 		if err != nil {
 			return err
 		}
-		_, err = m.store.FinalizeBookIndexTask(ctx, task.ID, data)
-		return err
+		if _, err = m.store.FinalizeBookIndexTask(ctx, task.ID, data); err != nil {
+			return err
+		}
+		// 索引已成功提交；在线元数据只在后台补充缺失字段，任何失败都不改变
+		// ready 状态，也不把索引任务标记为失败。
+		if m.metadata != nil && task.BookID != nil {
+			m.metadata.FetchAfterIndex(ctx, *task.BookID)
+		}
+		return nil
 	case store.TaskKindCacheClear:
 		return m.clearCacheTask(ctx, task)
 	default:

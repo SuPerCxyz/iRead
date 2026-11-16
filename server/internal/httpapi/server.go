@@ -15,6 +15,7 @@ import (
 	"iread/server/internal/auth"
 	"iread/server/internal/jobs"
 	"iread/server/internal/library"
+	"iread/server/internal/metadataservice"
 	"iread/server/internal/reader/pdf"
 	"iread/server/internal/store"
 )
@@ -39,6 +40,8 @@ type Options struct {
 	// 便于认证/静态等单元测试按需构造最小 Server。生产入口必须同时提供。
 	Library *library.Service
 	Jobs    *jobs.Manager
+	// Metadata 为在线元数据抓取服务；为空时不注册元数据路由。
+	Metadata *metadataservice.Service
 }
 
 // Server 是阶段2 HTTP 处理器集合。
@@ -55,6 +58,7 @@ type Server struct {
 	libraryHandlers  *LibraryHandlers
 	taskHandlers     *TaskHandlers
 	cacheHandlers    *CacheHandlers
+	metadataHandlers *MetadataHandlers
 	booksDir         string
 	cacheDir         string
 	setupToken       string
@@ -178,9 +182,11 @@ func New(options Options) (*Server, error) {
 	if options.Library != nil {
 		handlers, err := NewLibraryHandlers(LibraryOptions{
 			Service:     options.Library,
+			Store:       options.Store,
 			Logger:      logger,
 			RequireAuth: server.RequireAuth,
 			RequireCSRF: server.RequireCSRF,
+			Now:         server.now,
 		})
 		if err != nil {
 			return nil, err
@@ -221,6 +227,14 @@ func New(options Options) (*Server, error) {
 			return nil, err
 		}
 		server.cacheHandlers = handlers
+	}
+
+	if options.Metadata != nil {
+		handlers, err := NewMetadataHandlers(options.Metadata, server.RequireAuth, server.RequireCSRF)
+		if err != nil {
+			return nil, err
+		}
+		server.metadataHandlers = handlers
 	}
 
 	return server, nil
@@ -275,6 +289,11 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.cacheHandlers != nil {
 		s.cacheHandlers.RegisterCacheRoutes(mux)
+	}
+	// 元数据路由必须晚于阅读器路由注册：这里只接管 /books/{id}/metadata/*
+	// 子树，与书库的 /api/v1/books/ 前缀不冲突。
+	if s.metadataHandlers != nil {
+		s.metadataHandlers.RegisterMetadataRoutes(mux)
 	}
 
 	mux.HandleFunc("/", s.handleStatic)

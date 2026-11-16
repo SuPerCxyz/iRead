@@ -288,10 +288,13 @@ func truncateRunes(value string, limit int) string {
 	return string(runes[:limit])
 }
 
-func displayTitleFor(fileName, extracted string) string {
+// displayTitleFor 生成初始显示书名。清洗只用于元数据缺失时的 fallback，
+// 用户已通过 PATCH 修改的 display_title 不会被覆盖。
+func displayTitleFor(fileName, extracted string, authors []string) string {
 	title := strings.TrimSpace(extracted)
 	if title == "" {
-		title = strings.TrimSpace(strings.TrimSuffix(fileName, path.Ext(fileName)))
+		base := strings.TrimSpace(strings.TrimSuffix(fileName, path.Ext(fileName)))
+		title = CleanTitle(base, authors)
 	}
 	if title == "" {
 		title = "未命名图书"
@@ -708,7 +711,7 @@ func (s *Service) UploadContent(ctx context.Context, input UploadContentInput) (
 		UploadID:         intent.ID,
 		BookID:           bookID,
 		TaskID:           taskID,
-		DisplayTitle:     displayTitleFor(intent.FileName, result.Title),
+		DisplayTitle:     displayTitleFor(intent.FileName, result.Title, result.Authors),
 		Format:           ext,
 		MediaType:        mediaType,
 		OriginalFileName: intent.FileName,

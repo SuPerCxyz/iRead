@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"regexp"
 	"strings"
@@ -25,7 +26,7 @@ var (
 	pdfAuthorPattern  = regexp.MustCompile(`/Author`)
 )
 
-func extractPDF(ctx context.Context, filePath, displayTitle string, report phaseReporter) (extraction, error) {
+func extractPDF(ctx context.Context, filePath, displayTitle string, report phaseReporter, coverMode PDFCoverMode, logger *slog.Logger) (extraction, error) {
 	if err := statBookFile(filePath); err != nil {
 		return extraction{}, err
 	}
@@ -90,7 +91,16 @@ func extractPDF(ctx context.Context, filePath, displayTitle string, report phase
 	if err := report("cover", 2); err != nil {
 		return extraction{}, err
 	}
-	// 阶段2没有 PDF 渲染器，封面保持 null，不视为部分失败。
+	// 封面是可选派生资源：渲染失败/超时/工具缺失只记录告警，不阻断索引，
+	// 也不把 extraction_status 降为 partial（元数据与页数仍然完整）。
+	cover, coverErr := renderPDFCover(ctx, filePath, coverMode)
+	if coverErr != nil {
+		if logger != nil {
+			logger.Warn("PDF 封面渲染失败，跳过封面", "error", coverErr)
+		}
+	} else if len(cover) > 0 {
+		result.Cover = cover
+	}
 	return result, nil
 }
 

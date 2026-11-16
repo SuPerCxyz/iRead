@@ -31,6 +31,16 @@ type Config struct {
 	SecureCookie bool
 	SetupToken   string
 	IndexWorkers int
+	// PDFCover 控制 PDF 首屏封面：auto（默认，工具缺失时降级）或 off。
+	PDFCover string
+	// MetadataAuto 控制索引完成后是否自动抓取在线元数据。
+	MetadataAuto bool
+	// MetadataProviders 是内置 provider 的启用顺序，例如 google,openlibrary。
+	MetadataProviders []string
+	// GoogleBooksAPIKey 仅用于 Google Books 请求，不写入日志。
+	GoogleBooksAPIKey string
+	// DoubanEnabled 控制豆瓣 provider；默认关闭。
+	DoubanEnabled bool
 }
 
 type namedDir struct {
@@ -48,6 +58,9 @@ type envDefaults struct {
 	logFormat    string
 	publicOrigin string
 	indexWorkers string
+	pdfCover     string
+	metadataAuto string
+	providers    string
 }
 
 var defaults = envDefaults{
@@ -60,6 +73,9 @@ var defaults = envDefaults{
 	logFormat:    "text",
 	publicOrigin: "http://127.0.0.1:8080",
 	indexWorkers: "1",
+	pdfCover:     "auto",
+	metadataAuto: "on",
+	providers:    "google,openlibrary",
 }
 
 // Load 读取环境变量、规范化路径、创建存储目录并验证可写性。
@@ -146,6 +162,23 @@ func Load() (Config, error) {
 		indexWorkers = value
 	}
 
+	pdfCover, err := parseOnOffAuto("IREAD_PDF_COVER", envOr("IREAD_PDF_COVER", defaults.pdfCover))
+	if err != nil {
+		return Config{}, err
+	}
+	metadataAutoFlag, err := parseOnOff("IREAD_METADATA_AUTO", envOr("IREAD_METADATA_AUTO", defaults.metadataAuto))
+	if err != nil {
+		return Config{}, err
+	}
+	providers, err := parseProviders(envOr("IREAD_METADATA_PROVIDERS", defaults.providers))
+	if err != nil {
+		return Config{}, err
+	}
+	doubanEnabled, err := parseOnOff("IREAD_DOUBAN_ENABLED", envOr("IREAD_DOUBAN_ENABLED", "off"))
+	if err != nil {
+		return Config{}, err
+	}
+
 	for _, dir := range storageDirs {
 		if err := ensureWritableDir(dir.path); err != nil {
 			return Config{}, fmt.Errorf("%s 不可用: %w", dir.name, err)
@@ -181,20 +214,25 @@ func Load() (Config, error) {
 	}
 
 	return Config{
-		Addr:         addr,
-		Env:          env,
-		DevNoAuth:    devNoAuth,
-		BooksDir:     booksDir,
-		DBDir:        dbDir,
-		CacheDir:     cacheDir,
-		WebDir:       webDir,
-		LogLevel:     level,
-		LogFormat:    format,
-		NonLoopback:  !loopback,
-		PublicOrigin: publicOrigin,
-		SecureCookie: secureCookie,
-		SetupToken:   setupToken,
-		IndexWorkers: indexWorkers,
+		Addr:              addr,
+		Env:               env,
+		DevNoAuth:         devNoAuth,
+		BooksDir:          booksDir,
+		DBDir:             dbDir,
+		CacheDir:          cacheDir,
+		WebDir:            webDir,
+		LogLevel:          level,
+		LogFormat:         format,
+		NonLoopback:       !loopback,
+		PublicOrigin:      publicOrigin,
+		SecureCookie:      secureCookie,
+		SetupToken:        setupToken,
+		IndexWorkers:      indexWorkers,
+		PDFCover:          pdfCover,
+		MetadataAuto:      metadataAutoFlag,
+		MetadataProviders: providers,
+		GoogleBooksAPIKey: strings.TrimSpace(os.Getenv("IREAD_GOOGLE_BOOKS_KEY")),
+		DoubanEnabled:     doubanEnabled,
 	}, nil
 }
 
@@ -376,6 +414,51 @@ func ensureWritableDir(path string) error {
 		return err
 	}
 	return nil
+}
+
+// parseOnOff 解析 on/off 开关；空值取 fallback。
+func parseOnOff(key, value string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "on", "1", "true":
+		return true, nil
+	case "off", "0", "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s 仅支持 on/off", key)
+	}
+}
+
+// parseOnOffAuto 解析 auto/on/off；缺省与非法值不同，非法值必须启动失败。
+func parseOnOffAuto(key, value string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "auto":
+		return "auto", nil
+	case "off":
+		return "off", nil
+	case "on":
+		return "auto", nil
+	default:
+		return "", fmt.Errorf("%s 仅支持 auto/off", key)
+	}
+}
+
+// parseProviders 解析内置 provider 顺序，去重并保留顺序。
+func parseProviders(value string) ([]string, error) {
+	allowed := map[string]bool{"google": true, "openlibrary": true, "douban": true}
+	providers := make([]string, 0, 3)
+	seen := map[string]bool{}
+	for _, part := range strings.Split(value, ",") {
+		name := strings.ToLower(strings.TrimSpace(part))
+		if name == "" || seen[name] {
+			continue
+		}
+		if !allowed[name] {
+			return nil, fmt.Errorf("IREAD_METADATA_PROVIDERS 包含未知 provider %q（仅支持 google/openlibrary/douban）", name)
+		}
+		seen[name] = true
+		providers = append(providers, name)
+	}
+	return providers, nil
 }
 
 func parseLogLevel(value string) (slog.Level, error) {

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"iread/server/internal/store"
+	"iread/server/internal/titles"
 )
 
 type phaseReporter func(phase string, completed int64) error
@@ -23,6 +24,8 @@ type extraction struct {
 	PublishedAt   *string
 	Identifier    *string
 	Authors       []string
+	Series        *string
+	SeriesIndex   *float64
 	PageCount     *int64
 	TOC           []store.BookTOCEntry
 	Cover         []byte
@@ -74,7 +77,7 @@ func (m *Manager) indexBook(ctx context.Context, task store.Task) (store.BookInd
 	case "epub":
 		result, err = extractEPUB(ctx, path, source.DisplayTitle, report)
 	case "pdf":
-		result, err = extractPDF(ctx, path, source.DisplayTitle, report)
+		result, err = extractPDF(ctx, path, source.DisplayTitle, report, m.pdfCoverMode, m.logger)
 	case "cbz":
 		result, err = extractCBZ(ctx, path, source.DisplayTitle, report)
 	case "cbr":
@@ -87,6 +90,10 @@ func (m *Manager) indexBook(ctx context.Context, task store.Task) (store.BookInd
 	}
 
 	partial := result.Partial
+	if result.Series == nil {
+		// EPUB 由 OPF 提供系列；漫画按原始文件名解析，PDF 本期不提取。
+		result.Series, result.SeriesIndex = seriesFromFileName(format, source.OriginalName)
+	}
 	coverGenerated := false
 	if len(result.Cover) > 0 {
 		grid, detail, coverErr := generateCoverJPEGsSafely(result.Cover)
@@ -116,6 +123,14 @@ func (m *Manager) indexBook(ctx context.Context, task store.Task) (store.BookInd
 			title = &fallback
 		}
 	}
+	// 上传阶段可能还不知道作者（PDF Info 由索引阶段才解析），因此文件名中的
+	// “(作者)”只能在索引阶段剥离。只在用户未手动改名时更新显示书名。
+	if cleaned := titles.Clean(source.DisplayTitle, result.Authors); cleaned != "" && cleaned != source.DisplayTitle {
+		if updateErr := m.store.UpdateDisplayTitleIfNotUserSet(ctx, source.BookID, cleaned); updateErr != nil {
+			m.logger.Warn("更新清洗后的显示书名失败，保留原值",
+				"bookId", source.BookID, "taskId", task.ID, "error", updateErr)
+		}
+	}
 	status := "ok"
 	if partial {
 		status = "partial"
@@ -128,6 +143,8 @@ func (m *Manager) indexBook(ctx context.Context, task store.Task) (store.BookInd
 		PublishedAt:      result.PublishedAt,
 		Identifier:       result.Identifier,
 		Authors:          result.Authors,
+		Series:           result.Series,
+		SeriesIndex:      result.SeriesIndex,
 		PageCount:        result.PageCount,
 		TOC:              result.TOC,
 		CoverGenerated:   coverGenerated,

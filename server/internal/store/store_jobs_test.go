@@ -351,12 +351,23 @@ func TestRunMaintenancePrunesStaleData(t *testing.T) {
 	insertIntent(taskID(15), "awaiting-upload", "none", now.Add(-10*24*time.Hour), now.Add(-10*24*time.Hour))
 	insertIntent(taskID(16), "stored", "committed", now.Add(-10*24*time.Hour), now.Add(-10*24*time.Hour))
 
+	// 元数据缓存：旧行清理，新行保留。
+	if err := database.PutMetadataCache(ctx, "title=old", "google", `[]`, now.Add(-40*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.PutMetadataCache(ctx, "title=new", "google", `[]`, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
 	result, err := database.RunMaintenance(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.ProgressMutations != 2 || result.UploadIntents != 2 || result.TerminalTasks != 2 {
+	if result.ProgressMutations != 2 || result.UploadIntents != 2 || result.TerminalTasks != 2 || result.MetadataCache != 1 {
 		t.Fatalf("清理结果 = %+v", result)
+	}
+	if got := countRows(t, database.db, "metadata_cache"); got != 1 {
+		t.Fatalf("最近缓存应保留，实际行数 = %d", got)
 	}
 
 	assertTaskExists := func(id string, want bool) {

@@ -368,3 +368,76 @@ func TestLoadRejectsInvalidOptions(t *testing.T) {
 		t.Fatal("非法监听地址未被拒绝")
 	}
 }
+
+func TestLoadPDFCoverDefaultsAndValidation(t *testing.T) {
+	root := setValidEnv(t)
+	_ = root
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.PDFCover != "auto" {
+		t.Fatalf("PDFCover 默认 = %q，期望 auto", cfg.PDFCover)
+	}
+	for _, value := range []string{"off", "OFF", "auto"} {
+		t.Setenv("IREAD_PDF_COVER", value)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load(%q) error = %v", value, err)
+		}
+		want := "auto"
+		if strings.EqualFold(value, "off") {
+			want = "off"
+		}
+		if cfg.PDFCover != want {
+			t.Fatalf("PDFCover(%q) = %q，期望 %q", value, cfg.PDFCover, want)
+		}
+	}
+	t.Setenv("IREAD_PDF_COVER", "sometimes")
+	if _, err := Load(); err == nil {
+		t.Fatal("非法 IREAD_PDF_COVER 应拒绝启动")
+	}
+}
+
+func TestLoadMetadataDefaultsAndProviders(t *testing.T) {
+	setValidEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if !cfg.MetadataAuto || cfg.DoubanEnabled {
+		t.Fatalf("默认 = auto:%v douban:%v", cfg.MetadataAuto, cfg.DoubanEnabled)
+	}
+	if strings.Join(cfg.MetadataProviders, ",") != "google,openlibrary" {
+		t.Fatalf("默认 provider 顺序 = %v", cfg.MetadataProviders)
+	}
+
+	t.Setenv("IREAD_METADATA_PROVIDERS", "openlibrary, google,openlibrary,douban")
+	t.Setenv("IREAD_DOUBAN_ENABLED", "1")
+	t.Setenv("IREAD_METADATA_AUTO", "off")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if strings.Join(cfg.MetadataProviders, ",") != "openlibrary,google,douban" {
+		t.Fatalf("provider 顺序/去重 = %v", cfg.MetadataProviders)
+	}
+	if !cfg.DoubanEnabled || cfg.MetadataAuto {
+		t.Fatalf("开关 = douban:%v auto:%v", cfg.DoubanEnabled, cfg.MetadataAuto)
+	}
+
+	t.Setenv("IREAD_METADATA_PROVIDERS", "google,unknown")
+	if _, err := Load(); err == nil {
+		t.Fatal("未知 provider 应拒绝启动")
+	}
+	t.Setenv("IREAD_METADATA_PROVIDERS", "google")
+	t.Setenv("IREAD_METADATA_AUTO", "maybe")
+	if _, err := Load(); err == nil {
+		t.Fatal("非法 IREAD_METADATA_AUTO 应拒绝启动")
+	}
+	t.Setenv("IREAD_METADATA_AUTO", "on")
+	t.Setenv("IREAD_DOUBAN_ENABLED", "yes")
+	if _, err := Load(); err == nil {
+		t.Fatal("非法 IREAD_DOUBAN_ENABLED 应拒绝启动")
+	}
+}

@@ -118,6 +118,8 @@ type BookIndexData struct {
 	PublishedAt      *string
 	Identifier       *string
 	Authors          []string
+	Series           *string
+	SeriesIndex      *float64
 	PageCount        *int64
 	TOC              []BookTOCEntry
 	CoverGenerated   bool
@@ -697,17 +699,22 @@ func (s *Store) FinalizeBookIndexTask(ctx context.Context, taskID string, data B
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO book_metadata (
 			book_id, title, subtitle, language, publisher, published_at, identifier,
-			authors_json, page_count, toc_json, cover_resource_id, index_version,
+			authors_json, series, series_index, page_count, toc_json, cover_resource_id, index_version,
 			extraction_status, extracted_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(book_id) DO UPDATE SET
-			title = excluded.title,
-			subtitle = excluded.subtitle,
-			language = excluded.language,
-			publisher = excluded.publisher,
-			published_at = excluded.published_at,
-			identifier = excluded.identifier,
-			authors_json = excluded.authors_json,
+			-- 重索引时提取结果优先，但提取不到的可选字段保留既有值：这些值
+			-- 可能来自在线元数据补全或用户 apply，不能被一次重索引清空。
+			title = COALESCE(excluded.title, book_metadata.title),
+			subtitle = COALESCE(excluded.subtitle, book_metadata.subtitle),
+			language = COALESCE(excluded.language, book_metadata.language),
+			publisher = COALESCE(excluded.publisher, book_metadata.publisher),
+			published_at = COALESCE(excluded.published_at, book_metadata.published_at),
+			identifier = COALESCE(excluded.identifier, book_metadata.identifier),
+			authors_json = CASE WHEN excluded.authors_json = '[]'
+				THEN book_metadata.authors_json ELSE excluded.authors_json END,
+			series = COALESCE(excluded.series, book_metadata.series),
+			series_index = COALESCE(excluded.series_index, book_metadata.series_index),
 			page_count = excluded.page_count,
 			toc_json = excluded.toc_json,
 			cover_resource_id = excluded.cover_resource_id,
@@ -718,7 +725,8 @@ func (s *Store) FinalizeBookIndexTask(ctx context.Context, taskID string, data B
 		*task.BookID, nullableStringValue(data.Title), nullableStringValue(data.Subtitle),
 		nullableStringValue(data.Language), nullableStringValue(data.Publisher),
 		nullableStringValue(data.PublishedAt), nullableStringValue(data.Identifier),
-		string(authorsJSON), nullableIntValue(data.PageCount), string(tocJSON),
+		string(authorsJSON), nullableStringValue(data.Series), nullableFloatValue(data.SeriesIndex),
+		nullableIntValue(data.PageCount), string(tocJSON),
 		coverResourceID, newVersion, data.ExtractionStatus, now, now); err != nil {
 		return 0, fmt.Errorf("写入书籍元数据失败: %w", err)
 	}
@@ -943,14 +951,16 @@ type MaintenanceResult struct {
 	ProgressMutations int64
 	UploadIntents     int64
 	TerminalTasks     int64
+	MetadataCache     int64
 }
 
 // 低频清理保留期。上传意图只在已过期一段时间且未进入提交阶段时删除；终态
 // 任务保留 30 天，并始终保留每本书/每种任务的最新一条，避免书库详情失去
 // 最近任务入口。
 const (
-	maintenanceUploadIntentRetention = 7 * 24 * time.Hour
-	maintenanceTerminalTaskRetention = 30 * 24 * time.Hour
+	maintenanceUploadIntentRetention  = 7 * 24 * time.Hour
+	maintenanceTerminalTaskRetention  = 30 * 24 * time.Hour
+	maintenanceMetadataCacheRetention = 30 * 24 * time.Hour
 )
 
 // RunMaintenance 执行低频数据清理：进度幂等记录、过期上传意图与终态旧任务。
@@ -982,6 +992,13 @@ func (s *Store) RunMaintenance(ctx context.Context) (MaintenanceResult, error) {
 		errs = append(errs, fmt.Errorf("读取上传意图清理结果失败: %w", rowsErr))
 	} else {
 		result.UploadIntents = affected
+	}
+
+	prunedCache, err := s.PruneMetadataCache(ctx, maintenanceMetadataCacheRetention)
+	if err != nil {
+		errs = append(errs, err)
+	} else {
+		result.MetadataCache = prunedCache
 	}
 
 	taskCutoff := formatStoreTime(now.Add(-maintenanceTerminalTaskRetention))
@@ -1092,6 +1109,13 @@ func nullableStringValue(value *string) any {
 }
 
 func nullableIntValue(value *int64) any {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
+func nullableFloatValue(value *float64) any {
 	if value == nil {
 		return nil
 	}

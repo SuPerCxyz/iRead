@@ -33,6 +33,15 @@ services:
       # 默认 public origin 为 http://127.0.0.1:8080；索引 worker 上限为 1。
       IREAD_LOG_LEVEL: ${IREAD_LOG_LEVEL:-info}
       IREAD_LOG_FORMAT: ${IREAD_LOG_FORMAT:-text}
+      # PDF 首屏封面：auto（默认，容器内含 pdftoppm）或 off。
+      IREAD_PDF_COVER: ${IREAD_PDF_COVER:-auto}
+      # 在线元数据：默认自动抓取；无网络时抓取失败只记录，不影响索引 ready。
+      IREAD_METADATA_AUTO: ${IREAD_METADATA_AUTO:-on}
+      IREAD_METADATA_PROVIDERS: ${IREAD_METADATA_PROVIDERS:-google,openlibrary}
+      # Google Books 可选 API key；未设置时使用免 key 配额。
+      IREAD_GOOGLE_BOOKS_KEY: ${IREAD_GOOGLE_BOOKS_KEY:-}
+      # 豆瓣默认关闭（HTML 解析 + 反爬风险），用户可显式开启。
+      IREAD_DOUBAN_ENABLED: ${IREAD_DOUBAN_ENABLED:-0}
     volumes:
       - iread-books:/data/books
       - iread-db:/data/db

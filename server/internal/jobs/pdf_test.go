@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"encoding/json"
+	"os/exec"
 	"testing"
 
 	"iread/server/internal/store"
@@ -48,8 +49,13 @@ func TestManagerIndexesPDFMetadataAndPageCount(t *testing.T) {
 	if tocJSON != "[]" {
 		t.Fatalf("PDF toc = %s", tocJSON)
 	}
-	if coverID != nil {
-		t.Fatalf("无渲染器 PDF 封面应为 null，得到 %v", *coverID)
+	// PDF 封面取决于 pdftoppm 是否可用：可用时必须生成，缺失时保持 null。
+	if _, err := exec.LookPath("pdftoppm"); err == nil {
+		if coverID == nil {
+			t.Fatal("pdftoppm 可用时 PDF 封面不应为 null")
+		}
+	} else if coverID != nil {
+		t.Fatalf("缺少 pdftoppm 时 PDF 封面应为 null，得到 %v", *coverID)
 	}
 	if env.fileHash(bookID) != beforeHash {
 		t.Fatal("PDF 索引修改了原件")

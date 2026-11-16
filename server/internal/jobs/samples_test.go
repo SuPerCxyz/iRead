@@ -15,6 +15,8 @@ type epubSampleOptions struct {
 	nonce          int
 	encryptionXML  []byte
 	mimetypeMethod uint16
+	series         string
+	seriesIndex    string
 }
 
 func buildEPUB(t *testing.T, options epubSampleOptions) []byte {
@@ -44,6 +46,7 @@ func buildEPUB(t *testing.T, options epubSampleOptions) []byte {
     <dc:publisher>Test Press</dc:publisher>
     <dc:date>2024-01-02</dc:date>
     <dc:identifier id="uid">urn:uuid:12345678-1234-1234-1234-123456789abc</dc:identifier>
+    %s
   </metadata>
   <manifest>
     %s
@@ -52,7 +55,7 @@ func buildEPUB(t *testing.T, options epubSampleOptions) []byte {
     <itemref idref="chapter1"/>
     <itemref idref="chapter2"/>
   </spine>
-</package>`, joinLines(manifest), spineToc)
+</package>`, epubSeriesMeta(options), joinLines(manifest), spineToc)
 
 	entries := []zipEntry{
 		{name: "mimetype", data: []byte("application/epub+zip"), method: options.mimetypeMethod},
@@ -116,6 +119,18 @@ func buildEPUB(t *testing.T, options epubSampleOptions) []byte {
 		})
 	}
 	return buildZIP(t, entries)
+}
+
+// epubSeriesMeta 生成 calibre 系列元数据；未设置时返回空行。
+func epubSeriesMeta(options epubSampleOptions) string {
+	metas := ""
+	if options.series != "" {
+		metas += fmt.Sprintf(`<meta name="calibre:series" content="%s"/>`, options.series)
+	}
+	if options.seriesIndex != "" {
+		metas += fmt.Sprintf(`<meta name="calibre:series_index" content="%s"/>`, options.seriesIndex)
+	}
+	return metas
 }
 
 func joinLines(lines []string) string {

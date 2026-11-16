@@ -17,6 +17,7 @@ import (
 	"iread/server/internal/httpapi"
 	"iread/server/internal/jobs"
 	"iread/server/internal/library"
+	"iread/server/internal/metadataservice"
 	"iread/server/internal/store"
 )
 
@@ -89,12 +90,28 @@ func run() error {
 		return fmt.Errorf("书库服务初始化失败: %w", err)
 	}
 
+	metadataService, err := metadataservice.NewService(metadataservice.Config{
+		Store:             database,
+		CacheDir:          cfg.CacheDir,
+		Logger:            logger,
+		Providers:         cfg.MetadataProviders,
+		GoogleBooksAPIKey: cfg.GoogleBooksAPIKey,
+		DoubanEnabled:     cfg.DoubanEnabled,
+		Auto:              cfg.MetadataAuto,
+		Now:               time.Now,
+	})
+	if err != nil {
+		return fmt.Errorf("元数据服务初始化失败: %w", err)
+	}
+
 	manager, err := jobs.NewManager(jobs.Options{
 		Store:    database,
 		BooksDir: cfg.BooksDir,
 		CacheDir: cfg.CacheDir,
 		Workers:  cfg.IndexWorkers,
 		Logger:   logger,
+		PDFCover: jobs.PDFCoverModeFrom(cfg.PDFCover),
+		Metadata: metadataService,
 	})
 	if err != nil {
 		return fmt.Errorf("后台任务初始化失败: %w", err)
@@ -123,6 +140,7 @@ func run() error {
 		DevNoAuth:    cfg.DevNoAuth,
 		Library:      libraryService,
 		Jobs:         manager,
+		Metadata:     metadataService,
 	})
 	if err != nil {
 		return err
