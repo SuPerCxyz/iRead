@@ -87,8 +87,8 @@ export class CanvasPixelBudget {
    * 按 lastUsed 从旧到新淘汰，直到回到预算内。
    * @returns 被淘汰的页码；调用方负责释放对应 canvas。
    */
-  evict(protectedPages: ReadonlySet<number> | readonly number[] = []): number[] {
-    if (this.#totalPixels <= this.#maxPixels) {
+  evict(protectedPages: ReadonlySet<number> | readonly number[] = [], reservePixels = 0): number[] {
+    if (this.#totalPixels + reservePixels <= this.#maxPixels) {
       return []
     }
     const protectedSet =
@@ -101,7 +101,7 @@ export class CanvasPixelBudget {
       )
     const evicted: number[] = []
     for (const [pageNumber, entry] of candidates) {
-      if (this.#totalPixels <= this.#maxPixels) {
+      if (this.#totalPixels + reservePixels <= this.#maxPixels) {
         break
       }
       this.#entries.delete(pageNumber)

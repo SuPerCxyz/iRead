@@ -36,8 +36,10 @@ func (s *Service) queryForSnapshot(snapshot store.MetadataSnapshot) metadata.Que
 
 // buildRegistry 合并内置与启用中的外部 provider，并注入缓存读写。
 func (s *Service) buildRegistry(ctx context.Context) *metadata.Registry {
-	providers := make([]metadata.Provider, 0, len(s.builtin)+4)
-	providers = append(providers, s.builtin...)
+	cached := make([]metadata.Provider, 0, len(s.builtin)+4)
+	for _, provider := range s.builtin {
+		cached = append(cached, &cachedProvider{provider: provider, service: s})
+	}
 	records, err := s.store.ListMetadataProviders(ctx, true)
 	if err != nil {
 		// 外部 provider 读取失败只记录；内置源仍可工作。
@@ -54,13 +56,11 @@ func (s *Service) buildRegistry(ctx context.Context) *metadata.Registry {
 				client,
 				len(s.builtin)+index,
 			)
-			providers = append(providers, external)
+			cached = append(cached, &cachedProvider{
+				provider: external, service: s,
+				keyPrefix: "custom:" + record.ID + ":" + record.UpdatedAt.Format(time.RFC3339Nano) + ":",
+			})
 		}
-	}
-	// 缓存层：命中则跳过网络；未命中时执行真实检索并按 provider 落库。
-	cached := make([]metadata.Provider, 0, len(providers))
-	for _, provider := range providers {
-		cached = append(cached, &cachedProvider{provider: provider, service: s})
 	}
 	registry := metadata.NewRegistry(metadata.Options{
 		Providers: cached,
@@ -78,17 +78,17 @@ func (s *Service) search(ctx context.Context, query metadata.Query) ([]metadata.
 	return result.Candidates, result.Errors
 }
 
-// cachedProvider 为每个 provider 增加结果缓存。缓存键由查询与 provider 名组成，
-// 不含任何密钥；缓存内容只保存已规范化的候选 JSON。
+// cachedProvider 将自定义源的配置版本计入查询键，并保留实际来源名。
 type cachedProvider struct {
-	provider metadata.Provider
-	service  *Service
+	provider  metadata.Provider
+	service   *Service
+	keyPrefix string
 }
 
 func (p *cachedProvider) Name() string { return p.provider.Name() }
 
 func (p *cachedProvider) Search(ctx context.Context, query metadata.Query) ([]metadata.Candidate, error) {
-	key := query.CacheKey()
+	key := p.keyPrefix + query.CacheKey()
 	if entry, ok, err := p.service.store.GetMetadataCache(ctx, key, p.provider.Name(), p.service.cacheTTL); err == nil && ok {
 		var cached []metadata.Candidate
 		if json.Unmarshal([]byte(entry.ResponseJSON), &cached) == nil {
@@ -116,7 +116,7 @@ func (p *cachedProvider) ByISBN(ctx context.Context, isbn string) (*metadata.Can
 	if normalized.ISBN == "" {
 		return nil, metadata.ErrNoResult
 	}
-	key := "isbn-only:" + normalized.CacheKey()
+	key := p.keyPrefix + "isbn-only:" + normalized.CacheKey()
 	if entry, ok, err := p.service.store.GetMetadataCache(ctx, key, p.provider.Name(), p.service.cacheTTL); err == nil && ok {
 		var cached metadata.Candidate
 		if json.Unmarshal([]byte(entry.ResponseJSON), &cached) == nil {
@@ -135,13 +135,15 @@ func (p *cachedProvider) ByISBN(ctx context.Context, isbn string) (*metadata.Can
 	return candidate, nil
 }
 
-// applyCandidateCover 下载候选封面并写入派生缓存；仅在书籍仍无封面时生效。
+// applyCandidateCover 下载候选封面并写入派生缓存；replace 为 true 时显式
+// 替换已有封面，否则仅在书籍仍无封面时生效。
 // 返回写入的来源名（provider），空表示没有可写入的封面。
-func (s *Service) applyCandidateCover(ctx context.Context, snapshot store.MetadataSnapshot, candidate metadata.Candidate) (string, error) {
+func (s *Service) applyCandidateCover(ctx context.Context, snapshot store.MetadataSnapshot, candidate metadata.Candidate, replace bool) (string, error) {
 	if strings.TrimSpace(candidate.CoverURL) == "" {
 		return "", nil
 	}
-	if snapshot.CoverResourceID != nil && strings.TrimSpace(*snapshot.CoverResourceID) != "" {
+	hasCover := snapshot.CoverResourceID != nil && strings.TrimSpace(*snapshot.CoverResourceID) != ""
+	if hasCover && !replace {
 		// 已有封面时不下载、不写库，避免覆盖用户现有封面。
 		return "", nil
 	}
@@ -161,9 +163,8 @@ func (s *Service) applyCandidateCover(ctx context.Context, snapshot store.Metada
 	if err != nil {
 		return "", err
 	}
-	// 写入当前索引版本目录：书籍此前的 cover_resource_id 为空，因此不会与
-	// 既有派生封面冲突；books.index_version 保持不变，阅读器 manifest 的
-	// 索引版本语义不受影响。
+	// 写入当前索引版本目录：封面文件路径仍由 indexVersion 决定，替换时
+	// 覆盖同一目录；resource_id 追加唯一后缀，用于生成新的封面 URL。
 	version := snapshot.IndexVersion
 	if err := covers.WriteFiles(s.cacheDir, snapshot.BookID, version, grid, detail); err != nil {
 		return "", err
@@ -172,7 +173,14 @@ func (s *Service) applyCandidateCover(ctx context.Context, snapshot store.Metada
 	if source == "" {
 		source = "external"
 	}
-	written, err := s.store.SetBookCoverResource(ctx, snapshot.BookID, "cover:"+formatInt(version), source, s.now().UTC())
+	resourceID := "cover:" + formatInt(version)
+	var written bool
+	if replace {
+		resourceID += ":" + strconv.FormatInt(s.now().UTC().UnixNano(), 10)
+		written, err = s.store.ReplaceBookCoverResource(ctx, snapshot.BookID, resourceID, source, s.now().UTC())
+	} else {
+		written, err = s.store.SetBookCoverResource(ctx, snapshot.BookID, resourceID, source, s.now().UTC())
+	}
 	if err != nil {
 		return "", err
 	}

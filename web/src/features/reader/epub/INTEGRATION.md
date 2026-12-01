@@ -40,7 +40,7 @@ import {
 ## 已知边界（后续阶段）
 
 - 未实现相邻章节预取、搜索、文字选择高亮与共享调度；属于 3.6/5.x。
-- 上下边距在分页模式下映射到 Paginator 的 `margin`/`max-block-size`，滚动模式用正文 `padding-block`；不是逐像素设计稿。
+- 上下边距在分页模式下映射到 Paginator 的 `margin` 和 `max-block-size`。连续滚动模式在章节滚动视口外留出等量空间，改变前从当前可见正文记录锚点。
 - 固定布局 EPUB 明确拒绝。
 - `/read/:id` 的 Shell 接线不在本模块范围内；接入前该路由仍显示共享 Shell 占位。
 

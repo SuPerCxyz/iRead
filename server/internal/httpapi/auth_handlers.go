@@ -18,6 +18,7 @@ type authStatusResponse struct {
 	CSRFToken          string `json:"csrfToken"`
 	CSRFExpiresAt      string `json:"csrfExpiresAt"`
 	SetupTokenRequired bool   `json:"setupTokenRequired"`
+	OIDCEnabled        bool   `json:"oidcEnabled,omitempty"`
 }
 
 type authPasswordRequest struct {
@@ -113,6 +114,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		CSRFToken:          csrfToken,
 		CSRFExpiresAt:      expiresAt.UTC().Format(time.RFC3339),
 		SetupTokenRequired: s.setupToken != "",
+		OIDCEnabled:        initialized && s.oidc != nil,
 	})
 }
 

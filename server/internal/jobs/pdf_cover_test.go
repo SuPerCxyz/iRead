@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,10 +87,24 @@ func TestRenderPDFCoverProducesJPEG(t *testing.T) {
 	if err := os.WriteFile(path, buildPDFWithImage(t, 900, 1350), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := os.Rename(path, filepath.Join(dir, "100%.pdf")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Seek(5, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
 	started := time.Now()
-	cover, err := renderPDFCover(context.Background(), path, PDFCoverAuto)
+	cover, err := renderPDFCover(context.Background(), file, PDFCoverAuto)
 	if err != nil {
 		t.Fatalf("renderPDFCover() error = %v", err)
+	}
+	if offset, err := file.Seek(0, io.SeekCurrent); err != nil || offset != 5 {
+		t.Fatalf("封面渲染后原件位置 = %d, err=%v，期望 5", offset, err)
 	}
 	elapsed := time.Since(started)
 	if len(cover) == 0 {
@@ -114,7 +129,7 @@ func TestRenderPDFCoverProducesJPEG(t *testing.T) {
 }
 
 func TestRenderPDFCoverOffSkipsTool(t *testing.T) {
-	cover, err := renderPDFCover(context.Background(), "/does/not/exist.pdf", PDFCoverOff)
+	cover, err := renderPDFCover(context.Background(), nil, PDFCoverOff)
 	if err != nil {
 		t.Fatalf("off 模式不应执行渲染: %v", err)
 	}
@@ -125,8 +140,8 @@ func TestRenderPDFCoverOffSkipsTool(t *testing.T) {
 
 func TestRenderPDFCoverRejectsMissingFile(t *testing.T) {
 	requirePDFTools(t)
-	if _, err := renderPDFCover(context.Background(), filepath.Join(t.TempDir(), "missing.pdf"), PDFCoverAuto); err == nil {
-		t.Fatal("不存在的 PDF 应返回错误")
+	if _, err := renderPDFCover(context.Background(), nil, PDFCoverAuto); err == nil {
+		t.Fatal("缺少打开的 PDF 应返回错误")
 	}
 }
 

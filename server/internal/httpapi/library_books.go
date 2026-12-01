@@ -30,6 +30,7 @@ type bookCursorPayload struct {
 	Collection   string `json:"collection,omitempty"`
 	Scope        string `json:"scope,omitempty"`
 	Series       string `json:"series,omitempty"`
+	Favorites    bool   `json:"favorites,omitempty"`
 	Key          string `json:"key"`
 	ID           string `json:"id"`
 	HasProgress  bool   `json:"hasProgress,omitempty"`
@@ -72,7 +73,7 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 	allowed := map[string]bool{
 		"q": true, "format": true, "sort": true, "readingState": true,
 		"cursor": true, "limit": true,
-		"collection": true, "scope": true, "series": true,
+		"collection": true, "scope": true, "series": true, "favorites": true,
 	}
 	for key := range values {
 		if !allowed[key] {
@@ -81,16 +82,14 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	readingState := strings.ToLower(strings.TrimSpace(values.Get("readingState")))
-	switch readingState {
-	case "", "unread", "reading", "finished":
-	default:
+	if readingState != "" && !store.ReadingStateValid(readingState) {
 		writeLibraryError(w, r, http.StatusBadRequest, "invalid_request",
 			"readingState 仅支持 unread/reading/finished", map[string]any{"field": "readingState"})
 		return
 	}
 	collectionID := strings.TrimSpace(values.Get("collection"))
 	if collectionID != "" && !validReaderID(collectionID) {
-		writeLibraryError(w, r, http.StatusNotFound, "not_found", "收藏不存在", nil)
+		writeLibraryError(w, r, http.StatusNotFound, "not_found", "书架不存在", nil)
 		return
 	}
 	scope := strings.ToLower(strings.TrimSpace(values.Get("scope")))
@@ -104,6 +103,18 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 		writeLibraryError(w, r, http.StatusBadRequest, "invalid_request",
 			"series 必须为 1 到 200 个字符", map[string]any{"field": "series"})
 		return
+	}
+	var favoritesOnly bool
+	if values.Has("favorites") {
+		switch values.Get("favorites") {
+		case "true":
+			favoritesOnly = true
+		case "false":
+		default:
+			writeLibraryError(w, r, http.StatusBadRequest, "invalid_request",
+				"favorites 仅支持 true 或 false", map[string]any{"field": "favorites"})
+			return
+		}
 	}
 
 	limit := defaultBookListLimit
@@ -141,7 +152,7 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 		}
 		if payload.Sort != sortOrder || payload.Query != query || payload.Format != format ||
 			payload.ReadingState != readingState || payload.Collection != collectionID ||
-			payload.Scope != scope || payload.Series != series {
+			payload.Scope != scope || payload.Series != series || payload.Favorites != favoritesOnly {
 			writeLibraryError(w, r, http.StatusBadRequest, "invalid_request",
 				"cursor 与当前筛选/排序不匹配", map[string]any{"field": "cursor"})
 			return
@@ -150,15 +161,16 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	page, apiErr := h.service.ListBooks(r.Context(), library.BookListParams{
-		Query:        query,
-		Format:       format,
-		ReadingState: readingState,
-		CollectionID: collectionID,
-		Scope:        scope,
-		Series:       series,
-		Sort:         sortOrder,
-		Cursor:       cursor,
-		Limit:        limit,
+		Query:         query,
+		Format:        format,
+		ReadingState:  readingState,
+		CollectionID:  collectionID,
+		Scope:         scope,
+		Series:        series,
+		FavoritesOnly: favoritesOnly,
+		Sort:          sortOrder,
+		Cursor:        cursor,
+		Limit:         limit,
 	})
 	if apiErr != nil {
 		h.writeServiceError(w, r, apiErr)
@@ -181,6 +193,7 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 			Collection:   collectionID,
 			Scope:        scope,
 			Series:       series,
+			Favorites:    favoritesOnly,
 			Key:          page.NextCursor.Key,
 			ID:           page.NextCursor.ID,
 			HasProgress:  page.NextCursor.HasProgress,
@@ -228,6 +241,10 @@ func (h *LibraryHandlers) handleBookItem(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		h.downloadBook(w, r, bookID)
+	case len(parts) == 2 && parts[1] == "document-preview":
+		h.getDocumentPreview(w, r, bookID)
+	case len(parts) == 4 && parts[1] == "versions" && parts[3] == "document-preview":
+		h.getDocumentContent(w, r, bookID, parts[2])
 	case len(parts) == 2 && parts[1] == "cover":
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", "GET")
@@ -235,6 +252,27 @@ func (h *LibraryHandlers) handleBookItem(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		h.getCover(w, r, bookID)
+	case h.store != nil && len(parts) == 2 && parts[1] == "review":
+		if r.Method != http.MethodPatch {
+			w.Header().Set("Allow", "PATCH")
+			writeLibraryError(w, r, http.StatusMethodNotAllowed, "invalid_request", "请求方法不支持", nil)
+			return
+		}
+		h.mutation(func(w http.ResponseWriter, r *http.Request) { h.patchBookReview(w, r, bookID) }).ServeHTTP(w, r)
+	case h.store != nil && len(parts) == 2 && (parts[1] == "reading-log" || parts[1] == "related"):
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			writeLibraryError(w, r, http.StatusMethodNotAllowed, "invalid_request", "请求方法不支持", nil)
+			return
+		}
+		if !h.requireDetailsBook(w, r, bookID) {
+			return
+		}
+		if parts[1] == "reading-log" {
+			h.getBookReadingLog(w, r, bookID)
+		} else {
+			h.getRelatedBooks(w, r, bookID)
+		}
 	case len(parts) == 2 && parts[1] == "reindex":
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
@@ -257,6 +295,24 @@ func (h *LibraryHandlers) getBook(w http.ResponseWriter, r *http.Request, bookID
 	}
 	dto := bookDetailDTOFrom(detail)
 	dto.Progress = progressDTOFromSummary(detail.BookSummary)
+	if h.store != nil {
+		review, activity, err := h.store.GetBookDetailsActivity(r.Context(), bookID)
+		if errors.Is(err, store.ErrBookNotFound) {
+			writeLibraryError(w, r, http.StatusNotFound, "not_found", "书籍不存在", nil)
+			return
+		}
+		if err != nil {
+			h.internalError(w, r, "读取书籍个人评价和阅读活动失败", err)
+			return
+		}
+		dto.PersonalReview = &review
+		dto.ReadingActivity = &bookReadingActivityDTO{TotalSeconds: activity.TotalSeconds}
+		if activity.LastCompletion != nil {
+			dto.ReadingActivity.LastCompletion = &bookCompletionEvidenceDTO{
+				At: apiTime(activity.LastCompletion.At), Source: activity.LastCompletion.Source,
+			}
+		}
+	}
 	writeLibraryData(w, http.StatusOK, dto)
 }
 
@@ -385,9 +441,9 @@ func (h *LibraryHandlers) reindexBook(w http.ResponseWriter, r *http.Request, bo
 func (h *LibraryHandlers) getCover(w http.ResponseWriter, r *http.Request, bookID string) {
 	values := r.URL.Query()
 	for key := range values {
-		if key != "variant" && key != "v" {
+		if key != "variant" && key != "v" && key != "u" {
 			writeLibraryError(w, r, http.StatusBadRequest, "invalid_request",
-				"封面接口只接受 variant 与 v", map[string]any{"field": key})
+				"封面接口只接受 variant、v 与 u", map[string]any{"field": key})
 			return
 		}
 	}

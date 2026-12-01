@@ -11,6 +11,14 @@ import {
 } from "../src/features/library/filters"
 
 describe("library URL filters", () => {
+  it("uses one Markdown filter for both original extensions", () => {
+    for (const alias of ["md", "markdown", ".MARKDOWN"]) {
+      const filters = parseLibraryFilters(new URLSearchParams({ format: alias }))
+      expect(filters.format).toBe("md")
+      expect(buildLibrarySearchParams(filters).get("format")).toBe("md")
+    }
+  })
+
   it("parses supported filters and ignores invalid values", () => {
     const filters = parseLibraryFilters(
       new URLSearchParams(
@@ -26,16 +34,17 @@ describe("library URL filters", () => {
       limit: 48,
       cursor: "abc",
     })
+    expect(parseLibraryFilters(new URLSearchParams("format=docx")).format).toBe("docx")
 
     const invalid = parseLibraryFilters(
       new URLSearchParams(
-        "format=docx&readingState=unknown&sort=random&limit=999",
+        "format=html&readingState=unknown&sort=random&limit=999",
       ),
     )
     expect(invalid.format).toBeNull()
     expect(invalid.readingState).toBeNull()
     expect(invalid.sort).toBe("recent-added")
-    expect(invalid.limit).toBe(24)
+    expect(invalid.limit).toBe(48)
   })
 
   it("builds a canonical URL without the default sort or cursor", () => {
@@ -45,7 +54,7 @@ describe("library URL filters", () => {
       readingState: null,
       sort: "recent-added",
       shelf: null,
-      limit: 24,
+      limit: 48,
       cursor: "should-not-be-written",
     })
     expect(params.toString()).toBe("q=%E4%B8%89%E4%BD%93&format=epub")
@@ -59,14 +68,14 @@ describe("library URL filters", () => {
         readingState: "finished",
         sort: "updated",
         shelf: null,
-        limit: 48,
+        limit: 24,
         cursor: "cursor-1",
       },
       { includeCursor: true },
     )
     expect(params.get("sort")).toBe("updated")
     expect(params.get("readingState")).toBe("finished")
-    expect(params.get("limit")).toBe("48")
+    expect(params.get("limit")).toBe("24")
     expect(params.get("cursor")).toBe("cursor-1")
   })
 

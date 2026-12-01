@@ -39,6 +39,9 @@ func run() error {
 
 	logger := newLogger(cfg)
 	logger.Info("启动 iRead", "addr", cfg.Addr, "version", version, "env", cfg.Env, "indexWorkers", cfg.IndexWorkers)
+	if cfg.OIDCConfigError != nil {
+		logger.Warn("OIDC 未启用", "reason", cfg.OIDCConfigError)
+	}
 	if cfg.DevNoAuth {
 		// 开发免认证是显式危险开关；不输出任何令牌/密码。非回环时提示更醒目。
 		if cfg.NonLoopback {
@@ -128,19 +131,23 @@ func run() error {
 	}()
 
 	api, err := httpapi.New(httpapi.Options{
-		Store:        database,
-		WebDir:       cfg.WebDir,
-		Version:      version,
-		Logger:       logger,
-		StorageDirs:  []string{cfg.BooksDir, cfg.DBDir, cfg.CacheDir},
-		PublicOrigin: cfg.PublicOrigin,
-		BooksDir:     cfg.BooksDir,
-		CacheDir:     cfg.CacheDir,
-		SetupToken:   cfg.SetupToken,
-		DevNoAuth:    cfg.DevNoAuth,
-		Library:      libraryService,
-		Jobs:         manager,
-		Metadata:     metadataService,
+		Store:            database,
+		WebDir:           cfg.WebDir,
+		Version:          version,
+		Logger:           logger,
+		StorageDirs:      []string{cfg.BooksDir, cfg.DBDir, cfg.CacheDir},
+		PublicOrigin:     cfg.PublicOrigin,
+		BooksDir:         cfg.BooksDir,
+		CacheDir:         cfg.CacheDir,
+		SetupToken:       cfg.SetupToken,
+		OIDC:             cfg.OIDC,
+		DevNoAuth:        cfg.DevNoAuth,
+		Library:          libraryService,
+		Jobs:             manager,
+		Metadata:         metadataService,
+		TranslationURL:   cfg.TranslationURL,
+		TranslationToken: cfg.TranslationToken,
+		ReaderFontsDir:   filepath.Join(cfg.DBDir, "fonts"),
 	})
 	if err != nil {
 		return err

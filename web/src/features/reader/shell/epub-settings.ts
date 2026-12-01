@@ -8,6 +8,8 @@ import {
   type EpubReaderSettings,
 } from "../epub/types"
 import { contrastRatio, type RgbColor } from "@/features/appearance/color"
+import { THEME_PALETTES } from "@/features/appearance/model"
+import { customReaderFontId } from "../reader-fonts"
 import type { ReaderLocation } from "../types"
 import { readSettingValue } from "./settings-model"
 
@@ -66,13 +68,19 @@ export function epubSettingsPatch(
   effectiveValues: Record<string, unknown> | undefined,
   pending: Record<string, unknown>,
   colors: ReaderSurfaceColors,
+  customFontUrl: string | null = null,
 ): Partial<EpubReaderSettings> {
   const read = (key: string) =>
     settingValue(effectiveValues, pending, key)
 
   const patch: Partial<EpubReaderSettings> = {}
-  const fontFamily = pickEnum(read("fontFamily"), EPUB_FONT_FAMILIES)
-  if (fontFamily !== undefined) {
+  const storedFont = read("fontFamily")
+  const fontFamily = pickEnum(storedFont, EPUB_FONT_FAMILIES)
+  const custom = customReaderFontId(storedFont) !== null
+  patch.customFontUrl = custom ? customFontUrl : null
+  if (custom) {
+    patch.fontFamily = "system-sans"
+  } else if (fontFamily !== undefined) {
     patch.fontFamily = fontFamily === "publisher" && read("publisherFont") === false ? "system-sans" : fontFamily
   }
   const fontSize = pickNumber(read("fontSize"))
@@ -162,7 +170,7 @@ export function readerSurfaceColors(): ReaderSurfaceColors {
     textColor: cssVariable("--foreground"),
     linkColor: cssVariable("--primary"),
     selectionColor: cssVariable("--muted"),
-    presets: Object.fromEntries(["paper", "white", "gray", "midnight"].map(preset => [preset, {
+    presets: Object.fromEntries(["paper", "white", "gray", "midnight", ...THEME_PALETTES].map(preset => [preset, {
       background: cssVariable(`--reader-${preset}-background`), textColor: cssVariable(`--reader-${preset}-text`),
       linkColor: cssVariable(`--reader-${preset}-link`), selectionColor: cssVariable(`--reader-${preset}-selection`),
     }])),

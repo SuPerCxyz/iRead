@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react"
-import { ArrowDown, ArrowUp, Search, X } from "lucide-react"
+import { ArrowDown, ArrowUp } from "lucide-react"
+import { SearchControl } from "@/components/app/search-control"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { PDF_SEARCH_LIMIT } from "../pdf/search-model"
 import type { PdfReaderEngine, PdfSearchMatch } from "../pdf"
+import type { ReaderLocation } from "../types"
 
 type SearchState =
   | { kind: "idle" | "searching" }
@@ -11,7 +12,10 @@ type SearchState =
   | { kind: "error"; message: string }
 
 /** Shell 只管理搜索交互，匹配身份及文字层高亮由当前 PDF 引擎持有。 */
-export function ReaderPdfSearchPanel({ engine }: { engine: PdfReaderEngine }) {
+export function ReaderPdfSearchPanel({ engine, onJump }: {
+  engine: PdfReaderEngine
+  onJump: (origin: ReaderLocation) => void
+}) {
   const [query, setQuery] = useState("")
   const [state, setState] = useState<SearchState>({ kind: "idle" })
   const [active, setActive] = useState(-1)
@@ -31,8 +35,12 @@ export function ReaderPdfSearchPanel({ engine }: { engine: PdfReaderEngine }) {
     const target = ((index % total) + total) % total
     activeRef.current = target; setActive(target)
     try {
+      const origin = engine.getLocation()
       const selected = await engine.activateSearchMatch(target)
-      if (nav === navigation.current && searchSequence === sequence.current && selected >= 0) setActive(selected)
+      if (nav === navigation.current && searchSequence === sequence.current && selected >= 0) {
+        setActive(selected)
+        if (origin) onJump(origin)
+      }
     } catch {
       if (nav === navigation.current && searchSequence === sequence.current) setState({ kind: "error", message: "无法定位搜索结果，请重试搜索。" })
     }
@@ -58,13 +66,13 @@ export function ReaderPdfSearchPanel({ engine }: { engine: PdfReaderEngine }) {
     ? count ? `${active < 0 ? "…" : active + 1} / ${count} 处${count >= PDF_SEARCH_LIMIT ? `（已达 ${PDF_SEARCH_LIMIT} 条上限）` : ""}` : `没有找到“${state.query}”。`
     : "输入关键词后开始搜索。"
   return <div className="iread-reader-pdf-search" data-reader-pdf-search>
-    <form className="iread-reader-pdf-search__form" onSubmit={event => { event.preventDefault(); void run() }}>
-      <Input className="iread-reader-pdf-search__input" type="search" value={query} autoComplete="off" aria-label="搜索 PDF 正文" placeholder="输入关键词搜索 PDF 正文" data-reader-pdf-search-input data-reader-panel-focus onChange={event => { cancel(); setQuery(event.target.value); setState({ kind: "idle" }) }} onKeyDown={event => {
-        if (event.key === "Enter") { event.preventDefault(); void run(event.shiftKey) }
+    <SearchControl value={query} onValueChange={(value) => { cancel(); setQuery(value); setState({ kind: "idle" }) }}
+      clearLabel="清空搜索" onSubmit={() => { void run() }} inputProps={{
+        "aria-label": "搜索 PDF 正文", placeholder: "输入关键词搜索 PDF 正文", "data-reader-pdf-search-input": true,
+        "data-reader-panel-focus": true, onKeyDown: (event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void run(event.shiftKey) }
+        },
       }} />
-      <Button type="submit" size="sm"><Search aria-hidden="true" />搜索</Button>
-      <Button type="button" size="icon" variant="outline" aria-label="清空搜索" disabled={!query} onClick={() => { cancel(); setQuery(""); setState({ kind: "idle" }) }}><X aria-hidden="true" /></Button>
-    </form>
     <div className="iread-reader-pdf-search__navigation">
       <Button type="button" size="icon" variant="outline" aria-label="上一个搜索结果" disabled={!count} onClick={() => { void activate(activeRef.current < 0 ? count - 1 : activeRef.current - 1) }}><ArrowUp aria-hidden="true" /></Button>
       <Button type="button" size="icon" variant="outline" aria-label="下一个搜索结果" disabled={!count} onClick={() => { void activate(activeRef.current + 1) }}><ArrowDown aria-hidden="true" /></Button>

@@ -209,11 +209,11 @@ func (v AppearanceValue) Validate() error {
 	if !oneOf(v.ThemeMode, "system", "light", "dark") {
 		return &ValidationError{Field: "themeMode", Message: "themeMode 仅支持 system/light/dark"}
 	}
-	if !oneOf(v.LightPreset, "template", "paper", "white") {
-		return &ValidationError{Field: "lightPreset", Message: "lightPreset 仅支持 template/paper/white"}
+	if !oneOf(v.LightPreset, "template", "paper", "white", "rice", "sage", "ink") {
+		return &ValidationError{Field: "lightPreset", Message: "浅色主题预设无效"}
 	}
-	if !oneOf(v.DarkPreset, "template", "gray", "midnight") {
-		return &ValidationError{Field: "darkPreset", Message: "darkPreset 仅支持 template/gray/midnight"}
+	if !oneOf(v.DarkPreset, "template", "gray", "midnight", "rice", "sage", "ink") {
+		return &ValidationError{Field: "darkPreset", Message: "深色主题预设无效"}
 	}
 	switch {
 	case oneOf(v.Accent, "default", "blue", "green"):

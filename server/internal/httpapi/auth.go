@@ -140,7 +140,7 @@ func (s *Server) writeCSRFError(w http.ResponseWriter, r *http.Request, reason s
 
 func isPublicAPIPath(path string) bool {
 	switch path {
-	case apiHealthPath, authStatusPath, authSetupPath, authLoginPath:
+	case apiHealthPath, authStatusPath, authSetupPath, authLoginPath, authOIDCStartPath, authOIDCCallbackPath:
 		return true
 	default:
 		return false

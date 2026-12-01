@@ -35,12 +35,13 @@ function sameMetrics(
  */
 export function useReaderViewport(
   ref: RefObject<HTMLElement | null>,
+  enabled = true,
 ): ReaderViewportMetrics {
   const [metrics, setMetrics] = useState<ReaderViewportMetrics>(ZERO_METRICS)
 
   useEffect(() => {
     const node = ref.current
-    if (node === null) {
+    if (!enabled || node === null) {
       return
     }
     let frame: number | null = null
@@ -85,7 +86,7 @@ export function useReaderViewport(
         window.cancelAnimationFrame(frame)
       }
     }
-  }, [ref])
+  }, [enabled, ref])
 
-  return metrics
+  return enabled ? metrics : ZERO_METRICS
 }

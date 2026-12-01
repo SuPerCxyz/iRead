@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { fileURLToPath, URL } from "node:url"
 
 import tailwindcss from "@tailwindcss/vite"
@@ -17,6 +18,17 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    {
+      name: "iread-foliate-license",
+      apply: "build",
+      generateBundle() {
+        this.emitFile({
+          type: "asset",
+          fileName: "licenses/foliate-js.txt",
+          source: readFileSync(new URL("./src/vendor/foliate-js/LICENSE", import.meta.url)),
+        })
+      },
+    },
     VitePWA({
       strategies: "injectManifest",
       srcDir: "src",
@@ -59,7 +71,7 @@ export default defineConfig({
       },
       injectManifest: {
         globPatterns: [
-          "**/*.{js,css,html,ico,png,svg}",
+          "**/*.{js,mjs,css,html,ico,png,svg,bcmap,ttf,pfb,wasm,icc}",
         ],
       },
       devOptions: {

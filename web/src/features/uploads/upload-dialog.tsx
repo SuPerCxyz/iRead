@@ -1,4 +1,4 @@
-import { BookOpen, Link2, Upload } from "lucide-react"
+import { AlertCircle, BookOpen, CheckCircle2, Link2, Loader2, Upload, XCircle } from "lucide-react"
 import {
   useRef,
   useState,
@@ -36,9 +36,12 @@ import {
 import { Progress } from "@/components/ui/progress"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { describeError } from "@/features/library/errors"
+import { BOOK_FORMAT_NAMES, BOOK_UPLOAD_EXTENSIONS } from "@/features/library/formats"
+import { indexTaskProgressPercent, indexTaskStatus } from "@/features/library/index-task"
 import {
   formatByteSize,
   formatProgressPercent,
+  taskPhaseLabel,
 } from "@/features/library/types"
 import { useIsMobile } from "@/hooks/use-mobile"
 
@@ -48,13 +51,34 @@ import {
   canRemoveUpload,
   canReselectUpload,
   canRetryUpload,
-  taskProgressPercent,
   uploadPhaseBadgeVariant,
   uploadProgressPercent,
   uploadStatusText,
 } from "./model"
-import type { UploadItem } from "./types"
+import type { UploadItem, UploadTaskStatus } from "./types"
 import { useUploads } from "./context"
+
+function taskProgressText(task: UploadTaskStatus): string | null {
+  if (task.state === "running") {
+    const phase = taskPhaseLabel(task.phase)
+    return task.completedUnits > 0 ? `${phase} · 已完成 ${task.completedUnits} 项` : phase
+  }
+  if (task.state === "succeeded" && task.completedUnits > 0) return `共 ${task.completedUnits} 项`
+  return null
+}
+
+function TaskStatusIcon({ state }: { state: UploadTaskStatus["state"] }) {
+  if (state === "succeeded") {
+    return <CheckCircle2 aria-hidden="true" />
+  }
+  if (state === "failed") {
+    return <AlertCircle aria-hidden="true" />
+  }
+  if (state === "cancelled") {
+    return <XCircle aria-hidden="true" />
+  }
+  return <Loader2 aria-hidden="true" className="animate-spin" />
+}
 
 function UploadRow({
   item,
@@ -73,8 +97,9 @@ function UploadRow({
 }) {
   const targetBookId = item.duplicateOfBookId ?? item.bookId
   const networkPercent = uploadProgressPercent(item)
-  const taskPercent =
-    item.task === null ? null : taskProgressPercent(item.task)
+  const activeTask = item.taskUnavailable ? null : item.task
+  const taskPercent = activeTask === null ? null : indexTaskProgressPercent(activeTask)
+  const taskStatus = activeTask === null ? null : indexTaskStatus(activeTask)
   const uploadError = describeUploadError(item.error)
   const taskError =
     item.task?.error === null || item.task?.error === undefined
@@ -92,9 +117,7 @@ function UploadRow({
     item.phase === "cancelling"
   const showTaskProgress =
     item.phase === "saved" &&
-    !item.taskUnavailable &&
-    taskPercent !== null &&
-    item.task !== null
+    taskStatus?.active === true
 
   return (
     <Item variant="outline" className="iread-upload__item">
@@ -103,19 +126,33 @@ function UploadRow({
       </ItemMedia>
       <ItemContent className="iread-upload__item-content">
         <div className="iread-upload__item-heading" aria-live="polite">
-          <ItemTitle className="iread-upload__item-title">
+          <ItemTitle
+            className="iread-upload__item-title"
+            title={item.fileName}
+          >
             {item.fileName}
           </ItemTitle>
+        </div>
+        <div className="iread-upload__item-info">
           <Badge variant={uploadPhaseBadgeVariant(item)}>
             {uploadStatusText(item)}
           </Badge>
+          <ItemDescription className="iread-upload__item-meta">
+            {formatByteSize(item.byteSize)} ·{" "}
+            {item.phase === "saved" || item.phase === "duplicate"
+              ? "网络传输已结束"
+              : `${formatByteSize(item.bytesSent)} / ${formatByteSize(item.byteSize)}`}
+          </ItemDescription>
+          {activeTask !== null ? (
+            <span
+              className="iread-upload__item-task"
+              data-state={activeTask.state}
+            >
+              <TaskStatusIcon state={activeTask.state} />
+              {taskStatus?.cancelling ? null : taskProgressText(activeTask)}
+            </span>
+          ) : null}
         </div>
-        <ItemDescription className="iread-upload__item-meta">
-          {formatByteSize(item.byteSize)} ·{" "}
-          {item.phase === "saved" || item.phase === "duplicate"
-            ? "网络传输已结束"
-            : `${formatByteSize(item.bytesSent)} / ${formatByteSize(item.byteSize)}`}
-        </ItemDescription>
 
         {showNetworkProgress ? (
           <div className="iread-upload__progress">
@@ -130,28 +167,28 @@ function UploadRow({
           </div>
         ) : null}
 
-        {showTaskProgress && item.task !== null && taskPercent !== null ? (
-          <div className="iread-upload__progress">
-            <Progress
-              value={taskPercent}
+        {showTaskProgress ? (
+          taskPercent !== null ? (
+            <div className="iread-upload__progress">
+              <Progress
+                value={taskPercent}
+                aria-label={`${item.fileName} 整理进度`}
+              />
+              <span className="iread-upload__progress-text">
+                {formatProgressPercent(taskPercent)}
+              </span>
+            </div>
+          ) : (
+            <div
+              className="iread-upload__progress iread-upload__progress--indeterminate"
+              role="progressbar"
               aria-label={`${item.fileName} 整理进度`}
-            />
-            <span className="iread-upload__progress-text">
-              {formatProgressPercent(taskPercent)}
-            </span>
-          </div>
-        ) : null}
-
-        {item.phase === "saved" &&
-        !item.taskUnavailable &&
-        item.task !== null &&
-        taskPercent === null ? (
-          <p className="iread-upload__item-note">
-            正在整理：{item.task.phase}
-            {item.task.completedUnits > 0
-              ? `（已完成 ${item.task.completedUnits} 项）`
-              : ""}
-          </p>
+            >
+              <div className="iread-upload__progress-track">
+                <div className="iread-upload__progress-indicator" />
+              </div>
+            </div>
+          )
         ) : null}
 
         {item.phase === "needs-file" ? (
@@ -313,7 +350,7 @@ export function UploadDialog() {
           选择文件
         </Button>
         <p className="iread-upload__hint">
-          支持 EPUB、PDF、CBZ、CBR；单文件最大 1 GiB；一次最多 50 个。
+          支持 {BOOK_FORMAT_NAMES}。每个文件最大 1 GiB，一次最多 50 个。
         </p>
       </div>
 
@@ -322,7 +359,7 @@ export function UploadDialog() {
         className="iread-upload__file-input"
         type="file"
         multiple
-        accept=".epub,.pdf,.cbz,.cbr"
+        accept={BOOK_UPLOAD_EXTENSIONS.join(",")}
         aria-label="选择要上传的图书文件"
         onChange={handleChange}
       />

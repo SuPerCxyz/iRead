@@ -196,6 +196,7 @@ export interface LifecycleTarget {
 export interface ReaderProgressSyncOptions {
   store?: ProgressPersistence
   transport?: ProgressTransport
+  localOnly?: boolean
   throttleMs?: number
   retryBaseMs?: number
   retryMaxMs?: number
@@ -217,6 +218,7 @@ const DEFAULT_THROTTLE_MS = 1_500
 const DEFAULT_RETRY_BASE_MS = 1_000
 const DEFAULT_RETRY_MAX_MS = 30_000
 const MAX_FLUSH_ITERATIONS = 4
+export const OFFLINE_PROGRESS_QUEUED = "iread:offline-progress-queued"
 
 function isAbortError(error: unknown): boolean {
   return (
@@ -237,6 +239,10 @@ function isCsrfFailure(error: ApiError): boolean {
   }
   const reason = error.details.reason
   return reason === "csrf_invalid" || reason === "csrf_expired"
+}
+
+function hasOfflineMutation(record: ProgressOutboxRecord): boolean {
+  return [record.pending, record.inFlight, record.queued].some(mutation => mutation?.offline)
 }
 
 function errorMessage(error: unknown): string {
@@ -331,6 +337,7 @@ function mutationToPutInput(
     bookId: mutation.bookId,
     fileVersion: mutation.fileVersion,
     baseRevision: mutation.baseRevision,
+    restartRevision: mutation.restartRevision,
     clientMutationId: mutation.mutationId,
     format: mutation.format,
     locatorType: mutation.locatorType,
@@ -402,6 +409,7 @@ async function putProgressKeepalive(
         locatorType: input.locatorType,
         locatorPayload: input.locatorPayload,
         progressPercent: input.progressPercent,
+        restartRevision: input.restartRevision,
       }),
       keepalive: true,
     },
@@ -461,6 +469,7 @@ export class ReaderProgressSync {
   readonly #store: ProgressPersistence
   readonly #ownsStore: boolean
   readonly #transport: ProgressTransport
+  readonly #localOnly: boolean
   readonly #throttleMs: number
   readonly #retryBaseMs: number
   readonly #retryMaxMs: number
@@ -493,6 +502,7 @@ export class ReaderProgressSync {
     keep: Set<string>
   } | null = null
   #baseRevision = "0"
+  #restartRevision: string | undefined
   #currentLocationSince = 0
   #wasHidden = false
   #bound = false
@@ -503,6 +513,7 @@ export class ReaderProgressSync {
 
   constructor(options: ReaderProgressSyncOptions = {}) {
     this.#ownsStore = options.store === undefined
+    this.#localOnly = options.localOnly === true
     this.#store = options.store ?? new ReaderProgressStore()
     this.#transport =
       options.transport ??
@@ -578,7 +589,7 @@ export class ReaderProgressSync {
   }
 
   async open(
-    options: { bindLifecycle?: boolean } = {},
+    options: { bindLifecycle?: boolean; recover?: boolean } = {},
   ): Promise<void> {
     if (this.#closed) {
       throw new Error("进度同步器已关闭。")
@@ -595,7 +606,7 @@ export class ReaderProgressSync {
       this.#bindLifecycle()
     }
     await this.#store.open()
-    await this.#store.recover()
+    if (options.recover !== false) await this.#store.recover()
     this.#opened = true
   }
 
@@ -656,7 +667,7 @@ export class ReaderProgressSync {
     this.#lastRecordedKey = key
     const baseRevision =
       options.baseRevision ??
-      this.#freshBaseRevision(input.bookId, input.fileVersion)
+      (this.#localOnly ? this.#baseRevision : this.#freshBaseRevision(input.bookId, input.fileVersion))
     let saved: SavedLocalProgress
     try {
       saved = await this.#store.saveLocal({
@@ -666,6 +677,8 @@ export class ReaderProgressSync {
         locator: input.locator,
         mutationId,
         baseRevision,
+        restartRevision: this.#restartRevision,
+        offline: this.#localOnly ? true : undefined,
       })
     } catch (error) {
       this.#lastRecordedKey = previousKey
@@ -684,6 +697,10 @@ export class ReaderProgressSync {
       revision: saved.snapshot.revision,
       timestamp: this.#now(),
     })
+    if (this.#localOnly) {
+      if (typeof window !== "undefined") window.dispatchEvent(new Event(OFFLINE_PROGRESS_QUEUED))
+      return { ...saved, mutationId }
+    }
     if (options.immediate === true) {
       await this.flushBook(input.bookId)
     } else {
@@ -702,6 +719,7 @@ export class ReaderProgressSync {
   ): Promise<ProgressFlushResult | null> {
     const current = this.#currentLocation
     if (current === null) {
+      if (this.#localOnly) return Promise.resolve(null)
       return this.flush(options).then((results) => results[0] ?? null)
     }
     // 在任何 await 之前完成同步写；真正卸载时这是唯一有保证的落盘。
@@ -712,6 +730,9 @@ export class ReaderProgressSync {
       return Promise.resolve(null)
     }
     this.#lastDispatchedKey = key
+    if (this.#localOnly) {
+      return this.record(current).then(() => this.flushBook(current.bookId))
+    }
     const dispatch = { key, keep: new Set<string>() }
     this.#lastDispatch = dispatch
     void this.#dispatchKeepalive(current, dispatch).catch(() => undefined)
@@ -735,6 +756,7 @@ export class ReaderProgressSync {
       locatorType: location.locator.locatorType,
       locatorPayload: location.locator.locatorPayload,
       progressPercent: location.locator.progressPercent,
+      restartRevision: this.#restartRevision,
     }
     // transport.put 在返回前同步调用 fetch(..., { keepalive: true })；
     // 这里之前不能出现任何 await。
@@ -765,6 +787,7 @@ export class ReaderProgressSync {
         locator: location.locator,
         mutationId,
         baseRevision: input.baseRevision,
+        restartRevision: input.restartRevision,
       })
       this.#baseRevision = saved.snapshot.revision
       this.#emit({
@@ -798,6 +821,7 @@ export class ReaderProgressSync {
         const conflict = conflictFromError(error)
         if (
           conflict.current !== null &&
+          conflict.current.restartRevision === input.restartRevision &&
           sameProgressPosition(
             location.bookId,
             location.fileVersion,
@@ -831,6 +855,7 @@ export class ReaderProgressSync {
       }
     }
     this.#baseRevision = server.revision
+    this.#restartRevision = server.restartRevision
     this.#writeRevisionHint(server)
     if (saved === null) {
       if (this.#lastDispatch === dispatch) {
@@ -846,6 +871,7 @@ export class ReaderProgressSync {
           fileVersion: location.fileVersion,
           format: location.format,
           baseRevision: input.baseRevision,
+          restartRevision: input.restartRevision,
           locatorType: location.locator.locatorType,
           locatorPayload: location.locator.locatorPayload,
           progressPercent: location.locator.progressPercent,
@@ -916,6 +942,7 @@ export class ReaderProgressSync {
     bookId: string,
     options: { keepalive?: boolean; reason?: string } = {},
   ): Promise<ProgressFlushResult> {
+    if (this.#localOnly) return { bookId, status: "pending", revision: null, message: "进度已保存在本机，联网后同步。" }
     await this.#ensureOpen()
     return this.#withBookLock(bookId, async () => {
       let last: ProgressFlushResult = {
@@ -984,6 +1011,7 @@ export class ReaderProgressSync {
             server,
           )
           this.#baseRevision = server.revision
+          this.#restartRevision = server.restartRevision
           this.#writeRevisionHint(server)
           this.#clearBookTimers(bookId)
           last = {
@@ -1028,12 +1056,15 @@ export class ReaderProgressSync {
    * 需要用户明确选择后由 resolveConflict 重新入队。
    */
   async resume(
-    options: { includeErrors?: boolean } = {},
+    options: { includeErrors?: boolean; offlineOnly?: boolean; skipBookId?: string } = {},
   ): Promise<ProgressFlushResult[]> {
+    if (this.#localOnly) return []
     await this.#ensureOpen()
     const records = await this.#store.listOutbox()
     const results: ProgressFlushResult[] = []
     for (const record of records) {
+      if (record.bookId === options.skipBookId) continue
+      if (options.offlineOnly && !hasOfflineMutation(record)) continue
       const canResume =
         record.state === "auth-required" ||
         (options.includeErrors === true && record.state === "error")
@@ -1063,6 +1094,30 @@ export class ReaderProgressSync {
    * 重新提交本机位置；use-server 载入服务器记录并清除待同步队列。
    * 不在后台自动调用。
    */
+  async commitRestart(input: SaveReaderProgressInput): Promise<ReaderProgress> {
+    const bookId = input.bookId
+    const result = await this.#withBookLock(bookId, async () => {
+      const known = await this.#store.getOutbox(bookId).catch(() => null)
+      const superseded = new Set([known?.inFlight, known?.pending, known?.queued]
+        .flatMap(item => item ? [item.mutationId] : []))
+      const server = await this.#transport.put(input, {})
+      if (!server.restartRevision) throw new Error("服务器尚未确认重读起点。")
+      if (this.#closed) return server
+      this.#baseRevision = server.revision
+      this.#restartRevision = server.restartRevision
+      this.#writeRevisionHint(server)
+      await this.#store.adoptServer(bookId, server, superseded).catch(() => undefined)
+      this.#clearBookTimers(bookId)
+      const current = { bookId, fileVersion: server.fileVersion, format: server.format, locator: progressLocation(server) }
+      this.setCurrentLocation(current)
+      this.#writeLocalSnapshot(current)
+      this.#postChannel({ type: "progress-saved", bookId, revision: server.revision, timestamp: this.#now() })
+      return server
+    })
+    if (!("fileVersion" in result)) throw new Error(result.message)
+    return result
+  }
+
   async resolveConflict(
     bookId: string,
     choice: ProgressConflictResolutionChoice,
@@ -1079,6 +1134,7 @@ export class ReaderProgressSync {
           }
         }
         this.#baseRevision = server.revision
+        this.#restartRevision = server.restartRevision
         this.#writeRevisionHint(server)
         await this.#store.adoptServer(bookId, server)
         this.#postChannel({
@@ -1119,6 +1175,7 @@ export class ReaderProgressSync {
     const rebased = await this.#store.resolveConflictLocally(
       bookId,
       baseRevision,
+      record.conflict.current?.restartRevision,
     )
     if (rebased === null) {
       return {
@@ -1172,8 +1229,9 @@ export class ReaderProgressSync {
     } catch {
       storedLocal = null
     }
-    if (storedLocal !== null) {
+    if (storedLocal !== null && this.#currentLocation === null) {
       this.#baseRevision = storedLocal.revision
+      this.#restartRevision = storedLocal.restartRevision
     }
     try {
       outbox = await this.#store.getOutbox(bookId)
@@ -1199,6 +1257,14 @@ export class ReaderProgressSync {
           ? "exit"
           : "indexeddb"
 
+    if (this.#localOnly) {
+      if (local !== null && this.#currentLocation === null && storedLocal?.fileVersion !== local.fileVersion) {
+        this.#baseRevision = local.revision
+        this.#restartRevision = local.restartRevision
+      }
+      return { status: "local-only", bookId, local, localSource, server: null, adopted: false, message: "" }
+    }
+
     let server: ReaderProgress | null
     try {
       server = await this.#transport.fetch(bookId)
@@ -1218,10 +1284,6 @@ export class ReaderProgressSync {
             ? "服务器进度暂不可读，且本机没有可恢复的进度。"
             : "服务器进度暂不可读，保留本机位置。",
       }
-    }
-    if (server !== null) {
-      this.#baseRevision = server.revision
-      this.#writeRevisionHint(server)
     }
     const hasPending =
       outbox !== null &&
@@ -1245,6 +1307,16 @@ export class ReaderProgressSync {
             : "服务器暂无进度，保留本机位置。",
       }
     }
+    if (server.restartRevision !== this.#restartRevision && (this.#currentLocation !== null || hasPending)) {
+      return {
+        status: hasPending ? "pending" : "local-newer",
+        bookId, local, localSource, server, adopted: false,
+        message: "另一处已开启新一轮阅读，保留原位置，保存时需处理冲突。",
+      }
+    }
+    this.#baseRevision = server.revision
+    this.#restartRevision = server.restartRevision
+    this.#writeRevisionHint(server)
     // 本机待同步/冲突（或 outbox 不可读但本机有记录）时不自动用服务器覆盖。
     if (hasPending || (!outboxReadable && local !== null)) {
       return {
@@ -1369,6 +1441,7 @@ export class ReaderProgressSync {
     status: "server-only" | "server-newer" = "server-newer",
   ): Promise<ProgressReconcileResult> {
     this.#baseRevision = server.revision
+    this.#restartRevision = server.restartRevision
     try {
       const adopted = await this.#store.adoptServer(bookId, server)
       return {
@@ -1500,6 +1573,7 @@ export class ReaderProgressSync {
       if (
         hint !== null &&
         hint.fileVersion === fileVersion &&
+        hint.restartRevision === this.#restartRevision &&
         compareRevisions(hint.revision, revision) > 0
       ) {
         revision = hint.revision
@@ -1517,6 +1591,7 @@ export class ReaderProgressSync {
         bookId: server.bookId,
         fileVersion: server.fileVersion,
         revision: server.revision,
+        restartRevision: server.restartRevision,
         updatedAt: server.updatedAt,
       })
     } catch {
@@ -1607,11 +1682,13 @@ export class ReaderProgressSync {
         // 内存令牌缺失/轮换失败时不能把 outbox 标成永久错误；
         // 保留待同步，前台恢复或重新认证后可继续。
         const message = "登录校验令牌失效，位置已保存在本机，等待重试。"
-        await this.#store.markRetryableFailure(
+        const pending = await this.#store.markRetryableFailure(
           bookId,
           mutation,
           message,
         )
+        // 普通 PUT 每轮都可刷新认证状态和内存 CSRF。离线回补在阅读器外也需继续。
+        if (!this.#closed && hasOfflineMutation(pending)) this.#scheduleRetry(bookId, pending.attemptCount)
         return {
           bookId,
           status: "pending",
@@ -1626,6 +1703,7 @@ export class ReaderProgressSync {
         if (
           conflict.current !== null &&
           conflict.current.fileVersion === mutation.fileVersion &&
+          conflict.current.restartRevision === mutation.restartRevision &&
           progressLocationKey(
             bookId,
             mutationLocation(mutation),
@@ -1646,6 +1724,7 @@ export class ReaderProgressSync {
               conflict.current,
             )
             this.#baseRevision = conflict.current.revision
+            this.#restartRevision = conflict.current.restartRevision
             this.#writeRevisionHint(conflict.current)
             this.#clearBookTimers(bookId)
             return {

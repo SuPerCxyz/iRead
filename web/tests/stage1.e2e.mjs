@@ -82,11 +82,8 @@ async function waitForApiValue(expected, timeout = 8000) {
   )
 }
 
-async function waitForStatus(page, text) {
-  await page
-    .locator('[role="status"]')
-    .filter({ hasText: text })
-    .first()
+async function waitForAppearanceStatus(page, status) {
+  await page.locator('.iread-appearance[data-settings-status="' + status + '"]')
     .waitFor({ timeout: 10000 })
 }
 
@@ -372,13 +369,9 @@ async function main() {
       }
       const center = (rect) => (rect.top + rect.bottom) / 2
       const items = [
+        box(".iread-library__scope"),
         box(".iread-library__search"),
-        box(".iread-library__filters-desktop #library-format"),
-        box(".iread-library__filters-desktop #library-reading-state"),
-        box(".iread-library__filters-desktop #library-sort"),
-        box(".iread-library__view-toggle"),
-        box(".iread-library__settings-button"),
-        box(".iread-library__summary"),
+        box(".iread-library__toolbar-end"),
       ].filter((rect) => rect !== null)
       return {
         topbar: box(".iread-topbar"),
@@ -386,8 +379,6 @@ async function main() {
         pageContent: box(".iread-page__content"),
         toolbar: box(".iread-library__toolbar"),
         toolbarEnd: box(".iread-library__toolbar-end"),
-        label: box(".iread-library__filters-desktop [data-slot=field-label]"),
-        summary: box(".iread-library__summary"),
         centers: items.map((rect) => center(rect)),
       }
     })
@@ -412,21 +403,12 @@ async function main() {
         libraryLayout.pageContent.top - libraryLayout.topbar.bottom <= 9,
       "页面内容应紧贴顶栏，顶部留白不超过 9px",
     )
-    assert.ok(
-      libraryLayout.label !== null &&
-        libraryLayout.label.height <= 1 &&
-        libraryLayout.label.width <= 1,
-      "桌面筛选标签应视觉隐藏",
-    )
-    assert.equal(
-      await desktopPage
-        .locator(".iread-library__filters-desktop")
-        .getByRole("combobox", { name: "格式", exact: true })
-        .count(),
-      1,
-      "视觉隐藏后筛选控件仍应保留可访问名称",
-    )
-    assert.equal(libraryLayout.centers.length, 7, "筛选行应包含全部控件")
+    await desktopPage.getByRole("button", { name: "筛选与排序" }).click()
+    const filterPanel = desktopPage.getByRole("dialog", { name: "筛选与排序" })
+    await filterPanel.getByRole("combobox", { name: "格式", exact: true }).waitFor()
+    await desktopPage.keyboard.press("Escape")
+    await filterPanel.waitFor({ state: "hidden" })
+    assert.equal(libraryLayout.centers.length, 3, "同一行包含标题与数量、搜索和操作")
     assert.ok(
       Math.max(...libraryLayout.centers) -
         Math.min(...libraryLayout.centers) <=
@@ -434,13 +416,12 @@ async function main() {
       "搜索、筛选与右侧视图控件应在同一水平基线",
     )
     assert.ok(
-      libraryLayout.summary !== null &&
-        libraryLayout.toolbar !== null &&
+      libraryLayout.toolbar !== null &&
         libraryLayout.toolbarEnd !== null &&
-        Math.abs(libraryLayout.summary.right - libraryLayout.toolbar.right) <= 1 &&
         Math.abs(libraryLayout.toolbarEnd.right - libraryLayout.toolbar.right) <= 1,
-      "数量摘要应与视图控件同组并右对齐",
+      "视图控件在工具栏右侧对齐",
     )
+    assert.equal(await desktopPage.locator(".iread-library__scope .iread-library__summary").count(), 1)
     console.log("[E2E] 桌面侧栏折叠与标题去重通过")
 
     logStep("尾斜杠 breadcrumb 与 aria-current")
@@ -476,9 +457,11 @@ async function main() {
       ["设置"],
       "/settings/ 侧栏应只有设置为当前项",
     )
-    await desktopPage
-      .getByRole("tablist", { name: "设置分组" })
-      .waitFor()
+    const settingsGroups = desktopPage.getByRole("navigation", { name: "设置分组" })
+    await settingsGroups.waitFor()
+    assert.deepEqual(await settingsGroups.getByRole("link").allTextContents(), [
+      "外观", "书架", "阅读默认", "缓存与 PWA", "元数据来源",
+    ])
     assert.equal(
       await desktopPage
         .getByRole("button", { name: "关闭导航" })
@@ -681,7 +664,7 @@ async function main() {
       contentWidth: 50,
       navCompact: true,
     })
-    await waitForStatus(desktopPage, "已保存")
+    await waitForAppearanceStatus(desktopPage, "saved")
     const savedMirror = await readMirror(desktopPage)
     assert.equal(savedMirror.pending, null, "保存成功后 pending 应清空")
     assert.equal(savedMirror.record.revision, saved.revision)
@@ -699,7 +682,7 @@ async function main() {
       navCompact: "true",
       contentWidth: "50%",
     })
-    await waitForStatus(desktopPage, "已保存")
+    await waitForAppearanceStatus(desktopPage, "saved")
     const reloadedGet = await apiGet()
     assert.equal(reloadedGet.revision, saved.revision)
     assert.equal(reloadedGet.value.darkPreset, "gray")
@@ -711,7 +694,7 @@ async function main() {
       BigInt(defaultRecord.revision) > BigInt(saved.revision),
       "恢复默认应提升 revision",
     )
-    await waitForStatus(desktopPage, "已保存")
+    await waitForAppearanceStatus(desktopPage, "saved")
     console.log("[E2E] 恢复默认通过")
 
     logStep("主题模式 RadioGroup 方向键移动焦点并选中（含首尾环绕）")
@@ -720,7 +703,7 @@ async function main() {
     await desktopPage.goto(url("/settings"), {
       waitUntil: "domcontentloaded",
     })
-    await waitForStatus(desktopPage, "已保存")
+    await waitForAppearanceStatus(desktopPage, "saved")
 
     const themeModeLabels = {
       system: "跟随系统",
@@ -778,7 +761,7 @@ async function main() {
         `${key} 后预览主题应与选中模式一致`,
       )
       await waitForApiValue({ ...DEFAULT_VALUE, themeMode: mode })
-      await waitForStatus(desktopPage, "已保存")
+      await waitForAppearanceStatus(desktopPage, "saved")
       assert.equal(
         keyboardPutCount,
         before + 1,
@@ -806,7 +789,7 @@ async function main() {
     await desktopPage.keyboard.press("Space")
     await waitForAriaChecked(themeModeRadio("dark"), true)
     await waitForApiValue({ ...DEFAULT_VALUE, themeMode: "dark" })
-    await waitForStatus(desktopPage, "已保存")
+    await waitForAppearanceStatus(desktopPage, "saved")
 
     await themeModeRadio("light").focus()
     await desktopPage.keyboard.press("Enter")
@@ -821,7 +804,7 @@ async function main() {
     await themeModeRadio("light").click()
     await waitForAriaChecked(themeModeRadio("light"), true)
     await waitForApiValue({ ...DEFAULT_VALUE, themeMode: "light" })
-    await waitForStatus(desktopPage, "已保存")
+    await waitForAppearanceStatus(desktopPage, "saved")
 
     await desktopPage.keyboard.press("Tab")
     const afterTab = await desktopPage.evaluate(() => ({
@@ -905,7 +888,7 @@ async function main() {
       0,
       "迟到旧 GET 不得触发冲突弹窗",
     )
-    await waitForStatus(desktopPage, "已保存")
+    await waitForAppearanceStatus(desktopPage, "saved")
     assert.equal(
       await desktopPage.evaluate(() =>
         document.documentElement.classList.contains("dark"),
@@ -1006,7 +989,7 @@ async function main() {
     await desktopPage.goto(url("/settings"), {
       waitUntil: "domcontentloaded",
     })
-    await waitForStatus(desktopPage, "已保存")
+    await waitForAppearanceStatus(desktopPage, "saved")
     await desktopPage.evaluate(() => {
       window.__ireadAccentHistory = []
       new MutationObserver(() => {
@@ -1045,7 +1028,7 @@ async function main() {
       ...DEFAULT_VALUE,
       accent: "green",
     })
-    await waitForStatus(desktopPage, "已保存")
+    await waitForAppearanceStatus(desktopPage, "saved")
     assert.equal(putCount, 2, "两次编辑应串行产生两次 PUT")
     const accentHistory = await desktopPage.evaluate(
       () => window.__ireadAccentHistory,
@@ -1069,7 +1052,7 @@ async function main() {
     await desktopPage.goto(url("/settings"), {
       waitUntil: "domcontentloaded",
     })
-    await waitForStatus(desktopPage, "已保存")
+    await waitForAppearanceStatus(desktopPage, "saved")
     let protocolHit = false
     const protocolPattern = "**/api/v1/settings/appearance"
     const protocolRoute = async (route) => {
@@ -1090,13 +1073,13 @@ async function main() {
       .getByText("未能保存到服务器", { exact: true })
       .first()
       .waitFor({ timeout: 10000 })
-    await waitForStatus(desktopPage, "未能保存到服务器")
+    await waitForAppearanceStatus(desktopPage, "error")
     await desktopPage.getByRole("button", { name: "重试" }).waitFor()
     assert.equal(protocolHit, true, "应命中一次非 JSON PUT 响应")
     await desktopPage.unroute(protocolPattern, protocolRoute)
     await desktopPage.getByRole("button", { name: "重试" }).click()
     await waitForApiValue({ ...DEFAULT_VALUE, accent: "blue" })
-    await waitForStatus(desktopPage, "已保存")
+    await waitForAppearanceStatus(desktopPage, "saved")
     await resetAppearance()
     console.log("[E2E] 协议错误与重试通过")
 
@@ -1105,7 +1088,7 @@ async function main() {
     await desktopPage.goto(url("/settings"), {
       waitUntil: "domcontentloaded",
     })
-    await waitForStatus(desktopPage, "已保存")
+    await waitForAppearanceStatus(desktopPage, "saved")
     await desktopPage
       .getByRole("radio", { name: "深色", exact: true })
       .click()
@@ -1132,16 +1115,16 @@ async function main() {
     )
     console.log("[E2E] 切换页面保持本地选择与队列通过")
 
-    logStep("切换设置 Tab 不丢本地选择与待同步队列")
+    logStep("切换设置分组保留本地选择与待同步队列")
     await resetAppearance()
     await clearLocalMirror(desktopPage)
     await desktopPage.goto(url("/settings"), {
       waitUntil: "domcontentloaded",
     })
-    await waitForStatus(desktopPage, "已保存")
+    await waitForAppearanceStatus(desktopPage, "saved")
     await selectOption(desktopPage, "强调色", "蓝色")
-    await desktopPage.getByRole("tab", { name: "缓存与 PWA" }).click()
-    await desktopPage.getByRole("tab", { name: "外观" }).click()
+    await settingsGroups.getByRole("link", { name: "缓存与 PWA" }).click()
+    await settingsGroups.getByRole("link", { name: "外观" }).click()
     assert.match(
       (await desktopPage
         .getByRole("combobox", { name: "强调色", exact: true })
@@ -1153,7 +1136,7 @@ async function main() {
       accent: "blue",
     })
     assert.equal(tabSaved.value.accent, "blue")
-    await waitForStatus(desktopPage, "已保存")
+    await waitForAppearanceStatus(desktopPage, "saved")
     await resetAppearance()
     console.log("[E2E] 切换 Tab 保持本地选择与队列通过")
 
@@ -1165,7 +1148,7 @@ async function main() {
       waitUntil: "domcontentloaded",
     })
     await waitForMirrorRevision(conflictPage, record.revision)
-    await waitForStatus(conflictPage, "已保存")
+    await waitForAppearanceStatus(conflictPage, "saved")
     await conflictPage
       .getByRole("radio", { name: "深色", exact: true })
       .click()
@@ -1174,7 +1157,7 @@ async function main() {
       themeMode: "dark",
     })
     await waitForMirrorRevision(conflictPage, record.revision)
-    await waitForStatus(conflictPage, "已保存")
+    await waitForAppearanceStatus(conflictPage, "saved")
     const serverChoice = {
       ...DEFAULT_VALUE,
       themeMode: "light",
@@ -1190,7 +1173,7 @@ async function main() {
     const dialog = conflictPage.getByRole("alertdialog")
     await dialog.waitFor({ timeout: 10000 })
     await dialog.getByText("设置已在另一处更新").waitFor()
-    await waitForStatus(conflictPage, "设置已在另一处更新")
+    await waitForAppearanceStatus(conflictPage, "conflict")
     await conflictPage.waitForTimeout(1000)
     const stillOld = await apiGet()
     assert.equal(stillOld.revision, record.revision, "冲突时不得自动覆盖服务器")
@@ -1202,7 +1185,7 @@ async function main() {
     )
     await dialog.getByRole("button", { name: "载入服务器设置" }).click()
     await dialog.waitFor({ state: "hidden" })
-    await waitForStatus(conflictPage, "已保存")
+    await waitForAppearanceStatus(conflictPage, "saved")
     await waitForChecked(
       conflictPage.getByRole("radio", { name: "浅色", exact: true }),
     )
@@ -1251,7 +1234,7 @@ async function main() {
       accent: "#2563eb",
     })
     assert.ok(BigInt(kept.revision) > BigInt(record.revision))
-    await waitForStatus(conflictPage, "已保存")
+    await waitForAppearanceStatus(conflictPage, "saved")
     console.log("[E2E] 两种 409 动作通过")
 
     logStep("载入服务器设置后更高 revision 可正常应用")
@@ -1270,7 +1253,7 @@ async function main() {
       conflictPage,
       higher.payload.data.revision,
     )
-    await waitForStatus(conflictPage, "已保存")
+    await waitForAppearanceStatus(conflictPage, "saved")
     const higherUi = await conflictPage.evaluate(() => ({
       dark: document.documentElement.classList.contains("dark"),
       darkPreset: document.documentElement.dataset.darkPreset,
@@ -1305,7 +1288,7 @@ async function main() {
     await noStoragePage.goto(url("/settings"), {
       waitUntil: "domcontentloaded",
     })
-    await waitForStatus(noStoragePage, "已保存")
+    await waitForAppearanceStatus(noStoragePage, "saved")
     await selectOption(noStoragePage, "强调色", "绿色")
     await noStoragePage
       .getByText("未能写入本机", { exact: true })
@@ -1315,7 +1298,7 @@ async function main() {
       ...DEFAULT_VALUE,
       accent: "green",
     })
-    await waitForStatus(noStoragePage, "已保存")
+    await waitForAppearanceStatus(noStoragePage, "saved")
     assert.equal(noStorageSaved.value.accent, "green")
     console.log("[E2E] localStorage 失败仍保存服务器通过")
 
@@ -1327,21 +1310,29 @@ async function main() {
     contexts.push(mobile)
     const mobilePage = await mobile.newPage()
     await gotoRoute(mobilePage, "/", "首页")
+    const themeColor = mobilePage.locator('meta[name="theme-color"]')
+    const initialThemeColor = await themeColor.getAttribute("content")
     const trigger = mobilePage.getByRole("button", { name: "切换导航" })
     const triggerBox = await trigger.boundingBox()
     assert.ok(triggerBox !== null)
     assert.ok(
-      triggerBox.width >= 44 && triggerBox.height >= 44,
-      "手机导航触发按钮触控区应不小于 44px",
+      Math.round(triggerBox.width) === 36 && Math.round(triggerBox.height) === 36,
+      "手机导航触发按钮应与页面按钮统一为 36px",
     )
     await trigger.click()
     const sheet = mobilePage.getByRole("dialog")
     await sheet.waitFor({ timeout: 5000 })
+    assert.match(await themeColor.getAttribute("content") ?? "", /^#(?:fff|ffffff)$/i, "打开侧栏时同步顶部主题色")
+    assert.deepEqual(await mobilePage.evaluate(() => {
+      const strip = getComputedStyle(document.body, "::before")
+      return [strip.backgroundColor, strip.position, strip.pointerEvents]
+    }), ["rgb(255, 255, 255)", "fixed", "none"], "白色安全区覆盖层应独立于侧栏宽度且保留遮罩点击")
     const closeButton = mobilePage.getByRole("button", { name: "关闭导航" })
     await closeButton.waitFor({ timeout: 5000 })
     assert.ok(await closeButton.isVisible(), "手机 Sheet 应显示关闭按钮")
     await closeButton.click()
     await sheet.waitFor({ state: "hidden" })
+    assert.equal(await themeColor.getAttribute("content"), initialThemeColor, "关闭侧栏后恢复原主题色")
     await mobilePage.waitForFunction(
       () =>
         document.activeElement?.getAttribute("aria-label") === "切换导航",
@@ -1523,7 +1514,7 @@ async function main() {
     )
 
     logStep("设置页“缓存与 PWA”显示真实状态")
-    await desktopPage.getByRole("tab", { name: "缓存与 PWA" }).click()
+    await settingsGroups.getByRole("link", { name: "缓存与 PWA" }).click()
     await desktopPage
       .getByText(/Service Worker 已注册/)
       .first()
@@ -1550,13 +1541,18 @@ async function main() {
     })
     await waitForMirrorRevision(offlinePage, offlineRecord.revision)
     await waitForController(offlinePage)
+    // 第一段只阻断设置写入，已有会话仍由真实认证接口核验。
+    const authProbePattern = "**/api/v1/auth/status"
+    const forwardAuthProbe = async (route) => route.fulfill({ response: await route.fetch() })
+    await offlinePage.route(authProbePattern, forwardAuthProbe)
     await desktop.setOffline(true)
 
     await offlinePage
       .getByRole("radio", { name: "浅色", exact: true })
       .click()
     await selectOption(offlinePage, "浅色预设", "暖纸")
-    await waitForStatus(offlinePage, "已保存在本机，等待同步")
+    await waitForAppearanceStatus(offlinePage, "pending")
+    await offlinePage.getByRole("alert").filter({ hasText: "当前离线" }).waitFor()
     const offlineMirror = await readMirror(offlinePage)
     assert.equal(offlineMirror.pending.lightPreset, "paper")
     const serverBeforeOnline = await apiGet()
@@ -1569,9 +1565,10 @@ async function main() {
       lightPreset: "paper",
     })
     assert.ok(BigInt(onlineSaved.revision) > BigInt(offlineRecord.revision))
-    await waitForStatus(offlinePage, "已保存")
+    await waitForAppearanceStatus(offlinePage, "saved")
     console.log("[E2E] 离线本地保存与 online 重试通过")
 
+    await offlinePage.unroute(authProbePattern, forwardAuthProbe)
     await desktop.setOffline(true)
     await offlinePage.goto(url("/library"), {
       waitUntil: "domcontentloaded",
@@ -1699,7 +1696,7 @@ async function main() {
       .locator('[role="alert"]')
       .filter({ hasText: "有新版本可用" })
     await globalAlert.waitFor({ timeout: 10000 })
-    await waitForStatus(updatePage, "已保存")
+    await waitForAppearanceStatus(updatePage, "saved")
     const immediateUpdate = globalAlert.getByRole("button", {
       name: "立即更新",
     })
@@ -1716,7 +1713,7 @@ async function main() {
       lightPreset: "paper",
       accent: "blue",
     })
-    await waitForStatus(updatePage, "已保存")
+    await waitForAppearanceStatus(updatePage, "saved")
     assert.equal(
       await immediateUpdate.isDisabled(),
       false,

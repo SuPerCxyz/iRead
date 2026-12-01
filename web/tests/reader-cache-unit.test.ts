@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest"
 
 import {
   MiB,
+  PDF_CHUNK_SIZE,
   PRELOAD_WINDOWS,
   READER_CACHE_BUDGETS,
+  READER_PERSISTENT_CACHE_MAX_BYTES,
   resolvePrefetchWindow,
   selectCacheTier,
 } from "../src/features/reader/cache/budgets"
@@ -364,8 +366,13 @@ describe("cache budgets and device preferences", () => {
     expect(listeners.has("storage")).toBe(false)
   })
 
-  it("documents raw byte budgets in MiB without hiding scale", () => {
+  it("shares a 1 GiB persistent budget with room for complete 64 KiB block capacity", () => {
     expect(MiB).toBe(1024 * 1024)
-    expect(READER_CACHE_BUDGETS.desktop.l3.maxBytes).toBe(1024 * MiB)
+    expect(READER_PERSISTENT_CACHE_MAX_BYTES).toBe(1024 * MiB)
+    expect(READER_CACHE_BUDGETS.mobile.l3).toEqual(READER_CACHE_BUDGETS.desktop.l3)
+    expect(READER_CACHE_BUDGETS.mobile.l3.maxBytes).toBe(READER_PERSISTENT_CACHE_MAX_BYTES)
+    expect(READER_CACHE_BUDGETS.mobile.l3.maxEntries).toBeGreaterThan(
+      READER_PERSISTENT_CACHE_MAX_BYTES / PDF_CHUNK_SIZE,
+    )
   })
 })

@@ -272,6 +272,15 @@ async function mockApi(page, state) {
       : book(index),
   )
 
+  await page.route("**/api/v1/reading/recent", async (route) => {
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ data: seeded.filter((item) => item.progress !== null).map((item) => ({
+        book: item, lastClosedAt: null, latestActivityAt: item.progress.updatedAt,
+      })) }),
+    })
+  })
+
   await page.route(/\/api\/v1\/books(?:\?.*)?$/, async (route) => {
     const url = new URL(route.request().url())
     const sort = url.searchParams.get("sort")
@@ -498,36 +507,48 @@ async function main() {
       "已读完数量应来自统计接口",
     )
 
-    const continueCard = desktop.page.locator(".iread-home__continue")
+    const continueCard = desktop.page.locator(".iread-home__continue[data-book-id]")
+    await continueCard.first().waitFor({ timeout: 15000 })
     assert.equal(await continueCard.count(), 1, "应显示继续阅读小卡")
+    assert.equal(
+      await continueCard.locator(".iread-home__continue-content").count(),
+      0,
+      "最近阅读卡不再显示底部阅读按钮",
+    )
+    assert.equal(
+      await continueCard.locator(".iread-home__continue-authors").count(),
+      0,
+      "最近阅读卡不显示作者",
+    )
     assert.match(
-      (await continueCard
-        .locator(".iread-home__continue-cover-link")
-        .getAttribute("href")) ?? "",
+      (await continueCard.getAttribute("href")) ?? "",
       /^\/read\//,
-      "继续阅读封面应进入阅读器",
+      "点击最近阅读容器应进入阅读器",
     )
-    assert.match(
-      (await continueCard
-        .locator(".iread-home__continue-info-link")
-        .getAttribute("href")) ?? "",
-      /^\/books\//,
-      "继续阅读标题应进入详情",
+    const continueTitle = await continueCard
+      .locator(".iread-home__continue-title")
+      .evaluate((element) => {
+        const style = getComputedStyle(element)
+        return {
+          whiteSpace: style.whiteSpace,
+          height: element.getBoundingClientRect().height,
+          lineHeight: Number.parseFloat(style.lineHeight),
+        }
+      })
+    assert.equal(continueTitle.whiteSpace, "nowrap", "最近阅读书名必须单行")
+    assert.ok(
+      continueTitle.height <= continueTitle.lineHeight * 1.5,
+      "最近阅读书名不得换行",
     )
     assert.equal(
-      await continueCard.locator("[data-home-book-total]").innerText(),
-      "1 小时 30 分",
-      "本书累计时长应使用年区间 byBook，而不是本周时长",
+      await continueCard.locator("[data-home-last-closed]").innerText(),
+      "未记录",
+      "旧进度的更新时间不得冒充关闭时间",
     )
     assert.equal(
-      await continueCard.locator("[data-home-session-count]").innerText(),
-      "—",
-      "无会话次数数据应显示 —，不得编造",
-    )
-    assert.match(
-      await continueCard.locator("[data-home-remaining]").innerText(),
-      /^剩 /,
-      "剩余量应使用真实页数或百分比",
+      await continueCard.getByRole("progressbar").getAttribute("aria-valuenow"),
+      "42",
+      "读取已保存的实际进度",
     )
 
     const continueBox = await continueCard.boundingBox()
@@ -538,16 +559,17 @@ async function main() {
     assert.ok(
       continueBox !== null &&
         widgetBox !== null &&
-        Math.abs(continueBox.y - widgetBox.y) <= 2,
-      "桌面 continue 与 widget 应在同一行",
+        continueBox.y + continueBox.height < widgetBox.y,
+      "最近阅读应使用统计上方的独立区域",
     )
     assert.ok(
       continueBox.width < 1920 * 0.45,
       "continue 不应铺满全宽",
     )
-    assert.ok(
-      continueBox.height >= 112 && continueBox.height <= 168,
-      `continue 高度应统一为 112–132 附近，实际 ${continueBox.height}`,
+    assert.equal(
+      await columnCount(desktop.page, ".iread-home__continue-section"),
+      3,
+      "桌面最近阅读使用三列",
     )
     assert.equal(
       await desktop.page.evaluate(
@@ -606,6 +628,9 @@ async function main() {
     logStep("手机 390：纵向紧凑 + 最近添加横向一行")
     await desktop.page.setViewportSize({ width: 390, height: 844 })
     await desktop.page.waitForTimeout(150)
+    assert.equal(await continueCard.locator(".iread-home__continue-content").count(), 0, "最近阅读卡不再显示底部按钮")
+    assert.ok(await continueCard.isVisible(), "手机仍可点击最近阅读容器")
+    assert.ok(await continueCard.locator("[data-home-last-closed]").isVisible(), "手机仍显示最后关闭时间")
     const dashboardColumns = await columnCount(
       desktop.page,
       ".iread-home__dashboard",
@@ -819,8 +844,9 @@ async function main() {
       BOOK_COUNT,
       "统计失败不得影响最近添加",
     )
+    await failingPage.page.locator(".iread-home__continue[data-book-id]").first().waitFor({ timeout: 15000 })
     assert.equal(
-      await failingPage.page.locator(".iread-home__continue").count(),
+      await failingPage.page.locator(".iread-home__continue[data-book-id]").count(),
       1,
       "统计失败不得影响继续阅读",
     )
@@ -839,7 +865,7 @@ async function main() {
       document.body.focus()
     })
     const tabOrder = []
-    for (let index = 0; index < 16; index += 1) {
+    for (let index = 0; index < 20; index += 1) {
       await keyboardPage.page.keyboard.press("Tab")
       const info = await keyboardPage.page.evaluate(() => {
         const active = document.activeElement
@@ -849,6 +875,7 @@ async function main() {
         return {
           tag: active.tagName,
           text: (active.textContent ?? "").trim().slice(0, 24),
+          ariaLabel: active.getAttribute("aria-label") ?? "",
           focusVisible: active.matches(":focus-visible"),
           href: active.getAttribute("href"),
         }
@@ -872,7 +899,7 @@ async function main() {
       "键盘 Tab 应能到达已读完入口",
     )
     assert.ok(
-      tabOrder.some((item) => item.text.includes("继续阅读")),
+      tabOrder.some((item) => `${item.ariaLabel} ${item.text}`.includes("继续阅读")),
       "键盘 Tab 应能到达继续阅读入口",
     )
 
@@ -952,7 +979,7 @@ async function main() {
       .locator("[data-home-recent]")
       .waitFor({ timeout: 15000 })
     assert.equal(
-      await noProgressPage.page.locator(".iread-home__continue").count(),
+      await noProgressPage.page.locator(".iread-home__continue[data-book-id]").count(),
       0,
       "无真实进度时不得显示继续阅读",
     )

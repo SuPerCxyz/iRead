@@ -27,6 +27,7 @@ export interface ServerCacheUsage {
   byKind: {
     covers: ServerCacheKindUsage
     comic: ServerCacheKindUsage
+    documents?: ServerCacheKindUsage
   }
   task: BackgroundTask | null
 }
@@ -83,6 +84,7 @@ export function parseServerCacheUsage(value: unknown): ServerCacheUsage {
     byKind: {
       covers: readUsage(value.byKind.covers, "封面"),
       comic: readUsage(value.byKind.comic, "漫画页"),
+      ...(value.byKind.documents === undefined ? {} : { documents: readUsage(value.byKind.documents, "文档预览") }),
     },
     task,
   }

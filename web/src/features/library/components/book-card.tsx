@@ -1,17 +1,16 @@
-import { Link } from "react-router-dom"
+import { Heart } from "lucide-react"
+import { Link, useLocation } from "react-router-dom"
 
 import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
 import type { LibraryCoverRatio } from "../settings/model"
 import type { BookSummary } from "../types"
 import { FORMAT_LABELS, formatProgressPercent } from "../types"
+import type { BookActionFeedback } from "./book-action-feedback"
 import { BookActions } from "./book-actions"
-import {
-  bookAuthorsFor,
-  bookSubtitleFor,
-  readingLinkFor,
-} from "./book-info"
+import { bookAuthorsFor, bookSubtitleFor } from "./book-info"
 import { BookCover } from "./book-cover"
+import { bookDetailLink, type LibraryDetailOrigin } from "../detail-navigation"
 import { BOOK_STATUS_LABELS, BOOK_STATUS_VARIANTS } from "./book-status"
 
 interface BookCardProps {
@@ -23,9 +22,9 @@ interface BookCardProps {
   showSubtitle?: boolean
   coverRatio?: LibraryCoverRatio
   showActions?: boolean
-  /** 卡片操作包含「加入书架」；首页 compact 变体不启用。 */
-  showShelfAction?: boolean
-  onShelfSaved?: (message: string) => void
+  libraryDetail?: LibraryDetailOrigin
+  onAddToShelf?: (restoreFocus: (event: Event) => void) => void
+  onFeedback?: (feedback: BookActionFeedback) => void
   /** compact：首页最近添加小卡，只保留封面 + 2 行标题 + 小进度点。 */
   variant?: "standard" | "compact"
 }
@@ -39,14 +38,17 @@ export function BookCard({
   showSubtitle = false,
   coverRatio = "original",
   showActions = false,
-  showShelfAction = false,
-  onShelfSaved,
+  libraryDetail,
+  onAddToShelf,
+  onFeedback,
   variant = "standard",
 }: BookCardProps) {
   const authors = bookAuthorsFor(book).join("、")
   const subtitle = bookSubtitleFor(book)
-  const links = readingLinkFor(book)
-  const navigationState = { from, scrollY: 0 }
+  const location = useLocation()
+  const detailLink = bookDetailLink(book.bookId, from, location.key, libraryDetail)
+  const coverLabel = `《${book.title}》封面，查看详情`
+  const detailLabel = `查看《${book.title}》详情`
 
   if (variant === "compact") {
     return (
@@ -56,9 +58,8 @@ export function BookCard({
       >
         <Link
           className="iread-book-card__cover-link"
-          to={links.coverTarget}
-          state={navigationState}
-          aria-label={links.labels.cover}
+          {...detailLink}
+          aria-label={coverLabel}
         >
           <BookCover book={book} variant="grid" ratio="2:3" />
           {book.progress !== null ? (
@@ -72,9 +73,8 @@ export function BookCard({
         </Link>
         <Link
           className="iread-book-card__link"
-          to={links.infoTarget}
-          state={navigationState}
-          aria-label={links.labels.info}
+          {...detailLink}
+          aria-label={detailLabel}
         >
           <h3 className="iread-book-card__title" title={book.title}>
             {book.title}
@@ -86,24 +86,16 @@ export function BookCard({
 
   return (
     <article className="iread-book-card" data-book-card={book.bookId}>
-      <Link
-        className="iread-book-card__cover-link"
-        to={links.coverTarget}
-        state={navigationState}
-        aria-label={links.labels.cover}
-      >
+      <Link className="iread-book-card__cover-link" {...detailLink} aria-label={coverLabel}>
         <BookCover book={book} variant="grid" ratio={coverRatio} />
       </Link>
-      <Link
-        className="iread-book-card__link"
-        to={links.infoTarget}
-        state={navigationState}
-        aria-label={links.labels.info}
-      >
+      <div className="iread-book-card__information">
         <div className="iread-book-card__body">
-          <h3 className="iread-book-card__title" title={book.title}>
-            {book.title}
-          </h3>
+          <Link className="iread-book-card__link" {...detailLink} aria-label={detailLabel}>
+            <h3 className="iread-book-card__title" title={book.title}>
+              {book.title}
+            </h3>
+          </Link>
           {showSubtitle ? (
             subtitle !== null ? (
               <p className="iread-book-card__subtitle">{subtitle}</p>
@@ -128,11 +120,21 @@ export function BookCard({
             <Badge variant={BOOK_STATUS_VARIANTS[book.status]}>
               {BOOK_STATUS_LABELS[book.status]}
             </Badge>
+            {book.favorite ? (
+              <span
+                className="iread-book-card__favorite"
+                role="img"
+                aria-label="已收藏"
+                title="已收藏"
+              >
+                <Heart aria-hidden="true" />
+              </span>
+            ) : null}
           </div>
           {showProgress ? (
             <div
               className="iread-book-card__progress"
-              aria-hidden={book.progress === null ? true : undefined}
+              aria-hidden={book.progress === null && !book.finished ? true : undefined}
             >
               {book.progress !== null ? (
                 <>
@@ -141,20 +143,22 @@ export function BookCard({
                     aria-label={`${book.title} 阅读进度`}
                   />
                   <span className="iread-book-card__progress-text">
-                    {formatProgressPercent(book.progress.progressPercent)}
+                    {book.finished ? "已读完" : formatProgressPercent(book.progress.progressPercent)}
                   </span>
                 </>
-              ) : null}
+              ) : book.finished ? <span className="iread-book-card__progress-text">已读完</span> : null}
             </div>
           ) : null}
         </div>
-      </Link>
+      </div>
       {showActions ? (
         <div className="iread-book-card__actions">
           <BookActions
             book={book}
-            showShelfAction={showShelfAction}
-            onShelfSaved={onShelfSaved}
+            detailFrom={from}
+            libraryDetail={libraryDetail}
+            onAddToShelf={onAddToShelf}
+            onFeedback={onFeedback}
           />
         </div>
       ) : null}

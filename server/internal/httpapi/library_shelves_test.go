@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -399,6 +400,78 @@ func TestShelvesCollectionsAndBookFilters(t *testing.T) {
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"name":"HTTP 作者"`) {
 		t.Fatalf("authors status = %d，body=%s", recorder.Code, recorder.Body.String())
 	}
+}
+
+func TestLibraryAndShelvesAgreeOnReadingStateTransitions(t *testing.T) {
+	env := newLibraryHTTPEnv(t, readableTestValidator(), allowAllMiddleware, allowAllMiddleware)
+	reader, err := NewReaderDataHandlers(ReaderDataOptions{
+		Store: env.store, RequireAuth: allowAllMiddleware, RequireCSRF: allowAllMiddleware,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.RegisterReaderDataRoutes(env.mux)
+
+	unopened := *env.upload("a-unopened.pdf", []byte("never opened")).BookID
+	bookID := *env.upload("b-progress.pdf", []byte("read state sample")).BookID
+	base := "/api/v1/books/" + bookID
+	detail := decodeLibraryData[bookDetailDTO](t, env.request(http.MethodGet, base, nil, ""))
+
+	assertStates := func(unread, reading, finished []string) {
+		t.Helper()
+		states := map[string][]string{
+			store.ScopeUnread: unread, store.ScopeReading: reading, store.ScopeFinished: finished,
+		}
+		shelves := readingData[shelvesResponse](t, env.request(http.MethodGet, "/api/v1/shelves", nil, ""), http.StatusOK)
+		counts := make(map[string]int64, len(shelves.System))
+		for _, shelf := range shelves.System {
+			counts[shelf.Key] = shelf.Count
+		}
+		for state, ids := range states {
+			count, found := counts[state]
+			if !found || count != int64(len(ids)) {
+				t.Fatalf("智能书架 %s count=%d present=%t want=%d", state, count, found, len(ids))
+			}
+			want := slices.Clone(ids)
+			slices.Sort(want)
+			for _, filter := range []string{"readingState", "scope"} {
+				page := env.getList(t, "/api/v1/books?"+filter+"="+state)
+				got := bookIDs(page)
+				slices.Sort(got)
+				if !slices.Equal(got, want) || page.Meta.Total == nil || *page.Meta.Total != count {
+					t.Fatalf("%s=%s IDs=%v, 期望 %v，与书架 count=%d 不一致", filter, state, got, want, count)
+				}
+			}
+		}
+		stats := readingData[readingStatsResponse](t, env.request(http.MethodGet, "/api/v1/reading/stats", nil, ""), http.StatusOK)
+		if stats.InProgressBooks != int64(len(reading)) || stats.FinishedBooks != int64(len(finished)) {
+			t.Fatalf("阅读统计 = %+v", stats)
+		}
+	}
+	saveProgress := func(revision, mutation string, percent int, restart bool) {
+		t.Helper()
+		body := fmt.Appendf(nil, `{"schemaVersion":1,"fileVersion":%q,"format":"pdf","baseRevision":%q,"clientMutationId":%q,
+			"locatorType":"pdf-page","locatorPayload":{"locatorVersion":1,"page":1,"pageOffset":0},"progressPercent":%d,"restart":%t}`,
+			detail.FileVersion, revision, mutation, percent, restart)
+		readingData[any](t, env.request(http.MethodPut, base+"/progress", body, "application/json"), http.StatusOK)
+	}
+	mark := func(finished bool) {
+		t.Helper()
+		body := fmt.Appendf(nil, `{"manualFinished":%t}`, finished)
+		readingData[store.BookCompletion](t, env.request(http.MethodPut, base+"/completion", body, "application/json"), http.StatusOK)
+	}
+
+	assertStates([]string{unopened, bookID}, nil, nil)
+	saveProgress("0", "normal-zero", 0, false)
+	assertStates([]string{unopened, bookID}, nil, nil)
+	mark(true)
+	assertStates([]string{unopened}, nil, []string{bookID})
+	mark(false)
+	assertStates([]string{unopened, bookID}, nil, nil)
+	saveProgress("1", "advance", 37, false)
+	assertStates([]string{unopened}, []string{bookID}, nil)
+	saveProgress("2", "restart-zero", 0, true)
+	assertStates([]string{unopened}, []string{bookID}, nil)
 }
 
 func TestShelfRoutesRequireAuthAndCSRF(t *testing.T) {

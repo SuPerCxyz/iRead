@@ -1,0 +1,161 @@
+import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
+import { chromium } from "playwright"
+
+import { AuthedApi, createAuthenticatedStorageState } from "./auth-helpers.mjs"
+import { buildReaderEpub } from "./reader-improvements-fixtures.mjs"
+
+const base = process.env.IREAD_BOOK_DETAIL_BASE
+assert.ok(base && new URL(base).hostname === "127.0.0.1", "请提供独立的图书详情验收实例")
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH })
+
+async function addBook(api, request, title) {
+  const data = buildReaderEpub({ title })
+  const intent = await api.post("/api/v1/uploads", {
+    clientUploadId: randomUUID(), fileName: title + ".epub", byteSize: data.length,
+  })
+  assert.equal(intent.status, 201)
+  const upload = await request.put("/api/v1/uploads/" + intent.payload.data.uploadId + "/content", {
+    headers: { Origin: base, "X-CSRF-Token": api.csrfToken, "Content-Type": "application/epub+zip" }, data,
+  })
+  assert.ok(upload.ok())
+  const id = (await upload.json()).data.bookId
+  assert.ok(id)
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const { payload } = await api.get("/api/v1/books/" + id)
+    if (payload.data?.status === "ready") return payload.data
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw new Error("EPUB 样本未完成索引")
+}
+
+try {
+  const storageState = await createAuthenticatedStorageState(browser, base)
+  const setup = await browser.newContext({ baseURL: base, storageState })
+  const api = new AuthedApi(setup.request, base)
+  const book = await addBook(api, setup.request, "深入理解网络协议与实践 从底层数据包到高性能服务的详细文件名验收")
+  const empty = await addBook(api, setup.request, "空状态验收")
+  const detail = "/books/" + book.bookId
+  const path = "/api/v1" + detail
+  const log = await api.post("/api/v1/reading/sessions", {
+    bookId: book.bookId, profile: "web", durationSeconds: 95, pagesDelta: 3,
+    startedAt: new Date(Date.now() - 180_000).toISOString(),
+    endedAt: new Date(Date.now() - 60_000).toISOString(),
+  })
+  assert.equal(log.status, 201)
+  const manifest = await api.get(path + "/manifest")
+  assert.equal(manifest.status, 200)
+  const findChapter = (items, prefix = []) => {
+    for (const [index, item] of items.entries()) {
+      const target = [...prefix, index]
+      if (item.resourceId && item.href) return target
+      const child = findChapter(item.children ?? [], target)
+      if (child) return child
+    }
+    return null
+  }
+  const chapterPath = findChapter(manifest.payload.data.toc)
+  assert.ok(chapterPath)
+  const chapter = await api.put(path + "/chapter-favorites", {
+    source: "epub-toc", path: chapterPath, saved: true, fileVersion: manifest.payload.data.fileVersion,
+  })
+  assert.equal(chapter.status, 200, JSON.stringify(chapter.payload.error))
+  const chapterId = chapter.payload.data.id
+  const note = "同页详情验收笔记"
+  assert.equal((await api.put(path + "/chapter-favorites/" + chapterId, { note })).status, 200)
+  await setup.close()
+
+  for (const width of [1440, 390]) {
+    const mobile = width < 768
+    const context = await browser.newContext({
+      baseURL: base, storageState, viewport: { width, height: 900 },
+      isMobile: mobile, hasTouch: mobile, acceptDownloads: true,
+    })
+    try {
+      const page = await context.newPage()
+      const logPath = url => url.pathname === path + "/reading-log"
+      const failLog = route => route.abort("failed")
+      if (!mobile) await page.route(logPath, failLog)
+      await page.goto(detail)
+      await page.getByRole("heading", { level: 1, name: book.title, exact: true }).waitFor()
+      assert.equal(await page.getByRole("tablist").count(), 0)
+      for (const title of ["简介", "文件", "离线下载", "阅读日志", "划线与收藏", "相关图书"]) {
+        await page.getByRole("heading", { name: title, exact: true }).waitFor()
+      }
+      const files = page.getByRole("region", { name: "文件", exact: true })
+      await files.getByText(book.originalFileName, { exact: true }).waitFor()
+      await files.getByText("EPUB", { exact: true }).waitFor()
+      await files.getByRole("heading", { level: 3, name: "离线下载" }).waitFor()
+      assert.equal(await page.getByText("文件名", { exact: true }).count(), 1)
+      assert.equal(await page.getByText("文件大小", { exact: true }).count(), 1)
+      const geometry = await files.evaluate(element => {
+        const panel = element.getBoundingClientRect()
+        const overview = document.querySelector(".iread-book__overview").getBoundingClientRect()
+        const name = element.querySelector("dd")
+        return {
+          fileOnRight: panel.left > overview.right && panel.top < overview.bottom,
+          fileBelow: panel.top > overview.bottom && Math.abs(panel.left - overview.left) <= 1,
+          nameOverflow: name.scrollWidth - name.clientWidth,
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+        }
+      })
+      assert.ok(geometry.overflow <= 1 && geometry.nameOverflow <= 1)
+      assert.ok(mobile ? geometry.fileBelow : geometry.fileOnRight, JSON.stringify(geometry))
+
+      const notes = page.getByRole("region", { name: "划线与收藏" })
+      await notes.getByText(note, { exact: true }).waitFor()
+      const activity = page.getByRole("region", { name: "阅读日志", exact: true })
+      if (!mobile) {
+        await activity.getByText("无法读取阅读日志", { exact: true }).waitFor()
+        await page.unroute(logPath, failLog)
+        await activity.getByRole("button", { name: "重试", exact: true }).click()
+      }
+      await activity.getByText(/翻阅 3 页/).waitFor()
+
+      const more = page.getByRole("button", { name: "更多操作《" + book.title + "》" })
+      await more.click()
+      await page.getByRole("menuitem", { name: "离线下载", exact: true }).click()
+      await page.waitForFunction(() => document.activeElement?.matches("[data-book-offline-heading]"))
+      await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
+      await files.getByRole("button", { name: "下载到本机", exact: true }).click()
+      await files.getByText(/^已下载到本机 ·/).waitFor({ timeout: 30_000 })
+      await files.getByRole("button", { name: "移除本机副本", exact: true }).click()
+      await files.getByText("已移除本机副本。", { exact: true }).waitFor()
+
+      await more.click()
+      const originalDownload = page.waitForEvent("download")
+      await page.getByRole("menuitem", { name: "下载原件", exact: true }).click()
+      assert.equal((await originalDownload).suggestedFilename(), book.title + ".epub")
+
+      const exportNote = page.waitForEvent("download")
+      await notes.getByRole("button", { name: "导出 Markdown", exact: true }).click()
+      const markdown = await (await exportNote).createReadStream()
+      const chunks = []
+      for await (const chunk of markdown) chunks.push(chunk)
+      assert.ok(Buffer.concat(chunks).toString("utf8").includes(note))
+
+      if (!mobile) {
+        await page.getByRole("button", { name: "编辑评价", exact: true }).click()
+        const review = page.getByRole("dialog", { name: "编辑个人评价" })
+        await review.getByRole("textbox", { name: "书评", exact: true }).fill("实际保存的个人评价")
+        await review.getByRole("button", { name: "保存", exact: true }).click()
+      }
+      await page.getByText("实际保存的个人评价", { exact: true }).waitFor()
+
+      const openChapter = notes.getByRole("link", { name: "前往章节", exact: true })
+      await openChapter.click()
+      await page.waitForURL(url => url.pathname === "/read/" + book.bookId && url.searchParams.get("chapter") === String(chapterId))
+      await page.locator("[data-reader-engine-ready]").waitFor()
+      await page.goBack()
+      await notes.getByText(note, { exact: true }).waitFor()
+      await page.goto("/books/" + empty.bookId)
+      await page.getByText("暂无阅读会话", { exact: true }).waitFor()
+      await page.getByText("暂无划线与收藏。", { exact: true }).waitFor()
+      console.log("PASS 同页详情、文件、日志、标注和返回 " + width + "px")
+    } finally {
+      await context.close()
+    }
+  }
+} finally {
+  await browser.close()
+}

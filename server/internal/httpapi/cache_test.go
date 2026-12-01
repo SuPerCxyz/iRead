@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"iread/server/internal/jobs"
+	"iread/server/internal/reader/document"
 	"iread/server/internal/store"
 )
 
@@ -223,10 +224,9 @@ func TestCacheUsageAndClearKeepOriginalsAndUserData(t *testing.T) {
 	if usage.DerivedBytes != 250 || usage.Entries != 3 {
 		t.Fatalf("usage = %+v", usage)
 	}
-	if usage.ByKind.Covers.Bytes != 200 || usage.ByKind.Covers.Entries != 2 ||
-		usage.ByKind.Comic.Bytes != 50 || usage.ByKind.Comic.Entries != 1 {
-		t.Fatalf("usage byKind = %+v", usage.ByKind)
-	}
+	requireCacheKind(t, usage, jobs.CacheKindCovers, 200, 2)
+	requireCacheKind(t, usage, jobs.CacheKindComic, 50, 1)
+	requireCacheKind(t, usage, document.CacheKind, 0, 0)
 	if usage.Task != nil {
 		t.Fatalf("初始 task 应为 null: %+v", usage.Task)
 	}
@@ -265,6 +265,9 @@ func TestCacheUsageAndClearKeepOriginalsAndUserData(t *testing.T) {
 	if after.DerivedBytes != 0 || after.Entries != 0 {
 		t.Fatalf("清理后 usage = %+v", after)
 	}
+	requireCacheKind(t, after, jobs.CacheKindCovers, 0, 0)
+	requireCacheKind(t, after, jobs.CacheKindComic, 0, 0)
+	requireCacheKind(t, after, document.CacheKind, 0, 0)
 	if after.Task == nil || after.Task.TaskID != firstTask.TaskID || after.Task.State != store.TaskStateSucceeded {
 		t.Fatalf("清理后 task = %+v", after.Task)
 	}
@@ -329,6 +332,14 @@ func TestCacheUsageAndClearKeepOriginalsAndUserData(t *testing.T) {
 
 type cacheNotifierStub struct {
 	count atomic.Int64
+}
+
+func requireCacheKind(t *testing.T, usage cacheUsageDTO, kind string, bytes, entries int64) {
+	t.Helper()
+	want := jobs.CacheKindUsage{Bytes: bytes, Entries: entries}
+	if got, found := usage.ByKind[kind]; !found || got != want {
+		t.Fatalf("cache kind %q = %+v, present=%t, want %+v", kind, got, found, want)
+	}
 }
 
 func (n *cacheNotifierStub) Notify() { n.count.Add(1) }

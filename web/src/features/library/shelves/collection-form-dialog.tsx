@@ -42,7 +42,7 @@ interface CollectionFormDialogProps {
 /** 与书库其他写操作一致：403/422 等使用统一中文映射，不直接透出服务端原文。 */
 function errorText(error: unknown): string {
   return describeApiError(error, {
-    fallback: "保存收藏失败，请稍后重试。",
+    fallback: "保存书架失败，请稍后重试。",
   })
 }
 
@@ -58,9 +58,9 @@ export function CollectionFormDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="iread-shelf-dialog">
         <DialogHeader>
-          <DialogTitle>{editing ? "重命名收藏" : "新建收藏"}</DialogTitle>
+          <DialogTitle>{editing ? "重命名书架" : "新建书架"}</DialogTitle>
           <DialogDescription>
-            收藏是你手动维护的书架；删除收藏不会删除图书。
+            {editing ? "修改这个书架的名称、图标或颜色。" : "创建手动书架，方便把图书归类。"}
           </DialogDescription>
         </DialogHeader>
         {open ? (
@@ -123,7 +123,7 @@ function CollectionForm({
     }
     const normalized = normalizeCollectionName(name)
     if (normalized === null) {
-      setFormError("收藏名称需为 1 到 100 个字符。")
+      setFormError("书架名称需为 1 到 100 个字符。")
       inputRef.current?.focus()
       return
     }
@@ -170,7 +170,7 @@ function CollectionForm({
       }}
     >
       <div className="iread-shelf-form__field">
-        <label htmlFor={inputId}>收藏名称</label>
+        <label htmlFor={inputId}>书架名称</label>
         <Input
           ref={inputRef}
           id={inputId}
@@ -248,7 +248,7 @@ function CollectionForm({
           取消
         </Button>
         <Button type="submit" disabled={busy}>
-          {busy ? "保存中" : editing ? "保存修改" : "创建收藏"}
+          {busy ? "保存中" : editing ? "保存修改" : "创建书架"}
         </Button>
       </DialogFooter>
     </form>

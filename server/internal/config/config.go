@@ -40,7 +40,11 @@ type Config struct {
 	// GoogleBooksAPIKey 仅用于 Google Books 请求，不写入日志。
 	GoogleBooksAPIKey string
 	// DoubanEnabled 控制豆瓣 provider；默认关闭。
-	DoubanEnabled bool
+	DoubanEnabled    bool
+	TranslationURL   string
+	TranslationToken string
+	OIDC             *auth.OIDC
+	OIDCConfigError  error
 }
 
 type namedDir struct {
@@ -150,6 +154,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("IREAD_PUBLIC_ORIGIN 无效: %w", err)
 	}
+	oidcLogin, oidcConfigError := loadOIDC(publicOrigin, env == "development", devNoAuth)
 
 	// 可选安装令牌；未设置时 setup 仍只允许回环地址。令牌不得写入日志。
 	setupToken := strings.TrimSpace(os.Getenv("IREAD_SETUP_TOKEN"))
@@ -233,7 +238,27 @@ func Load() (Config, error) {
 		MetadataProviders: providers,
 		GoogleBooksAPIKey: strings.TrimSpace(os.Getenv("IREAD_GOOGLE_BOOKS_KEY")),
 		DoubanEnabled:     doubanEnabled,
+		TranslationURL:    strings.TrimSpace(os.Getenv("IREAD_TRANSLATION_URL")),
+		TranslationToken:  strings.TrimSpace(os.Getenv("IREAD_TRANSLATION_TOKEN")),
+		OIDC:              oidcLogin,
+		OIDCConfigError:   oidcConfigError,
 	}, nil
+}
+
+func loadOIDC(publicOrigin string, development, devNoAuth bool) (*auth.OIDC, error) {
+	if devNoAuth {
+		return nil, nil
+	}
+	enabled, err := parseOnOff("IREAD_OIDC_ENABLED", envOr("IREAD_OIDC_ENABLED", "off"))
+	if err != nil || !enabled {
+		return nil, err
+	}
+	return auth.NewOIDC(auth.OIDCConfig{
+		Issuer:       strings.TrimSpace(os.Getenv("IREAD_OIDC_ISSUER")),
+		ClientID:     os.Getenv("IREAD_OIDC_CLIENT_ID"),
+		ClientSecret: os.Getenv("IREAD_OIDC_CLIENT_SECRET"),
+		Subject:      os.Getenv("IREAD_OIDC_SUBJECT"),
+	}, publicOrigin, development)
 }
 
 // validateWebDir 将 Web 根纳入目录安全边界；目录必须存在且可解析。

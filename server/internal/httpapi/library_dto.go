@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"iread/server/internal/store"
@@ -61,6 +63,7 @@ func uploadDTOFrom(intent store.UploadIntent) uploadDTO {
 
 type readingCapabilitiesDTO struct {
 	CanRead           bool     `json:"canRead"`
+	CanPreview        bool     `json:"canPreview,omitempty"`
 	UnavailableReason string   `json:"unavailableReason"`
 	Features          []string `json:"features"`
 }
@@ -85,6 +88,9 @@ type bookDTO struct {
 	Format              string                 `json:"format"`
 	ByteSize            int64                  `json:"byteSize"`
 	Status              string                 `json:"status"`
+	Favorite            bool                   `json:"favorite"`
+	Finished            bool                   `json:"finished"`
+	ManualFinished      bool                   `json:"manualFinished"`
 	Cover               *bookCoverDTO          `json:"cover"`
 	Progress            *progressDTO           `json:"progress"`
 	ReadingCapabilities readingCapabilitiesDTO `json:"readingCapabilities"`
@@ -95,6 +101,7 @@ type bookDTO struct {
 type bookMetadataDTO struct {
 	Title             *string  `json:"title"`
 	Subtitle          *string  `json:"subtitle"`
+	Description       *string  `json:"description"`
 	Language          *string  `json:"language"`
 	Publisher         *string  `json:"publisher"`
 	PublishedAt       *string  `json:"publishedAt"`
@@ -113,23 +120,24 @@ type bookMetadataDTO struct {
 }
 
 type bookDetailDTO struct {
-	BookID              string                 `json:"bookId"`
-	Title               string                 `json:"title"`
-	Subtitle            *string                `json:"subtitle"`
-	Authors             []string               `json:"authors"`
-	Format              string                 `json:"format"`
-	ByteSize            int64                  `json:"byteSize"`
-	Status              string                 `json:"status"`
-	Cover               *bookCoverDTO          `json:"cover"`
-	Progress            *progressDTO           `json:"progress"`
-	ReadingCapabilities readingCapabilitiesDTO `json:"readingCapabilities"`
-	CreatedAt           string                 `json:"createdAt"`
-	UpdatedAt           string                 `json:"updatedAt"`
-	FileVersion         string                 `json:"fileVersion"`
-	OriginalFileName    string                 `json:"originalFileName"`
-	Extension           string                 `json:"extension"`
-	Metadata            *bookMetadataDTO       `json:"metadata"`
-	IndexTaskID         *string                `json:"indexTaskId"`
+	bookDTO
+	FileVersion      string                    `json:"fileVersion"`
+	OriginalFileName string                    `json:"originalFileName"`
+	Extension        string                    `json:"extension"`
+	Metadata         *bookMetadataDTO          `json:"metadata"`
+	IndexTaskID      *string                   `json:"indexTaskId"`
+	PersonalReview   *store.PersonalBookReview `json:"personalReview,omitempty"`
+	ReadingActivity  *bookReadingActivityDTO   `json:"readingActivity,omitempty"`
+}
+
+type bookCompletionEvidenceDTO struct {
+	At     string `json:"at"`
+	Source string `json:"source"`
+}
+
+type bookReadingActivityDTO struct {
+	TotalSeconds   int64                      `json:"totalSeconds"`
+	LastCompletion *bookCompletionEvidenceDTO `json:"lastCompletion"`
 }
 
 func apiTime(value time.Time) string {
@@ -156,6 +164,17 @@ func apiOptionalTime(value *string) *string {
 // 在确认解析能力前先暴露阅读入口。
 func readingCapabilitiesFor(format, status, extractionStatus string) readingCapabilitiesDTO {
 	switch format {
+	case "md", "txt", "docx", "doc", "rtf", "odt":
+		switch status {
+		case "ready":
+			return readingCapabilitiesDTO{CanPreview: true, Features: []string{}}
+		case "error":
+			return unavailableCapabilities("document_preview_failed")
+		case "unsupported":
+			return unavailableCapabilities("document_preview_too_large")
+		default:
+			return unavailableCapabilities("not_ready")
+		}
 	case "epub":
 		if status == "ready" {
 			return readingCapabilitiesDTO{
@@ -266,8 +285,14 @@ func coverFor(bookID string, indexVersion int64, coverResourceID *string) *bookC
 	if coverResourceID == nil || *coverResourceID == "" || indexVersion <= 0 {
 		return nil
 	}
+	href := fmt.Sprintf("/api/v1/books/%s/cover?variant=grid&v=%d", bookID, indexVersion)
+	// 显式替换后的 resource_id 带唯一后缀；把后缀放进 URL，强制浏览器
+	// 重新请求封面。首次补空的 cover:<version> 保持原地址不变。
+	if strings.Count(*coverResourceID, ":") >= 2 {
+		href += "&u=" + url.QueryEscape(*coverResourceID)
+	}
 	return &bookCoverDTO{
-		Href:      fmt.Sprintf("/api/v1/books/%s/cover?variant=grid&v=%d", bookID, indexVersion),
+		Href:      href,
 		MediaType: "image/jpeg",
 		Width:     nil,
 		Height:    nil,
@@ -283,6 +308,9 @@ func bookDTOFrom(summary store.BookSummary, subtitle *string, extractionStatus s
 		Format:              summary.Format,
 		ByteSize:            summary.ByteSize,
 		Status:              summary.Status,
+		Favorite:            summary.Favorite,
+		Finished:            summary.Finished,
+		ManualFinished:      summary.ManualFinished,
 		Cover:               coverFor(summary.BookID, summary.IndexVersion, summary.CoverResourceID),
 		Progress:            nil,
 		ReadingCapabilities: readingCapabilitiesFor(summary.Format, summary.Status, extractionStatus),
@@ -295,6 +323,7 @@ func bookDetailDTOFrom(detail store.BookDetail) bookDetailDTO {
 	metadata := &bookMetadataDTO{
 		Title:             detail.Metadata.Title,
 		Subtitle:          nullableText(detail.Metadata.Subtitle),
+		Description:       nullableText(detail.Metadata.Description),
 		Language:          detail.Metadata.Language,
 		Publisher:         detail.Metadata.Publisher,
 		PublishedAt:       detail.Metadata.PublishedAt,
@@ -312,22 +341,11 @@ func bookDetailDTOFrom(detail store.BookDetail) bookDetailDTO {
 		MetadataFetchedAt: apiOptionalTime(detail.Metadata.MetadataFetchedAt),
 	}
 	return bookDetailDTO{
-		BookID:              detail.BookID,
-		Title:               detail.DisplayTitle,
-		Subtitle:            nullableText(detail.Metadata.Subtitle),
-		Authors:             authorsOrEmpty(detail.Authors),
-		Format:              detail.Format,
-		ByteSize:            detail.ByteSize,
-		Status:              detail.Status,
-		Cover:               coverFor(detail.BookID, detail.IndexVersion, detail.CoverResourceID),
-		Progress:            nil,
-		ReadingCapabilities: readingCapabilitiesFor(detail.Format, detail.Status, detail.Metadata.ExtractionStatus),
-		CreatedAt:           apiTime(detail.CreatedAt),
-		UpdatedAt:           apiTime(detail.UpdatedAt),
-		FileVersion:         detail.File.SHA256,
-		OriginalFileName:    detail.File.OriginalFileName,
-		Extension:           detail.File.Extension,
-		Metadata:            metadata,
-		IndexTaskID:         detail.IndexTaskID,
+		bookDTO:          bookDTOFrom(detail.BookSummary, detail.Metadata.Subtitle, detail.Metadata.ExtractionStatus),
+		FileVersion:      detail.File.SHA256,
+		OriginalFileName: detail.File.OriginalFileName,
+		Extension:        detail.File.Extension,
+		Metadata:         metadata,
+		IndexTaskID:      detail.IndexTaskID,
 	}
 }

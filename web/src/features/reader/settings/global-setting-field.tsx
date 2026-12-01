@@ -201,7 +201,14 @@ export function GlobalSettingField(props: GlobalSettingFieldProps) {
           <Badge variant={source === "global" ? "secondary" : "outline"} data-source={source}>
             {settingSourceLabel(source)}
           </Badge>
-          {dirty ? <Badge variant="outline" data-pending="true">未保存</Badge> : null}
+          <Badge
+            className="iread-reader-defaults__draft"
+            variant="outline"
+            data-pending={dirty || undefined}
+            aria-hidden={!dirty}
+          >
+            未保存
+          </Badge>
         </div>
       </div>
       <div className="iread-reader-settings__control">

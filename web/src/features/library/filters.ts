@@ -1,8 +1,5 @@
-import {
-  BOOK_FORMATS,
-  type BookFormat,
-  type BookSort,
-} from "./types"
+import { bookFormatForExtension, FORMAT_LABELS, type BookFormat } from "./formats"
+import type { BookSort } from "./types"
 import {
   parseShelfParam,
   shelfParamValue,
@@ -23,7 +20,7 @@ export const LIBRARY_SORTS = [
   "updated",
 ] as const
 
-export const DEFAULT_LIBRARY_LIMIT = 24
+export const DEFAULT_LIBRARY_LIMIT = 48
 export const MAX_LIBRARY_LIMIT = 100
 
 export interface LibraryFilters {
@@ -46,12 +43,7 @@ export const DEFAULT_LIBRARY_FILTERS: LibraryFilters = {
   limit: DEFAULT_LIBRARY_LIMIT,
 }
 
-export const LIBRARY_FORMAT_LABELS: Record<BookFormat, string> = {
-  epub: "EPUB",
-  pdf: "PDF",
-  cbz: "CBZ",
-  cbr: "CBR",
-}
+export const LIBRARY_FORMAT_LABELS = FORMAT_LABELS
 
 export const LIBRARY_READING_STATE_LABELS: Record<
   LibraryReadingState,
@@ -103,9 +95,7 @@ export function parseLibraryFilters(
 
   return {
     q,
-    format: (BOOK_FORMATS as readonly string[]).includes(format ?? "")
-      ? (format as BookFormat)
-      : null,
+    format: bookFormatForExtension(format),
     readingState: (
       LIBRARY_READING_STATES as readonly string[]
     ).includes(readingState ?? "")

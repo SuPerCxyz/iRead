@@ -337,13 +337,13 @@ async function main() {
       (await continueLink.getAttribute("href")) ?? "",
       /^\/read\/pdf-continue$/,
     )
-    const continuedTopbar = page.locator(".iread-book__topbar")
+    const coverActions = page.locator(".iread-book__cover-actions")
     assert.equal(
-      await continuedTopbar
+      await coverActions
         .getByRole("link", { name: "继续阅读", exact: true })
         .count(),
       1,
-      "继续阅读入口应位于顶部操作区",
+      "继续阅读入口应位于封面下方",
     )
     assert.equal(
       await page.getByText("已整理完成", { exact: true }).count(),

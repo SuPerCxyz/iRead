@@ -6,9 +6,12 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sort"
 	"sync"
 
 	"github.com/nwaples/rardecode/v2"
+
+	"iread/server/internal/formats"
 )
 
 const (
@@ -424,9 +427,9 @@ func (b *Builder) buildRAR(ctx context.Context, source Source) ([]indexedPage, e
 		if ordinal > MaxArchiveEntries {
 			return nil, ErrArchiveLimit
 		}
-		normalized, pathErr := normalizeArchivePath(header.Name)
+		normalized, pathErr := formats.NormalizeComicPath(header.Name)
 		if pathErr != nil {
-			return nil, pathErr
+			return nil, ErrUnsafeArchive
 		}
 		if header.Encrypted || header.HeaderEncrypted {
 			return nil, ErrEncryptedArchive
@@ -456,7 +459,7 @@ func (b *Builder) buildRAR(ctx context.Context, source Source) ([]indexedPage, e
 			return nil, ErrArchiveLimit
 		}
 
-		if !isComicImagePath(normalized) {
+		if !formats.IsComicImagePath(normalized) {
 			if err := drainRAR(ctx, reader, size); err != nil {
 				return nil, err
 			}
@@ -482,6 +485,9 @@ func (b *Builder) buildRAR(ctx context.Context, source Source) ([]indexedPage, e
 	if len(pages) == 0 {
 		return nil, ErrInvalidArchive
 	}
+	sort.Slice(pages, func(i, j int) bool {
+		return formats.NaturalLess(pages[i].path, pages[j].path)
+	})
 	return pages, nil
 }
 
@@ -512,9 +518,9 @@ func (b *Builder) rarEntryIndex(ctx context.Context, source Source) (*entryIndex
 		if ordinal > MaxArchiveEntries {
 			return nil, ErrArchiveLimit
 		}
-		normalized, pathErr := normalizeArchivePath(header.Name)
+		normalized, pathErr := formats.NormalizeComicPath(header.Name)
 		if pathErr != nil {
-			return nil, pathErr
+			return nil, ErrUnsafeArchive
 		}
 		if header.Encrypted || header.HeaderEncrypted {
 			return nil, ErrEncryptedArchive
@@ -522,7 +528,7 @@ func (b *Builder) rarEntryIndex(ctx context.Context, source Source) (*entryIndex
 		if header.LinkType != 0 || header.Mode()&os.ModeSymlink != 0 {
 			return nil, ErrUnsafeArchive
 		}
-		if header.IsDir || !isComicImagePath(normalized) {
+		if header.IsDir || !formats.IsComicImagePath(normalized) {
 			continue
 		}
 		resourceID := ResourceID(normalized)
@@ -591,11 +597,11 @@ func rarSessionKey(source Source) string {
 }
 
 func isComicImagePathName(name string) bool {
-	normalized, err := normalizeArchivePath(name)
+	normalized, err := formats.NormalizeComicPath(name)
 	if err != nil {
 		return false
 	}
-	return isComicImagePath(normalized)
+	return formats.IsComicImagePath(normalized)
 }
 
 func maxInt64(first, second int64) int64 {

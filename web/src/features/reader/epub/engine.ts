@@ -8,6 +8,7 @@ import {
 import type {
   ReaderEngineResult,
   ReaderCapabilities,
+  ReaderMountOptions,
   ReaderViewportMetrics,
 } from "../shell/engine"
 import type {
@@ -24,6 +25,8 @@ import {
   buildChapter,
   createErrorChapter,
   parseBuiltChapter,
+  readChapterPreviewImage,
+  readChapterText,
   type BuiltChapter,
 } from "./chapter"
 import {
@@ -32,20 +35,34 @@ import {
   locationFromRelocate,
   relocateProgressFraction,
   resolvePayloadIndex,
+  textQuoteFromRange,
 } from "./location"
+import { epubSearchWhitespace } from "./search-text"
 import {
   EpubResourceClient,
   isAbortError,
 } from "./resources"
+import {
+  READER_WHEEL_MIN_STEP,
+  readerScreenScrollStep,
+  readerWheelDeltaPixels,
+  readerWheelScrollStep,
+} from "../shell/reader-scroll"
 import { buildReaderCss, computeLayout, defaultSettings, mergeSettings } from "./settings"
 import {
   epubResourceKey,
   resourceKeyId,
 } from "../cache/resource-key"
 import type { ReaderCacheRuntime } from "../session/reader-cache-runtime"
+import type { EpubSearchMatch, ReaderAnnotation, ReaderSelection, ReadingCoverageSample } from "../reading-tools"
+import { epubPreviewTextMap, epubSectionLabels, epubTextMap, epubVirtualLayout, epubVirtualPage, epubVirtualPageSection, epubVirtualPageSpan } from "./text-map"
+import { chapterFragment } from "./sanitize"
+import { findCurrentTocEntry, findEpubTocEntryInRange, flattenToc } from "../shell/toc"
 import {
+  EPUB_CUSTOM_FONT_NAME,
   EpubReaderError,
   type EpubReaderEngine,
+  type EpubRangePreview,
   type EpubContentInput,
   type EpubReaderEngineOptions,
   type EpubReaderSettings,
@@ -63,8 +80,6 @@ const EPUB_MIN_ZOOM = 0.5
 const EPUB_MAX_ZOOM = 3
 /** 分页模式下滚轮/触控板连续 delta 的合并窗口，避免一次手势连翻多页。 */
 const EPUB_WHEEL_LOCK_MS = 200
-/** 滚动模式到达章节边界后接续跨章的锁，避免一次手势跳多章。 */
-const EPUB_WHEEL_CROSS_CHAPTER_MS = 260
 /** 滚动模式两次滚轮之间视为同一手势的间隔，用于累积平滑滚动目标。 */
 const EPUB_WHEEL_SETTLE_MS = 180
 /** 键盘翻页/滚动的最小步长，防止极小视口下退化成原地不动。 */
@@ -94,7 +109,7 @@ function defaultCapabilities(): ReaderCapabilities {
   return {
     canRender: true,
     canNavigate: true,
-    canSearch: false,
+    canSearch: true,
     canZoom: true,
     features: [...EPUB_UNAVAILABLE_FEATURES],
     unavailableReason: "",
@@ -119,6 +134,34 @@ function fail(reason: string, retryable = true): ReaderEngineResult {
   return { ok: false, reason, retryable }
 }
 
+function normalizeAnnotationQuote(value: string): string {
+  return value.replace(/\s+/g, " ").trim()
+}
+
+interface AnnotationOverlayer {
+  add(key: string, range: Range, draw: (rects: DOMRectList) => SVGElement): void
+  remove(key: string): void
+}
+
+function isAnnotationOverlayer(value: unknown): value is AnnotationOverlayer {
+  return typeof value === "object" && value !== null && "add" in value && "remove" in value
+}
+
+function drawAnnotationRects(rects: DOMRectList): SVGElement {
+  const svg = "http://www.w3.org/2000/svg"
+  const group = document.createElementNS(svg, "g")
+  group.setAttribute("fill", "var(--iread-reader-mark)")
+  group.setAttribute("data-iread-highlight", "")
+  for (const position of rects) {
+    const rect = document.createElementNS(svg, "rect")
+    rect.setAttribute("x", String(position.left))
+    rect.setAttribute("y", String(position.top))
+    rect.setAttribute("width", String(position.width))
+    rect.setAttribute("height", String(position.height))
+    group.append(rect)
+  }
+  return group
+}
 
 export class EpubEngine implements EpubReaderEngine {
   readonly format = "epub" as const
@@ -138,6 +181,10 @@ export class EpubEngine implements EpubReaderEngine {
   private listeners = new Set<(location: ReaderLocation) => void>()
   private contentListeners = new Set<(input: EpubContentInput) => void>()
   private contentDocuments = new Map<Document, { index: number; cleanup: () => void }>()
+  private selectionListeners = new Set<(selection: ReaderSelection | null) => void>()
+  private annotations: ReaderAnnotation[] = []
+  private annotationKeys = new WeakMap<object, Set<string>>()
+  private coverageCache: { range: Range; index: number; sample: ReadingCoverageSample } | null = null
   private lastLocation: ReaderLocation | null = null
   private lastEmittedKey = ""
   private chapterLoads = new Map<number, ChapterLoadState>()
@@ -168,13 +215,22 @@ export class EpubEngine implements EpubReaderEngine {
   private zoomGuardUntil = 0
   private navigationQueue: Promise<void> = Promise.resolve()
   private navigationEpoch = 0
+  private viewportNavigation: Promise<unknown> | null = null
   private reflowTimer: number | null = null
+  private reflowGeneration = 0
   private wheelLockUntil = 0
   private wheelAccum = 0
   private wheelLastAt = 0
-  private wheelTargetTop = 0
+  private wheelTargetOffset = 0
+  /** 滚动模式滚轮累积器：把触控板的细碎 delta 攒到最小步长再滚动。 */
+  private scrollWheelAccum = 0
+  /** 滚动模式滚轮累积器的最后事件时间，空闲后清空避免跨手势粘连。 */
+  private scrollWheelLastAt = 0
+  /** 平滑滚动目标所属章节；换章后必须重新采样，避免沿用到旧章节的位置。 */
+  private wheelTargetIndex = -1
   private hostWheelListener: ((event: WheelEvent) => void) | null = null
   private readonly cache: ReaderCacheRuntime | null
+  private readonly fetchImpl: typeof fetch
   private prefetchIndex = -1
   private prefetchNextIndex = -1
 
@@ -182,6 +238,7 @@ export class EpubEngine implements EpubReaderEngine {
     this.settings = defaultSettings(options?.settings)
     this.initialLocation = options?.initialLocation ?? null
     this.cache = options?.cache ?? null
+    this.fetchImpl = options?.fetchImpl ?? fetch
     this.capabilities = defaultCapabilities()
   }
 
@@ -426,6 +483,12 @@ export class EpubEngine implements EpubReaderEngine {
       if (!this.mounted || this.disposed || !input.event.isTrusted) return
       for (const listener of this.contentListeners) listener(input)
     }
+    const selectionChanged = () => {
+      if (doc !== this.currentContentDocument()) return
+      const selection = this.getSelection()
+      for (const listener of this.selectionListeners) listener(selection)
+    }
+    doc.addEventListener("selectionchange", selectionChanged)
     const keydown = (event: KeyboardEvent) => {
       // 导航键在转发前先阻止默认行为，避免 iframe 内插入点移动；
       // 真正的翻页/滚动由 Shell 统一执行，确保一次按键只触发一次。
@@ -513,6 +576,11 @@ export class EpubEngine implements EpubReaderEngine {
         event.stopImmediatePropagation()
         return
       }
+      if (doc.getSelection()?.isCollapsed === false) {
+        // 继续让浏览器处理选区手柄，阻止分页器把它当成翻页手势。
+        event.stopImmediatePropagation()
+        return
+      }
       if (this.zoomEnabled()) {
         // 分页模式完全由 Shell 的 pointer 手势驱动；分页不需要原生滚动，
         // 阻断 paginator 的单指 touchmove/snap，防止捏合过程中被它误翻页。
@@ -520,6 +588,8 @@ export class EpubEngine implements EpubReaderEngine {
           event.preventDefault()
         }
         event.stopImmediatePropagation()
+      } else if (event.type === "touchmove" && event.isTrusted) {
+        this.cancelReflowRestore()
       }
     }
     const click = (event: MouseEvent) => {
@@ -529,6 +599,7 @@ export class EpubEngine implements EpubReaderEngine {
       }
     }
     const cleanup = () => {
+      doc.removeEventListener("selectionchange", selectionChanged)
       doc.removeEventListener("keydown", keydown)
       doc.removeEventListener("wheel", wheel, { capture: true })
       doc.removeEventListener("pointerdown", pointer)
@@ -577,6 +648,10 @@ export class EpubEngine implements EpubReaderEngine {
     doc.documentElement.style.touchAction = this.zoomEnabled() ? "none" : "pan-y"
   }
 
+  hasChapterError(index: number | null): boolean {
+    return index !== null && this.chapterErrors.has(index)
+  }
+
   getSettings(): EpubReaderSettings {
     return { ...this.settings }
   }
@@ -585,12 +660,30 @@ export class EpubEngine implements EpubReaderEngine {
     return this.lastLocation
   }
 
+  getRestartPosition(): ReaderLocation | null {
+    const spine = this.manifest?.formatData.spine
+    const first = spine?.find(section => section.linear) ?? spine?.[0]
+    const location = this.lastLocation
+    if (!first || !this.view?.renderer.atStart || location?.locatorType !== "epub-cfi" || location.locatorPayload.spineIndex !== first.index) return null
+    return { locatorType: "epub-anchor", progressPercent: 0, locatorPayload: {
+      locatorVersion: 1, spineIndex: first.index, resourceId: first.resourceId, href: first.href,
+      anchorId: null, chapterProgress: 0, textQuote: null,
+    } }
+  }
+
   applySettings(patch: Partial<EpubReaderSettings>): void {
     const previous = this.settings
     const previousPublisher = this.settings.publisherCSSMode
-    this.settings = mergeSettings(this.settings, patch)
+    const next = mergeSettings(previous, patch)
+    const changed = (Object.keys(next) as (keyof EpubReaderSettings)[])
+      .filter(key => previous[key] !== next[key])
+    if (changed.length === 0) {
+      return
+    }
+    this.settings = next
     const layoutKeys: (keyof EpubReaderSettings)[] = [
       "fontFamily",
+      "customFontUrl",
       "fontSize",
       "lineHeight",
       "paragraphSpacing",
@@ -619,6 +712,12 @@ export class EpubEngine implements EpubReaderEngine {
     if (this.view === null) {
       return
     }
+    if (this.settings.pagination === "scroll" && changed.length === 1 && changed[0] === "verticalMargin") {
+      // 滚动分页器从实际可见正文保留锚点，避免再恢复到上次上报的位置。
+      this.cancelReflowRestore()
+      this.view.renderer.setAttribute("margin", `${this.currentLayout().margin}px`)
+      return
+    }
     const reflowTarget = this.lastLocation
     this.applyViewAttributes()
     this.applyReaderStyles()
@@ -630,6 +729,24 @@ export class EpubEngine implements EpubReaderEngine {
       }
       return
     }
+    const fontUrl = this.settings.customFontUrl
+    if (fontUrl !== null && fontUrl !== previous.customFontUrl) {
+      const view = this.view
+      const index = this.currentIndex()
+      const fonts = view.renderer.getContents().find(content => content.index === index)?.doc.fonts
+      if (fonts !== undefined) {
+        const generation = this.cancelReflowRestore()
+        const settings = this.settings
+        // 等字体进入正文后再恢复锚点，避免恢复在旧字体的分页上。
+        void fonts.load(`1em ${EPUB_CUSTOM_FONT_NAME}`).catch(() => []).then(() => {
+          if (this.reflowGeneration === generation && this.view === view &&
+            this.settings === settings && this.currentIndex() === index) {
+            this.scheduleReflowRestore(reflowTarget)
+          }
+        })
+        return
+      }
+    }
     this.scheduleReflowRestore(reflowTarget)
   }
 
@@ -637,6 +754,7 @@ export class EpubEngine implements EpubReaderEngine {
     host: HTMLElement,
     manifest: ReaderManifest,
     signal: AbortSignal,
+    options?: ReaderMountOptions,
   ): Promise<void> {
     if (this.disposed) {
       throw new EpubReaderError("阅读引擎已释放，不能继续挂载。", false)
@@ -673,6 +791,7 @@ export class EpubEngine implements EpubReaderEngine {
     try {
       this.resources = new EpubResourceClient(manifest, {
         cache: this.cache,
+        fetchImpl: this.fetchImpl,
       })
       this.book = new ManifestEpubBook(manifest, {
         loadChapter: (index) => this.loadChapter(index),
@@ -688,6 +807,7 @@ export class EpubEngine implements EpubReaderEngine {
       view.style.willChange = "transform"
       view.addEventListener("relocate", this.handleRelocate)
       view.addEventListener("load", this.handleLoad)
+      view.addEventListener("link", this.handleInternalLink)
       view.addEventListener("external-link", this.handleExternalLink)
       this.attachViewLayer(view)
       this.applyViewAttributes()
@@ -700,17 +820,23 @@ export class EpubEngine implements EpubReaderEngine {
       this.applyViewAttributes()
       this.applyReaderStyles()
       const initial = this.initialLocation
-      await view.init({
-        lastLocation:
-          initial !== null && initial.locatorType === "epub-cfi"
-            ? initial.locatorPayload.cfi
-            : undefined,
-        showTextStart: initial === null,
-      })
+      if (options?.fromStart) {
+        const spine = manifest.formatData.spine
+        const first = spine.find(section => section.linear) ?? spine[0]
+        if (first) await view.goTo(first.index)
+      } else {
+        await view.init({
+          lastLocation:
+            initial !== null && initial.locatorType === "epub-cfi"
+              ? initial.locatorPayload.cfi
+              : undefined,
+          showTextStart: initial === null,
+        })
+      }
       if (signal.aborted) {
         throw abortError()
       }
-      if (initial !== null) {
+      if (!options?.fromStart && initial !== null) {
         const result = await this.restore(initial)
         if (!result.ok) {
           this.showOverlay(result.reason)
@@ -735,6 +861,7 @@ export class EpubEngine implements EpubReaderEngine {
     for (const entry of [...this.contentDocuments.values()]) entry.cleanup()
     this.mountAbort?.abort()
     this.mountAbort = null
+    this.viewportNavigation = null
     this.cancelReflowRestore()
     for (const state of this.chapterLoads.values()) {
       state.abort.abort()
@@ -745,6 +872,7 @@ export class EpubEngine implements EpubReaderEngine {
     if (view !== null) {
       view.removeEventListener("relocate", this.handleRelocate)
       view.removeEventListener("load", this.handleLoad)
+      view.removeEventListener("link", this.handleInternalLink)
       view.removeEventListener("external-link", this.handleExternalLink)
       try {
         view.close()
@@ -769,7 +897,15 @@ export class EpubEngine implements EpubReaderEngine {
     this.pan = null
     this.pointerCount = 0
     this.layoutResetDepth = 0
+    this.wheelLockUntil = 0
+    this.wheelAccum = 0
+    this.wheelLastAt = 0
+    this.wheelTargetOffset = 0
+    this.wheelTargetIndex = -1
+    this.scrollWheelAccum = 0
+    this.scrollWheelLastAt = 0
     this.chapterErrors.clear()
+    this.coverageCache = null
     this.prefetchIndex = -1
     this.prefetchNextIndex = -1
   }
@@ -782,9 +918,11 @@ export class EpubEngine implements EpubReaderEngine {
     this.disposed = true
     this.listeners.clear()
     this.contentListeners.clear()
+    this.selectionListeners.clear()
+    this.annotations = []
   }
 
-  async restore(location: ReaderLocation): Promise<ReaderEngineResult> {
+  async restore(location: ReaderLocation, annotationQuote?: string, requireChapterAnchor = false): Promise<ReaderEngineResult> {
     // 新的导航优先于尚未执行的重排恢复，避免迟到的 restore 覆盖新位置。
     this.cancelReflowRestore()
     this.zoomGuardUntil = 0
@@ -802,6 +940,28 @@ export class EpubEngine implements EpubReaderEngine {
           return fail("阅读引擎尚未就绪。", true)
         }
         const resolved = book.resolveCFI(location.locatorPayload.cfi)
+        if (annotationQuote !== undefined) {
+          const { manifest, resources, mountAbort } = this
+          if (!resolved || resolved.index !== location.locatorPayload.spineIndex || !manifest || !resources || !mountAbort) {
+            return fail("该选区已无法定位到原文。", false)
+          }
+          let doc = resolved.index === this.currentIndex() && !this.chapterErrors.has(resolved.index)
+            ? this.currentContentDocument() : null
+          try {
+            doc ??= await readChapterText({ manifest, resources, index: resolved.index,
+              publisherCssMode: this.settings.publisherCSSMode, signal: mountAbort.signal })
+          } catch (error) {
+            return fail(describeError(error), !isAbortError(error))
+          }
+          if (epoch !== this.navigationEpoch || mountAbort.signal.aborted) return fail("位置已被新的导航取代。", false)
+          try {
+            if (normalizeAnnotationQuote(resolved.anchor(doc).toString()) !== normalizeAnnotationQuote(annotationQuote)) {
+              return fail("该选区已无法定位到原文。", false)
+            }
+          } catch {
+            return fail("该选区已无法定位到原文。", false)
+          }
+        }
         if (resolved !== null) {
           const previousDocument = this.currentContentDocument()
           const moved = await view.goTo(location.locatorPayload.cfi)
@@ -818,12 +978,21 @@ export class EpubEngine implements EpubReaderEngine {
             return { ok: true }
           }
         }
+        if (annotationQuote !== undefined) {
+          const chapterError = resolved && this.chapterErrors.get(resolved.index)
+          return fail(chapterError || "该选区已无法定位到原文。", Boolean(chapterError))
+        }
         return this.goToAnchor({
           ...location.locatorPayload,
           anchorId: null,
         })
       }
       if (location.locatorType === "epub-anchor") {
+        if (requireChapterAnchor) {
+          const verified = await this.verifyChapterTarget(location)
+          if (!verified.ok) return verified
+          if (epoch !== this.navigationEpoch) return fail("位置已被新的导航取代。", false)
+        }
         return this.goToAnchor(location.locatorPayload)
       }
       return fail("当前引擎不接受该定位类型。", false)
@@ -841,6 +1010,35 @@ export class EpubEngine implements EpubReaderEngine {
     return result
   }
 
+  navigateToAnnotation(item: ReaderAnnotation): Promise<ReaderEngineResult> {
+    if (item.location.locatorType !== "epub-cfi") {
+      return Promise.resolve(fail("该选区已无法定位到原文。", false))
+    }
+    return this.restore(item.location, item.quote)
+  }
+
+  navigateToChapter(location: ReaderLocation): Promise<ReaderEngineResult> {
+    return this.restore(location, undefined, true)
+  }
+
+  async verifyChapterTarget(location: ReaderLocation): Promise<ReaderEngineResult> {
+    const { manifest, resources, mountAbort, book } = this
+    if (!manifest || !resources || !mountAbort || !book) return fail("阅读引擎尚未就绪。", true)
+    if (location.locatorType !== "epub-anchor") return fail("收藏章节已无法定位。", false)
+    const index = resolvePayloadIndex(book, location.locatorPayload)
+    if (index < 0) return fail("收藏章节已无法定位。", false)
+    const anchor = location.locatorPayload.anchorId
+    if (!anchor) return { ok: true }
+    try {
+      const doc = (index === this.currentIndex() && !this.chapterErrors.has(index) ? this.currentContentDocument() : null) ??
+        await readChapterText({ manifest, resources, index, publisherCssMode: this.settings.publisherCSSMode, signal: mountAbort.signal })
+      if (mountAbort.signal.aborted) return fail("位置已被新的导航取代。", false)
+      return chapterFragment(doc, anchor) ? { ok: true } : fail("收藏章节已无法定位。", false)
+    } catch (error) {
+      return fail(describeError(error), !isAbortError(error))
+    }
+  }
+
   async advance(direction: "previous" | "next"): Promise<ReaderEngineResult> {
     this.cancelReflowRestore()
     this.zoomGuardUntil = 0
@@ -853,11 +1051,7 @@ export class EpubEngine implements EpubReaderEngine {
     }
     try {
       const previousDocument = this.currentContentDocument()
-      if (direction === "next") {
-        await view.next()
-      } else {
-        await view.prev()
-      }
+      await this.trackViewportNavigation(direction === "next" ? view.next() : view.prev())
       // 翻到新章节时 foliate 会重建 iframe；load 阶段写入的样式落在旧文档，
       // 章节文档变化后对新的当前文档再应用一次。页内翻页不触发重排。
       if (this.currentContentDocument() !== previousDocument) {
@@ -880,8 +1074,9 @@ export class EpubEngine implements EpubReaderEngine {
   }
 
   /**
-   * 滚轮/键盘统一入口：分页模式折算为翻页，滚动模式按像素平滑滚动。
-   * 滚动到当前章节边界后继续调用 foliate 的 next/prev 进入相邻章节。
+   * 滚轮/键盘统一入口：分页模式翻当前章内的一页，滚动模式按像素平滑滚动。
+   * 两种模式都在本章首尾停住，绝不自动进入相邻章节；换章仍走左右键、
+   * 目录或工具栏的翻页按钮（`advance`）。
    */
   async scrollBy(delta: number): Promise<ReaderEngineResult> {
     if (!Number.isFinite(delta) || delta === 0) {
@@ -903,24 +1098,10 @@ export class EpubEngine implements EpubReaderEngine {
         : delta
     try {
       if (renderer.scrolled !== true) {
-        // 分页模式没有可滚动内容：一次输入只翻一页/一屏。
-        return await this.advance(step > 0 ? "next" : "previous")
+        // 分页模式没有可滚动内容：一次输入只翻一页，且不跨章。
+        return await this.trackViewportNavigation(this.pageStep(step > 0 ? "next" : "previous"))
       }
-      const container = this.paginatorContainer()
-      if (container !== null) {
-        const max = container.scrollHeight - container.clientHeight
-        const target = Math.min(max, Math.max(0, container.scrollTop + step))
-        if (Math.abs(target - container.scrollTop) > 0.5) {
-          container.scrollBy({ top: step, behavior: "smooth" })
-          return { ok: true }
-        }
-      }
-      // 已经到本章顶部/底部：交给 foliate 的跨章滚动（原生语义）。
-      const previousDocument = this.currentContentDocument()
-      await (step > 0 ? view.next(Math.abs(step)) : view.prev(Math.abs(step)))
-      if (this.currentContentDocument() !== previousDocument) {
-        this.applyReaderStyles()
-      }
+      this.scrollWithinChapter(step)
       return { ok: true }
     } catch (error) {
       if (isAbortError(error)) {
@@ -930,16 +1111,81 @@ export class EpubEngine implements EpubReaderEngine {
     }
   }
 
-  /** 键盘/PageDown 的滚动步长：视口高度的 86%，至少 48px。 */
-  private scrollStep(): number {
-    const height =
-      this.viewport?.height ?? this.host?.getBoundingClientRect().height ?? 0
-    return Math.max(EPUB_MIN_SCROLL_STEP, Math.round(height * 0.86))
+  /**
+   * 分页模式下只翻当前章的一页。
+   *
+   * foliate paginator 在章节首尾各保留一张空白页，正文页范围是
+   * 1..pages-2；到达边界后直接返回，绝不调用 `renderer.next/prev`，
+   * 因为 paginator 的 `#turnPage` 在边界会自动 `goTo` 相邻章节。
+   */
+  private async pageStep(
+    direction: "previous" | "next",
+  ): Promise<ReaderEngineResult> {
+    const renderer = this.view?.renderer
+    if (renderer === undefined || renderer === null) {
+      return fail("阅读引擎尚未就绪。", true)
+    }
+    try {
+      const { page, pages } = renderer
+      if (!Number.isFinite(page) || !Number.isFinite(pages) || pages <= 2) {
+        return { ok: true }
+      }
+      if (direction === "next") {
+        if (renderer.atEnd || page >= pages - 2) {
+          return { ok: true }
+        }
+        await renderer.next()
+        return { ok: true }
+      }
+      if (renderer.atStart || page <= 1) {
+        return { ok: true }
+      }
+      await renderer.prev()
+      return { ok: true }
+    } catch (error) {
+      if (isAbortError(error)) {
+        return fail("翻页已取消。", true)
+      }
+      return fail(describeError(error), true)
+    }
+  }
+
+  private get horizontalScroll(): boolean {
+    const renderer = this.view?.renderer
+    return renderer != null && "scrollProp" in renderer && renderer.scrollProp === "scrollLeft"
+  }
+
+  getScrollExtent(): number {
+    const dimension = this.horizontalScroll ? "width" : "height"
+    const container = this.paginatorContainer()
+    const extent = this.horizontalScroll ? container?.clientWidth : container?.clientHeight
+    return extent || this.viewport?.[dimension] || this.host?.getBoundingClientRect()[dimension] || 0
+  }
+
+  private scrollWithinChapter(step: number): void {
+    const container = this.paginatorContainer()
+    if (!container) return
+    const horizontal = this.horizontalScroll
+    const max = horizontal ? container.scrollWidth - container.clientWidth
+      : container.scrollHeight - container.clientHeight
+    const index = this.currentIndex()
+    const now = performance.now()
+    const offset = horizontal ? -container.scrollLeft : container.scrollTop
+    const base = this.wheelTargetIndex === index && now - this.wheelLastAt <= EPUB_WHEEL_SETTLE_MS
+      ? this.wheelTargetOffset : offset
+    const target = Math.max(0, Math.min(max, base + step))
+    if (Math.abs(base - target) <= 0.5) return
+    this.wheelTargetIndex = index
+    this.wheelTargetOffset = target
+    this.wheelLastAt = now
+    container.scrollTo(horizontal
+      ? { left: -target, behavior: "smooth" }
+      : { top: target, behavior: "smooth" })
   }
 
   /**
-   * wheel 事件统一处理。分页模式用 200ms 锁合并一次触控板手势；
-   * 滚动模式不拦截原生滚动，只在到达章节边界后接续跨章。
+   * wheel 事件统一处理。分页模式用 200ms 锁合并一次触控板手势并翻一页；
+   * 滚动模式按像素滚动当前章，到本章首尾即停，不跨章。
    */
   private readonly handleWheel = (event: WheelEvent): void => {
     if (!this.mounted || this.disposed) {
@@ -956,48 +1202,42 @@ export class EpubEngine implements EpubReaderEngine {
     const delta =
       Math.abs(event.deltaY) >= Math.abs(event.deltaX)
         ? event.deltaY
-        : event.deltaX
+        : this.horizontalScroll && renderer.scrolled ? -event.deltaX : event.deltaX
     if (!Number.isFinite(delta) || delta === 0) {
       return
     }
-    const scaled =
-      event.deltaMode === 1
-        ? delta * 16
-        : event.deltaMode === 2
-          ? delta * this.scrollStep()
-          : delta
+    const height = this.getScrollExtent()
     if (renderer.scrolled === true) {
-      const container = this.paginatorContainer()
-      if (container === null) {
-        return
-      }
-      const max = container.scrollHeight - container.clientHeight
       const now = performance.now()
-      // 平滑滚动是异步的，事件里的 scrollTop 会滞后于用户手势；
-      // 用一个短窗口内的目标累积器，让一次触控板手势能连续、顺滑推进，
-      // 而不是逐帧重新读取尚未追上的 scrollTop。
-      if (now - this.wheelLastAt > EPUB_WHEEL_SETTLE_MS) {
-        this.wheelTargetTop = container.scrollTop
-      }
-      this.wheelLastAt = now
-      const before = this.wheelTargetTop
-      const target = Math.min(max, Math.max(0, before + scaled))
-      if (Math.abs(target - before) > 0.5) {
-        event.preventDefault()
-        this.wheelTargetTop = target
-        container.scrollTo({ top: target, behavior: "smooth" })
-        // 真实滚动开始后清掉上一章边界留下的锁，让下一次到边界能立刻跨章。
-        this.wheelLockUntil = 0
+      // 滚动模式：保留滚轮/触控板原生长度，clamp 到 24–160px。
+      // 触控板的细碎 delta 先攒到最小步长再滚，避免每帧都被放大成 24px。
+      const pixels = readerWheelDeltaPixels(delta, event.deltaMode, height)
+      if (pixels === 0) {
         return
       }
-      // 已经到本章顶部/底部：接续跨章，但把这一帧剩余 delta 丢掉，
-      // 避免同一次手势在下一章继续触发第二次跳转。
       event.preventDefault()
-      if (now < this.wheelLockUntil) {
+      if (
+        Math.sign(pixels) !== Math.sign(this.scrollWheelAccum) ||
+        now - this.scrollWheelLastAt > EPUB_WHEEL_SETTLE_MS
+      ) {
+        this.scrollWheelAccum = 0
+      }
+      this.scrollWheelLastAt = now
+      this.scrollWheelAccum += pixels
+      if (Math.abs(this.scrollWheelAccum) < READER_WHEEL_MIN_STEP) {
         return
       }
-      this.wheelLockUntil = now + EPUB_WHEEL_CROSS_CHAPTER_MS
-      void this.scrollBy(Math.sign(scaled) * this.scrollStep())
+      const step = readerWheelScrollStep(this.scrollWheelAccum, 0, height)
+      this.scrollWheelAccum = 0
+      if (step === 0) {
+        return
+      }
+      this.cancelReflowRestore()
+      this.scrollWithinChapter(step)
+      return
+    }
+    const scaled = readerWheelDeltaPixels(delta, event.deltaMode, height)
+    if (scaled === 0) {
       return
     }
     // 分页模式必须阻止默认链式滚动，否则外层容器会跟着动。
@@ -1012,14 +1252,15 @@ export class EpubEngine implements EpubReaderEngine {
     this.wheelLastAt = now
     this.wheelAccum += scaled
     // 一次鼠标滚轮通常远超阈值；触控板的小 delta 需要累积。
-    const threshold = Math.max(24, Math.min(120, this.scrollStep() * 0.1))
+    const threshold = Math.max(24, Math.min(120, readerScreenScrollStep(height) * 0.1))
     if (Math.abs(this.wheelAccum) < threshold) {
       return
     }
     const direction = this.wheelAccum > 0 ? "next" : "previous"
     this.wheelAccum = 0
     this.wheelLockUntil = now + EPUB_WHEEL_LOCK_MS
-    void this.advance(direction)
+    this.cancelReflowRestore()
+    void this.pageStep(direction)
   }
 
   /** iframe → #view → paginator 的 #container（closed shadow root 内）。 */
@@ -1084,20 +1325,28 @@ export class EpubEngine implements EpubReaderEngine {
     const reflowTarget = this.lastLocation
     this.applyViewAttributes()
     this.applyZoomTransform()
-    this.cancelReflowRestore()
-    this.reflowTimer = window.setTimeout(() => {
-      this.reflowTimer = null
-      const view = this.view
-      if (view === null) {
-        return
-      }
-      try {
-        view.renderer.render()
-      } catch {
-        // renderer 尚未完成首章加载时没有可重排内容。
-      }
-      this.scheduleReflowRestore(reflowTarget)
-    }, 120)
+    const generation = this.cancelReflowRestore()
+    const schedule = (target: ReaderLocation | null) => {
+      if (this.reflowGeneration !== generation) return
+      this.reflowTimer = window.setTimeout(() => {
+        this.reflowTimer = null
+        const view = this.view
+        if (view === null) return
+        try {
+          view.renderer.render()
+        } catch {
+          // renderer 尚未完成首章加载时没有可重排内容。
+        }
+        this.scheduleReflowRestore(target)
+      }, 120)
+    }
+    if (this.viewportNavigation === null) {
+      schedule(reflowTarget)
+    } else {
+      // 正在跳章时等待真实位置，避免视口重排将旧章节重新排进导航队列。
+      const scheduleAfterNavigation = () => schedule(this.lastLocation)
+      void this.viewportNavigation.then(scheduleAfterNavigation, scheduleAfterNavigation)
+    }
   }
 
   async retrySection(index?: number): Promise<ReaderEngineResult> {
@@ -1123,6 +1372,15 @@ export class EpubEngine implements EpubReaderEngine {
     return this.mounted && this.view !== null && this.book !== null
   }
 
+  private trackViewportNavigation<T>(task: Promise<T>): Promise<T> {
+    this.viewportNavigation = task
+    const finish = () => {
+      if (this.viewportNavigation === task) this.viewportNavigation = null
+    }
+    void task.then(finish, finish)
+    return task
+  }
+
   private enqueueNavigation(
     operation: (epoch: number) => Promise<ReaderEngineResult>,
   ): Promise<ReaderEngineResult> {
@@ -1135,7 +1393,7 @@ export class EpubEngine implements EpubReaderEngine {
       () => undefined,
       () => undefined,
     )
-    return run
+    return this.trackViewportNavigation(run)
   }
 
   private async goToAnchor(
@@ -1175,6 +1433,234 @@ export class EpubEngine implements EpubReaderEngine {
     } catch (error) {
       return fail(describeError(error), true)
     }
+  }
+
+  subscribeSelection(listener: (selection: ReaderSelection | null) => void): () => void {
+    this.selectionListeners.add(listener)
+    return () => this.selectionListeners.delete(listener)
+  }
+
+  getSelection(): ReaderSelection | null {
+    const doc = this.currentContentDocument()
+    const index = this.currentIndex()
+    const frame = doc?.defaultView?.frameElement
+    const selection = doc?.getSelection()
+    if (!doc || !frame || !selection?.rangeCount || selection.isCollapsed || this.chapterErrors.has(index)) return null
+    const range = selection.getRangeAt(0)
+    if (!doc.body.contains(range.startContainer) || !doc.body.contains(range.endContainer)) return null
+    const quote = selection.toString()
+    if (!quote.trim()) return null
+    const location = this.locationForRange(index, range)
+    if (location?.locatorType !== "epub-cfi") return null
+    const bounds = range.getClientRects()[0]
+    if (!bounds) return null
+    const outer = frame.getBoundingClientRect()
+    const manifest = this.manifest
+    const entries = manifest ? flattenToc(manifest.toc) : []
+    const start = range.cloneRange()
+    start.collapse(true)
+    const tocId = findEpubTocEntryInRange(entries, location.locatorPayload, doc, start)
+    const fallback = manifest ? findCurrentTocEntry(manifest, entries, location, true) : null
+    const sectionId = tocId ?? (fallback?.item.fragment === "" ? fallback.id : null)
+    return {
+      location, quote, rects: [],
+      sectionPath: sectionId !== null ? sectionId.split(".").map(Number) : undefined,
+      left: outer.left + bounds.left * outer.width / Math.max(1, doc.documentElement.clientWidth),
+      top: outer.top + bounds.top * outer.height / Math.max(1, doc.documentElement.clientHeight),
+    }
+  }
+
+  private locationForRange(index: number, range: Range): ReaderLocation | null {
+    const section = this.manifest?.formatData.spine[index]
+    const view = this.view
+    if (!section || !view) return null
+    const fractions = view.getSectionFractions()
+    return locationFromRelocate({
+      index, range, cfi: view.getCFI(index, range), reason: "anchor",
+      fraction: fractions[index],
+    }, section, fractions)
+  }
+
+  async * searchText(query: string, signal: AbortSignal): AsyncGenerator<{
+    matches: EpubSearchMatch[]; found: number; completed: number; total: number; failed: boolean
+  }> {
+    const manifest = this.manifest
+    const resources = this.resources
+    if (!manifest || !resources) return
+    const spine = manifest.formatData.spine
+    const lowerASCII = (value: string) => value.replace(/[A-Z]/g, letter => letter.toLowerCase())
+    const needle = lowerASCII(epubSearchWhitespace(query))
+    if (!needle) return
+    let count = 0
+    const limit = 1000
+    for (const [index, section] of spine.entries()) {
+      signal.throwIfAborted()
+      if (manifest !== this.manifest) return
+      const matches: EpubSearchMatch[] = []
+      let found = 0
+      let failed = false
+      try {
+        const doc = index === this.currentIndex() && !this.chapterErrors.has(index)
+          ? this.currentContentDocument()
+          : null
+        const textDoc = doc ?? await readChapterText({
+          manifest, resources, index, publisherCssMode: this.settings.publisherCSSMode, signal,
+        })
+        signal.throwIfAborted()
+        if (manifest !== this.manifest) return
+        const map = epubTextMap(textDoc)
+        const indexText = map.searchIndex()
+        const haystack = lowerASCII(indexText.text)
+        const chapter = epubSectionLabels(manifest, index, textDoc)[0]?.titles.join(" / ") || `第 ${section.index + 1} 章`
+        for (let offset = haystack.indexOf(needle); offset >= 0;
+          offset = haystack.indexOf(needle, offset + needle.length)) {
+          found++
+          if (count >= limit) continue
+          const [start, end] = indexText.rawRange(offset, offset + needle.length)
+          const range = map.range(start, end)
+          const location = range && this.locationForRange(index, range)
+          if (!location) continue
+          // 给 CFI 恢复失败的情形保留正文引文与稳定章内比例。
+          if (location.locatorType === "epub-cfi") {
+            location.locatorPayload.textQuote = textQuoteFromRange(range ?? undefined)
+            location.locatorPayload.chapterProgress = start / Math.max(1, map.text.length)
+          }
+          matches.push({
+            location,
+            chapter,
+            snippet: [
+              offset > 40 ? "…" : "",
+              epubSearchWhitespace(indexText.text.slice(Math.max(0, offset - 40), offset + needle.length + 64)),
+              offset + needle.length + 64 < indexText.text.length ? "…" : "",
+            ].join(""),
+          })
+          count++
+        }
+      } catch (error) {
+        if (signal.aborted || isAbortError(error)) throw error
+        failed = true
+      }
+      yield { matches, found, completed: index + 1, total: spine.length, failed }
+    }
+  }
+
+  async previewRangePage(page: number, signal: AbortSignal): Promise<EpubRangePreview> {
+    const { manifest, resources } = this
+    if (!manifest || !resources) throw new Error("章节尚未就绪。")
+    const section = epubVirtualPageSection(epubVirtualLayout(manifest), page)
+    if (!section) throw new Error("逻辑页超出正文。")
+    const { index, offset, count } = section
+    const doc = await readChapterText({ manifest, resources, index, signal, capturePreviewImages: true,
+      publisherCssMode: this.settings.publisherCSSMode })
+    const map = epubPreviewTextMap(doc)
+    let [start, end] = epubVirtualPageSpan(map.text.length, offset, count)
+    const text = map.text.slice(Math.max(0, start), end).trim()
+    if (text) {
+      // 保留代理对，避免把辅助平面的字符截成两半。
+      if (/[\uDC00-\uDFFF]/.test(map.text[start] ?? "")) start--
+      if (/[\uDC00-\uDFFF]/.test(map.text[end] ?? "")) end++
+      let previewEnd = Math.min(end, start + 4000)
+      if (/[\uDC00-\uDFFF]/.test(map.text[previewEnd] ?? "")) previewEnd--
+      const range = map.range(start, previewEnd)
+      const location = range && this.locationForRange(index, range)
+      if (!range || !location) throw new Error("无法定位这段正文。")
+      if (location.locatorType === "epub-cfi") {
+        location.locatorPayload.textQuote = textQuoteFromRange(range)
+        location.locatorPayload.chapterProgress = start / map.text.length
+      }
+      return { kind: "text", text: map.text.slice(start, previewEnd), clipped: previewEnd < end, location }
+    }
+    const images = [...doc.body.querySelectorAll("img, svg")].filter(element => !element.parentElement?.closest("svg"))
+    const [imageIndex] = epubVirtualPageSpan(images.length, offset, count)
+    const image = images[imageIndex]
+    if (!image) throw new Error("这处正文没有可预览内容。")
+    const range = doc.createRange()
+    range.setStart(image, 0)
+    range.collapse(true)
+    const location = this.locationForRange(index, range)
+    if (location?.locatorType !== "epub-cfi") throw new Error("无法定位这张图。")
+    // 含子元素时以 /0 定位到整幅图，分页器会用图片外框。
+    if (image.childElementCount > 0) {
+      const cfi = location.locatorPayload.cfi
+      location.locatorPayload.cfi = `${cfi.slice(0, -1)}/0)`
+    }
+    const blob = await readChapterPreviewImage(image, resources, signal)
+    return { kind: "image", blob, location }
+  }
+
+  setReadingAnnotations(items: ReaderAnnotation[]): void {
+    this.annotations = items
+    this.paintAnnotations()
+  }
+
+  private paintAnnotations(): void {
+    const view = this.view
+    if (!view) return
+    for (const { doc, index, overlayer } of view.renderer.getContents()) {
+      if (!isAnnotationOverlayer(overlayer)) continue
+      const previous = this.annotationKeys.get(overlayer) ?? new Set<string>()
+      for (const key of previous) overlayer.remove(key)
+      const current = new Set<string>()
+      if (this.chapterErrors.has(index)) continue
+      for (const item of this.annotations) {
+        if (!item.available || !item.highlighted || item.location.locatorType !== "epub-cfi" ||
+          item.location.locatorPayload.spineIndex !== index) continue
+        const key = `iread-${item.id}`
+        try {
+          const resolved = this.book?.resolveCFI(item.location.locatorPayload.cfi)
+          const range = resolved?.anchor(doc)
+          if (!range || normalizeAnnotationQuote(range.toString()) !== normalizeAnnotationQuote(item.quote)) continue
+          overlayer.add(key, range, drawAnnotationRects)
+          current.add(key)
+        } catch {
+          // 无法解析的范围仍可在列表查看。
+        }
+      }
+      this.annotationKeys.set(overlayer, current)
+    }
+  }
+
+  getReadingCoverageSample(): ReadingCoverageSample | null {
+    const manifest = this.manifest
+    const range = this.view?.lastLocation?.range
+    const index = this.currentIndex()
+    const doc = this.currentContentDocument()
+    if (!manifest || !range || !doc || this.pinchActive || this.chapterErrors.has(index) ||
+      range.startContainer.ownerDocument !== doc || !doc.body.contains(range.startContainer)) return null
+    if (this.coverageCache?.range === range && this.coverageCache.index === index) return this.coverageCache.sample
+    const map = epubTextMap(doc)
+    const start = map.offset(range.startContainer, range.startOffset)
+    const end = map.offset(range.endContainer, range.endOffset)
+    const layout = epubVirtualLayout(manifest)
+    const hasText = map.text.trim().length > 0
+    if (end <= start || !hasText) {
+      const outer = doc.defaultView?.frameElement?.getBoundingClientRect()
+      const viewport = this.paginatorContainer()?.getBoundingClientRect()
+      if (!outer || !viewport) return null
+      const scaleX = outer.width / Math.max(1, doc.documentElement.clientWidth)
+      const scaleY = outer.height / Math.max(1, doc.documentElement.clientHeight)
+      const ranges: ReadingCoverageSample["ranges"] = []
+      for (const [position, image] of Array.from(doc.images).entries()) {
+        if (!image.complete || !image.naturalWidth) continue
+        const bounds = image.getBoundingClientRect()
+        if (!bounds.width || !bounds.height ||
+          outer.left + bounds.right * scaleX <= viewport.left || outer.left + bounds.left * scaleX >= viewport.right ||
+          outer.top + bounds.bottom * scaleY <= viewport.top || outer.top + bounds.top * scaleY >= viewport.bottom) continue
+        const page = hasText
+          ? epubVirtualPage(layout, index, start, map.text.length)
+          : epubVirtualPage(layout, index, position, doc.images.length)
+        ranges.push([page, page])
+      }
+      return ranges.length ? { total: layout.total, ranges, sections: epubSectionLabels(manifest, index, doc) } : null
+    }
+    const sample: ReadingCoverageSample = {
+      total: layout.total,
+      ranges: [[epubVirtualPage(layout, index, start, map.text.length),
+        epubVirtualPage(layout, index, end - 1, map.text.length)]],
+      sections: epubSectionLabels(manifest, index, doc),
+    }
+    this.coverageCache = { range, index, sample }
+    return sample
   }
 
   private currentContentDocument(): Document | null {
@@ -1399,8 +1885,10 @@ export class EpubEngine implements EpubReaderEngine {
     if (view === null || book === null || host === null) {
       return
     }
+    this.cancelReflowRestore()
     view.removeEventListener("relocate", this.handleRelocate)
     view.removeEventListener("load", this.handleLoad)
+    view.removeEventListener("link", this.handleInternalLink)
     view.removeEventListener("external-link", this.handleExternalLink)
     try {
       view.close()
@@ -1417,6 +1905,7 @@ export class EpubEngine implements EpubReaderEngine {
     next.style.willChange = "transform"
     next.addEventListener("relocate", this.handleRelocate)
     next.addEventListener("load", this.handleLoad)
+    next.addEventListener("link", this.handleInternalLink)
     next.addEventListener("external-link", this.handleExternalLink)
     this.attachViewLayer(next)
     this.applyViewAttributes()
@@ -1450,11 +1939,13 @@ export class EpubEngine implements EpubReaderEngine {
     }
   }
 
-  private cancelReflowRestore(): void {
+  private cancelReflowRestore(): number {
     if (this.reflowTimer !== null) {
       window.clearTimeout(this.reflowTimer)
       this.reflowTimer = null
     }
+    // 等待字体的恢复尚未创建计时器，也必须在新操作开始时失效。
+    return ++this.reflowGeneration
   }
 
   private scheduleReflowRestore(target?: ReaderLocation | null): void {
@@ -1478,6 +1969,18 @@ export class EpubEngine implements EpubReaderEngine {
     }, 160)
   }
 
+  private currentLayout(): ReturnType<typeof computeLayout> {
+    const hostWidth =
+      this.host?.getBoundingClientRect().width ?? this.viewport?.width ?? 0
+    const hostHeight =
+      this.host?.getBoundingClientRect().height ?? this.viewport?.height ?? 0
+    return computeLayout(
+      this.settings,
+      hostWidth > 0 ? hostWidth : 720,
+      hostHeight > 0 ? hostHeight : 960,
+    )
+  }
+
   private applyViewAttributes(): void {
     const view = this.view
     if (view === null) {
@@ -1487,17 +1990,7 @@ export class EpubEngine implements EpubReaderEngine {
     if (renderer === undefined) {
       return
     }
-    const hostWidth =
-      this.host?.getBoundingClientRect().width ??
-      this.viewport?.width ??
-      0
-    const hostHeight =
-      this.host?.getBoundingClientRect().height ??
-      this.viewport?.height ??
-      0
-    const width = hostWidth > 0 ? hostWidth : 720
-    const height = hostHeight > 0 ? hostHeight : 960
-    const layout = computeLayout(this.settings, width, height)
+    const layout = this.currentLayout()
     view.setAttribute(
       "flow",
       this.settings.pagination === "scroll" ? "scrolled" : "paginated",
@@ -1602,6 +2095,10 @@ export class EpubEngine implements EpubReaderEngine {
       return
     }
     this.bindContentDocument(detail.doc, detail.index)
+    for (const listener of this.selectionListeners) listener(null)
+    window.requestAnimationFrame(() => {
+      if (detail.doc === this.currentContentDocument()) this.paintAnnotations()
+    })
     if (this.chapterErrors.has(detail.index)) {
       this.showOverlay(
         this.chapterErrors.get(detail.index) ?? "章节加载失败。",
@@ -1614,6 +2111,10 @@ export class EpubEngine implements EpubReaderEngine {
 
   private readonly handleExternalLink = (event: Event): void => {
     event.preventDefault()
+  }
+
+  private readonly handleInternalLink = (): void => {
+    this.cancelReflowRestore()
   }
 
   private emitLocation(location: ReaderLocation): void {

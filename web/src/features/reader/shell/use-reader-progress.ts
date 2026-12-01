@@ -11,6 +11,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { AuthContext } from "@/features/auth/context"
 import { registerLogoutProgressSync } from "@/features/auth/session-cleanup"
 import { libraryQueryKeys } from "@/features/library/query-keys"
+import { readingQueryKeys } from "@/features/reading/query-keys"
 
 import {
   localReaderSnapshotStore,
@@ -28,7 +29,7 @@ import type {
   ProgressOutboxRecord,
   ProgressSnapshotRecord,
 } from "../session/progress-store"
-import { pickNewerSnapshot } from "../session/progress-store"
+import { pickNewerSnapshot, snapshotFromServer } from "../session/progress-store"
 import { newClientMutationId } from "../session/progress-sync"
 import type {
   ReaderLocation,
@@ -128,6 +129,7 @@ export interface UseReaderProgressResult {
   pending: boolean
   ready: boolean
   location: ReaderLocation | null
+  restartRevision?: string
   stale: boolean
   error: unknown
   syncMessage: string | null
@@ -137,6 +139,7 @@ export interface UseReaderProgressResult {
   conflictMessage: string | null
   recordLocation: (location: ReaderLocation) => void
   markPersistable: () => void
+  commitRestart: (position: ReaderLocation, baseRevision: string, mutationId: string) => Promise<void>
   saveNow: (
     location: ReaderLocation | null,
     options?: { keepalive?: boolean },
@@ -152,12 +155,18 @@ interface UseReaderProgressOptions {
   bookId: string
   manifest: ReaderManifest | null
   enabled: boolean
+  restartPending: boolean
+  offline?: boolean
+  offlineProgress?: ReaderProgress | null
 }
 
 export function useReaderProgress({
   bookId,
   manifest,
   enabled,
+  restartPending,
+  offline = false,
+  offlineProgress,
 }: UseReaderProgressOptions): UseReaderProgressResult {
   const queryClient = useQueryClient()
   const auth = useContext(AuthContext)
@@ -177,7 +186,7 @@ export function useReaderProgress({
     queryKey: readerQueryKeys.progress(bookId),
     queryFn: ({ signal }) => fetchReaderProgress(bookId, signal),
     retry: false,
-    enabled: enabled && manifest !== null,
+    enabled: enabled && manifest !== null && !restartPending && !offline,
   })
 
   const [snapshot, setSnapshot] = useState<ProgressSnapshotRecord | null>(null)
@@ -193,6 +202,7 @@ export function useReaderProgress({
   const queryClientRef = useRef(queryClient)
   const manifestRef = useRef(manifest)
   const bookIdRef = useRef(bookId)
+  const awaitingRestartRef = useRef(restartPending)
 
   const syncRef = useRef<ReaderProgressSync | null>(null)
   const latestRef = useRef<ReaderLocation | null>(null)
@@ -217,6 +227,8 @@ export function useReaderProgress({
     void client.invalidateQueries({
       queryKey: libraryQueryKeys.book(targetBookId),
     })
+    void client.invalidateQueries({ queryKey: libraryQueryKeys.shelvesRoot })
+    void client.invalidateQueries({ queryKey: readingQueryKeys.statsRoot })
   }, [])
 
   useEffect(() => {
@@ -241,7 +253,11 @@ export function useReaderProgress({
 
     const sync = new ReaderProgressSync({
       getCsrfToken,
+      localOnly: offline,
       onEvent: (event: ReaderProgressSyncEvent) => {
+        if (event.type === "saved" && event.bookId === effectBookId) {
+          void queryClientRef.current.invalidateQueries({ queryKey: readingQueryKeys.recent })
+        }
         if (!active) {
           return
         }
@@ -295,7 +311,7 @@ export function useReaderProgress({
           window.clearTimeout(timerRef.current)
           timerRef.current = null
         }
-        await sync.suspendForLogout()
+        if (!awaitingRestartRef.current) await sync.suspendForLogout()
       },
     })
 
@@ -355,6 +371,11 @@ export function useReaderProgress({
       setConflict(null)
       setConflictOpen(false)
       setConflictMessage(null)
+      if (awaitingRestartRef.current) {
+        // 重读先只读取服务端基准，确认起点前保留本机队列且不绑定自动发送。
+        setSnapshotReady(true)
+        return
+      }
       try {
         let storeUnavailable = false
         try {
@@ -392,11 +413,16 @@ export function useReaderProgress({
           setLocalStale(true)
         }
         const exitSnapshot = localReaderSnapshotStore.read(effectBookId)
-        const fallback =
+        let fallback =
           exitSnapshot !== null &&
           exitSnapshot.fileVersion === effectManifest.fileVersion
             ? fallbackRecordFromExit(exitSnapshot)
             : null
+        if (offline && usableLocal === null && fallback === null && offlineProgress?.fileVersion === effectManifest.fileVersion) {
+          const queue = await sync.store.getOutbox(effectBookId).catch(() => null)
+          if (!pendingMutation(queue)) fallback = snapshotFromServer(effectBookId, offlineProgress)
+        }
+        if (!active) return
         // 始终同时读取 localStorage 与 IndexedDB，按 savedAt 选较新者：
         // 页面在 600ms 节流窗口内被 reload 时，IndexedDB 往往还是旧位置，
         // 不能因为它存在就屏蔽更新的退出快照。
@@ -498,6 +524,8 @@ export function useReaderProgress({
     manifest?.fileVersion,
     manifest?.format,
     manifest,
+    offline,
+    offlineProgress,
   ])
 
   const recordLocation = useCallback((location: ReaderLocation) => {
@@ -521,6 +549,12 @@ export function useReaderProgress({
     })
     const key = locationKey(location)
     if (key === lastKeyRef.current) {
+      // 已保存的原处在节流结束前恢复，撤销尚未写入 outbox 的中间落点。
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      pendingRef.current = null
       return
     }
     // 位置变化后不复用上一个 mutationId；新位置必须是新 mutation。
@@ -564,6 +598,32 @@ export function useReaderProgress({
         })
     }, RECORD_THROTTLE_MS)
   }, [])
+
+  const commitRestart = useCallback(async (position: ReaderLocation, baseRevision: string, mutationId: string) => {
+    const sync = syncRef.current
+    const current = manifestRef.current
+    const book = bookIdRef.current
+    if (!sync || !current) throw new Error("阅读器尚未就绪。")
+    const saved = await sync.commitRestart({
+      bookId: book, fileVersion: current.fileVersion, format: current.format, baseRevision, clientMutationId: mutationId,
+      locatorType: position.locatorType, locatorPayload: position.locatorPayload, progressPercent: 0, restart: true,
+    })
+    if (syncRef.current !== sync || manifestRef.current?.fileVersion !== current.fileVersion) return
+    const actual = serverLocation(saved)
+    latestRef.current = actual
+    lastKeyRef.current = locationKey(actual)
+    setSnapshot(snapshotFromServer(book, saved))
+    setConflict(null)
+    setConflictOpen(false)
+    setSyncMessage(null)
+    awaitingRestartRef.current = false
+    sync.setActiveBook(book)
+    void sync.open({ bindLifecycle: true }).catch(() => undefined)
+    setReconcileDone(true)
+    queryClientRef.current.setQueryData(readerQueryKeys.progress(book), saved)
+    void queryClientRef.current.invalidateQueries({ queryKey: readingQueryKeys.recent })
+    invalidateProgressQueries()
+  }, [invalidateProgressQueries])
 
   const markPersistable = useCallback(() => {
     persistableRef.current = true
@@ -775,7 +835,7 @@ export function useReaderProgress({
     setConflictOpen(false)
   }, [])
 
-  const server = progressQuery.data ?? null
+  const server = enabled && !restartPending && !offline ? (progressQuery.data ?? null) : null
   const localLocation = useMemo(
     () =>
       snapshot !== null &&
@@ -796,10 +856,10 @@ export function useReaderProgress({
   )
   const location = localLocation ?? serverProgressLocation
   const pending =
-    manifest !== null &&
+    enabled && manifest !== null &&
     (!snapshotReady ||
-      (localLocation === null &&
-        (progressQuery.isPending || !reconcileDone)))
+      (!restartPending && localLocation === null &&
+        ((!offline && progressQuery.isPending) || !reconcileDone)))
   const stale =
     localStale ||
     (server !== null &&
@@ -808,17 +868,19 @@ export function useReaderProgress({
 
   return {
     pending,
-    ready: snapshotReady && reconcileDone,
+    ready: snapshotReady && (restartPending || reconcileDone),
     location,
+    restartRevision: snapshot?.fileVersion === manifest?.fileVersion ? snapshot?.restartRevision : undefined,
     stale,
-    error: progressQuery.error,
-    syncMessage,
+    error: offline ? null : progressQuery.error,
+    syncMessage: syncMessage ?? (offline ? "离线阅读。进度先保存在本机。" : null),
     conflict,
     conflictOpen,
     conflictBusy,
     conflictMessage,
     recordLocation,
     markPersistable,
+    commitRestart,
     saveNow,
     openConflict,
     dismissConflict,

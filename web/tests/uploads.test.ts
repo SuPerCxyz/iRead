@@ -16,7 +16,6 @@ import {
   restorePhaseForMissingFile,
   selectQueuedItems,
   serializeUploadSnapshot,
-  taskProgressPercent,
   uploadProgressPercent,
   uploadStatusText,
 } from "../src/features/uploads/model"
@@ -27,6 +26,8 @@ import {
   type UploadItem,
 } from "../src/features/uploads/types"
 import type { BackgroundTask } from "../src/features/library/types"
+import { BOOK_UPLOAD_EXTENSIONS, isDocumentFormat } from "../src/features/library/formats"
+import { indexTaskProgressPercent, indexTaskStatus } from "../src/features/library/index-task"
 
 function file(name: string, size = 100, lastModified = 1) {
   return { name, size, lastModified }
@@ -89,12 +90,24 @@ function task(overrides: Partial<BackgroundTask> = {}): BackgroundTask {
 }
 
 describe("upload selection", () => {
+  it("uses the format directory for file selection and separates documents from formal readers", () => {
+    const files = BOOK_UPLOAD_EXTENSIONS.map(extension => file(`sample${extension.toUpperCase()}`))
+    const result = prepareUploadSelection(files, [])
+    expect(result.selections.map(selection => selection.fileName)).toEqual(files.map(item => item.name))
+    expect(BOOK_UPLOAD_EXTENSIONS).toContain(".markdown")
+    expect(isDocumentFormat("md")).toBe(true)
+    expect(isDocumentFormat("pdf")).toBe(false)
+  })
+
   it("accepts supported files and rejects empty, oversized and unknown types", () => {
     const result = prepareUploadSelection(
       [
         file("a.epub"),
         file("b.PDF", 20),
         file("c.txt"),
+        file("notes.markdown"),
+        file("report.docx"),
+        file("c.html"),
         file("empty.cbz", 0),
         file("huge.cbr", MAX_UPLOAD_BYTES + 1),
       ],
@@ -104,10 +117,13 @@ describe("upload selection", () => {
     expect(result.selections.map((selection) => selection.fileName)).toEqual([
       "a.epub",
       "b.PDF",
+      "c.txt",
+      "notes.markdown",
+      "report.docx",
     ])
     expect(result.rejections.map((rejection) => rejection.message)).toEqual(
       expect.arrayContaining([
-        "仅支持 EPUB、PDF、CBZ、CBR 文件。",
+        "请上传支持的电子书、漫画或文档文件。",
         "文件为空，无法上传。",
         "文件超过 1 GiB，无法上传。",
       ]),
@@ -258,11 +274,30 @@ describe("upload queue", () => {
   it("does not draw a fake percentage when task total is unknown", () => {
     const saved = applyUploadDTO(item(), dto({ state: "stored" }))
     const withTask = applyTaskToItem(saved, task({ progress: { phase: "metadata", completedUnits: 3, totalUnits: null } }))
-    expect(taskProgressPercent(withTask.task!)).toBeNull()
+    expect(indexTaskProgressPercent(withTask.task!)).toBeNull()
     expect(uploadStatusText(withTask)).toBe("已保存，正在整理")
     expect(
       uploadStatusText({ ...withTask, taskUnavailable: true }),
     ).toBe("已保存，整理状态暂不可用")
+  })
+
+  it("keeps index cancellation pending until the server reports a terminal state", () => {
+    const saved = applyUploadDTO(item(), dto({ state: "stored" }))
+    const pending = task({ state: "running", cancellationRequested: true })
+    const cancelled = task({ state: "cancelled", cancellationRequested: true })
+    expect(indexTaskStatus(pending)).toEqual({ active: true, cancelling: true, label: "正在取消整理" })
+    expect(indexTaskStatus(cancelled)).toEqual({ active: false, cancelling: false, label: "整理已取消" })
+    expect(uploadStatusText(applyTaskToItem(saved, pending))).toBe("已保存，正在取消整理")
+    expect(uploadStatusText(applyTaskToItem(saved, cancelled))).toBe("已保存，整理已取消")
+  })
+
+  it("reports actual percentages for known totals and an indeterminate state for zero or unknown totals", () => {
+    expect(indexTaskProgressPercent({ completedUnits: 0, totalUnits: 4 })).toBe(0)
+    expect(indexTaskProgressPercent({ completedUnits: 1, totalUnits: 4 })).toBe(25)
+    expect(indexTaskProgressPercent({ completedUnits: 4, totalUnits: 4 })).toBe(100)
+    expect(indexTaskProgressPercent({ completedUnits: 5, totalUnits: 4 })).toBe(100)
+    expect(indexTaskProgressPercent({ completedUnits: 0, totalUnits: 0 })).toBeNull()
+    expect(indexTaskProgressPercent({ completedUnits: 0, totalUnits: null })).toBeNull()
   })
 
   it("keeps the server failure reason for specific diagnostics", () => {

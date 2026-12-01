@@ -5,6 +5,7 @@ import {
   AppearanceProtocolError,
   fetchAppearance,
 } from "../src/features/appearance/api"
+import { syncThemeColor } from "../src/features/appearance/apply"
 import {
   DEFAULT_APPEARANCE,
   buttonSizeForDensity,
@@ -35,6 +36,28 @@ function record(revision: string): AppearanceRecord {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+})
+
+it("updates theme metadata from the computed page canvas", () => {
+  let backgroundColor = "rgb(38, 51, 44)"
+  const meta = { content: "" }
+  const root = {
+    ownerDocument: {
+      querySelector: () => meta,
+      defaultView: { getComputedStyle: () => ({ backgroundColor }) },
+    },
+  } as unknown as HTMLElement
+
+  syncThemeColor(root)
+  expect(meta.content).toBe("rgb(38, 51, 44)")
+
+  backgroundColor = "rgb(248, 250, 246)"
+  syncThemeColor(root)
+  expect(meta.content).toBe("rgb(248, 250, 246)")
+
+  backgroundColor = "rgb(239, 242, 236)"
+  syncThemeColor(root)
+  expect(meta.content).toBe("rgb(239, 242, 236)")
 })
 
 describe("appearance model", () => {

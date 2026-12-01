@@ -1,15 +1,21 @@
-import { ApiError, apiGet, apiPatch, apiPost, isRecord } from "@/lib/api"
+import { ApiError, apiGet, apiGetEnvelope, apiPatch, apiPost, apiPut, isRecord } from "@/lib/api"
+import { offlineGeneration } from "@/features/offline/access"
 
 import type { LibraryShelf } from "./shelves/shelf"
 import {
   parseBackgroundTask,
   parseBookDetail,
   parseBookListEnvelope,
+  parseBookReadingLog,
+  parsePersonalReview,
+  parseRelatedBooks,
   type BackgroundTask,
   type BookDetail,
   type BookFormat,
   type BookListPage,
   type BookSort,
+  type ManualBookMetadataPatch,
+  type PersonalBookReview,
 } from "./types"
 
 export const BOOKS_ENDPOINT = "/api/v1/books"
@@ -23,7 +29,7 @@ export interface BookListParams {
   limit?: number
   cursor?: string | null
   sort?: BookSort
-  /** 书架过滤：系统范围、收藏或系列，三者互斥。 */
+  /** 书库选择包含手动书架、智能书架、系列和收藏。 */
   shelf?: LibraryShelf | null
   collection?: string | null
   scope?: string | null
@@ -41,6 +47,8 @@ function appendShelfParams(
     search.set("scope", shelf.key)
   } else if (shelf?.kind === "series") {
     search.set("series", shelf.name)
+  } else if (shelf?.kind === "favorites") {
+    search.set("favorites", "true")
   }
   if (params.collection !== null && params.collection !== undefined) {
     search.set("collection", params.collection)
@@ -51,56 +59,6 @@ function appendShelfParams(
   if (params.series !== null && params.series !== undefined) {
     search.set("series", params.series)
   }
-}
-
-function isAbortError(error: unknown): boolean {
-  return (
-    error instanceof DOMException
-      ? error.name === "AbortError"
-      : error instanceof Error && error.name === "AbortError"
-  )
-}
-
-function parseRetryAfter(value: string | null): number | null {
-  if (value === null || value.length === 0) {
-    return null
-  }
-  const seconds = Number(value)
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.ceil(seconds)
-  }
-  const timestamp = Date.parse(value)
-  if (Number.isNaN(timestamp)) {
-    return null
-  }
-  return Math.max(0, Math.ceil((timestamp - Date.now()) / 1000))
-}
-
-function errorFromResponse(
-  response: Response,
-  payload: unknown,
-): ApiError {
-  const envelope =
-    isRecord(payload) && isRecord(payload.error) ? payload.error : null
-  const code =
-    typeof envelope?.code === "string" ? envelope.code : "http_error"
-  const message =
-    typeof envelope?.message === "string"
-      ? envelope.message
-      : `服务器返回 ${response.status}。`
-  const requestId =
-    typeof envelope?.requestId === "string"
-      ? envelope.requestId
-      : response.headers.get("X-Request-Id") ?? ""
-  const details = isRecord(envelope?.details) ? envelope.details : {}
-  return new ApiError(
-    response.status,
-    code,
-    message,
-    requestId,
-    details,
-    parseRetryAfter(response.headers.get("Retry-After")),
-  )
 }
 
 export async function fetchBookListPage(
@@ -130,52 +88,44 @@ export async function fetchBookListPage(
   }
   appendShelfParams(search, params)
 
-  let response: Response
-  try {
-    response = await fetch(`${BOOKS_ENDPOINT}?${search.toString()}`, {
-      method: "GET",
-      credentials: "same-origin",
-      headers: { Accept: "application/json" },
-      signal,
-    })
-  } catch (error) {
-    if (isAbortError(error)) {
-      throw error
-    }
-    throw new ApiError(
-      0,
-      "network_error",
-      "无法连接本机服务，请检查网络后重试。",
-      "",
-      {},
-    )
-  }
-
-  const text = await response.text()
-  let payload: unknown = null
-  if (text.length > 0) {
-    try {
-      payload = JSON.parse(text)
-    } catch {
-      payload = null
-    }
-  }
-
-  if (!response.ok) {
-    throw errorFromResponse(response, payload)
-  }
-  return parseBookListEnvelope(payload)
+  const envelope = await apiGetEnvelope<unknown>(`${BOOKS_ENDPOINT}?${search.toString()}`, signal)
+  return parseBookListEnvelope(envelope)
 }
 
 export async function fetchBookDetail(
   bookId: string,
   signal?: AbortSignal,
 ): Promise<BookDetail> {
-  const data = await apiGet<unknown>(
-    `${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}`,
-    signal,
-  )
-  return parseBookDetail(data)
+  const generation = offlineGeneration()
+  const startedAt = Date.now()
+  const observe = (version: string | null) => {
+    if (generation) void import("@/features/offline/pack-store")
+      .then(store => store.observeOfflineBookVersion(bookId, version, generation, startedAt)).catch(() => undefined)
+  }
+  try {
+    const data = await apiGet<unknown>(`${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}`, signal)
+    const book = parseBookDetail(data)
+    observe(book.fileVersion)
+    return book
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) observe(null)
+    throw error
+  }
+}
+
+export async function updatePersonalBookReview(bookId: string, fields: Partial<PersonalBookReview>) {
+  return parsePersonalReview(await apiPatch<unknown>(`${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}/review`, fields))
+}
+
+export async function fetchBookReadingLog(bookId: string, cursor: string | null, signal?: AbortSignal) {
+  const params = new URLSearchParams()
+  if (cursor !== null) params.set("cursor", cursor)
+  const query = params.size > 0 ? `?${params}` : ""
+  return parseBookReadingLog(await apiGet<unknown>(`${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}/reading-log${query}`, signal))
+}
+
+export async function fetchRelatedBooks(bookId: string, signal?: AbortSignal) {
+  return parseRelatedBooks(await apiGet<unknown>(`${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}/related`, signal))
 }
 
 export async function updateBookTitle(
@@ -191,8 +141,85 @@ export async function updateBookTitle(
   return parseBookDetail(data)
 }
 
+export async function setBookFavorite(bookId: string, favorite: boolean): Promise<boolean> {
+  const data = await apiPut<unknown>(`${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}/favorite`, { favorite })
+  if (!isRecord(data) || data.bookId !== bookId || typeof data.favorite !== "boolean") {
+    throw new ApiError(0, "protocol_error", "服务器返回的收藏状态无效。", "", {})
+  }
+  return data.favorite
+}
+
+export async function setBookCompletion(bookId: string, manualFinished: boolean) {
+  const data = await apiPut<unknown>(`${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}/completion`, { manualFinished })
+  if (!isRecord(data) || typeof data.finished !== "boolean" || typeof data.manualFinished !== "boolean") {
+    throw new ApiError(0, "protocol_error", "服务器返回的读完状态无效。", "", {})
+  }
+  return { finished: data.finished, manualFinished: data.manualFinished }
+}
+
 export function bookDownloadUrl(bookId: string): string {
   return `${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}/download`
+}
+
+export interface BookCoverCandidate {
+  url: string
+  source: string
+}
+
+export interface BookMetadataRefreshResult {
+  filledFields: string[]
+  coverFilled: boolean
+  coverCandidate: BookCoverCandidate | null
+  failedSources: string[]
+  candidateCount: number
+}
+
+export async function refreshBookMetadata(bookId: string): Promise<BookMetadataRefreshResult> {
+  const data = await apiPost<unknown>(`${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}/metadata/refresh`)
+  const rawCandidate = isRecord(data) ? (data.coverCandidate ?? null) : null
+  let coverCandidate: BookCoverCandidate | null = null
+  if (rawCandidate !== null) {
+    if (!isRecord(rawCandidate) ||
+      typeof rawCandidate.url !== "string" || typeof rawCandidate.source !== "string") {
+      throw new ApiError(0, "protocol_error", "服务器返回的候选封面无效。", "", {})
+    }
+    coverCandidate = { url: rawCandidate.url, source: rawCandidate.source }
+  }
+  if (!isRecord(data) || data.bookId !== bookId ||
+    !Array.isArray(data.filledFields) || !data.filledFields.every((field) => typeof field === "string") ||
+    typeof data.coverFilled !== "boolean" ||
+    !Array.isArray(data.failedSources) || !data.failedSources.every((source) => typeof source === "string") ||
+    typeof data.candidateCount !== "number" || !Number.isInteger(data.candidateCount) || data.candidateCount < 0) {
+    throw new ApiError(0, "protocol_error", "服务器返回的元数据刷新结果无效。", "", {})
+  }
+  return {
+    filledFields: data.filledFields,
+    coverFilled: data.coverFilled,
+    coverCandidate,
+    failedSources: data.failedSources,
+    candidateCount: data.candidateCount,
+  }
+}
+
+/** 用户确认后显式替换封面；source 仅用于记录来源。 */
+export async function replaceBookCover(bookId: string, candidate: BookCoverCandidate): Promise<void> {
+  const data = await apiPost<unknown>(`${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}/metadata/apply`, {
+    source: candidate.source,
+    coverUrl: candidate.url,
+    replaceCover: true,
+  })
+  if (!isRecord(data) || data.bookId !== bookId || data.coverFilled !== true) {
+    throw new ApiError(0, "protocol_error", "服务器返回的封面替换结果无效。", "", {})
+  }
+}
+
+export async function updateManualBookMetadata(bookId: string, fields: ManualBookMetadataPatch): Promise<void> {
+  const data = await apiPatch<unknown>(`${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}/metadata/manual`, fields)
+  const keys = Object.keys(fields)
+  const updatedFields = isRecord(data) && data.bookId === bookId ? data.updatedFields : null
+  if (!Array.isArray(updatedFields) || updatedFields.length !== keys.length || keys.some((key) => !updatedFields.includes(key))) {
+    throw new ApiError(0, "protocol_error", "服务器返回的元数据保存结果无效。", "", {})
+  }
 }
 
 export async function fetchBackgroundTask(

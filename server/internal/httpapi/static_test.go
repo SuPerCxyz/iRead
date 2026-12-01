@@ -12,7 +12,10 @@ import (
 
 func TestKnownClientRoutesServeIndex(t *testing.T) {
 	env := newTestEnv(t)
-	routes := []string{"/", "/library", "/settings", "/books/book-1", "/read/book-1"}
+	routes := []string{"/", "/library", "/library?scope=reading", "/settings", "/settings?group=cache",
+		"/books/Book-ABC", "/books/Book-ABC/preview", "/books/Book%20ABC/preview?title=old%20book", "/read/Book-ABC/",
+		"/excerpts", "/excerpts/", "/excerpts?book=book-1",
+		"/settings/metadata-sources", "/settings/metadata-sources/", "/settings/metadata-sources?from=library"}
 	for _, route := range routes {
 		recorder := env.request(http.MethodGet, route, "", "")
 		if recorder.Code != http.StatusOK {
@@ -27,12 +30,23 @@ func TestKnownClientRoutesServeIndex(t *testing.T) {
 		if !strings.Contains(recorder.Body.String(), "iread-index-marker") {
 			t.Fatalf("%s 未返回 index", route)
 		}
+		head := env.request(http.MethodHead, route, "", "")
+		if head.Code != http.StatusOK || head.Body.Len() != 0 {
+			t.Fatalf("%s HEAD status = %d, body = %q", route, head.Code, head.Body.String())
+		}
 	}
 }
 
 func TestUnknownClientPathServesIndexWith404(t *testing.T) {
 	env := newTestEnv(t)
-	for _, route := range []string{"/nope", "/deep/unknown/path", "/books/a/b"} {
+	for _, route := range []string{
+		"/nope", "/deep/unknown/path", "/books/a/b", "/excerpts/unknown", "/settings/metadata-sources/unknown",
+		"/Library?scope=reading", "/Excerpts", "/Settings", "/settings/Metadata-Sources", "/Settings/metadata-sources",
+		"/Books/Book-ABC", "/books/Book-ABC/Preview", "/Read/Book-ABC",
+		"/%6cibrary", "/libr%61ry", "/books/Book/%70review", "/books/%2e%2e/library",
+		"/read/old%2fbook", "/books/Book-ABC%2Fpreview", "/books/old%252Fbook/preview",
+		"/books/old%5cbook", "/books/old%00book", "/read/%ff",
+	} {
 		recorder := env.request(http.MethodGet, route, "", "")
 		if recorder.Code != http.StatusNotFound {
 			t.Fatalf("%s status = %d", route, recorder.Code)
@@ -46,6 +60,27 @@ func TestUnknownClientPathServesIndexWith404(t *testing.T) {
 		if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
 			t.Fatalf("%s 404 Cache-Control = %q", route, got)
 		}
+		head := env.request(http.MethodHead, route, "", "")
+		if head.Code != http.StatusNotFound || head.Body.Len() != 0 || head.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s HEAD status=%d cache=%q body=%q", route, head.Code, head.Header().Get("Cache-Control"), head.Body.String())
+		}
+	}
+}
+
+func TestExcerptsAPIRequiresAuth(t *testing.T) {
+	env := newTestEnv(t)
+	response := env.request(http.MethodGet, "/api/v1/excerpts", "", "")
+	if response.Code != http.StatusUnauthorized || !strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("GET /api/v1/excerpts = %d, body = %q", response.Code, response.Body.String())
+	}
+	if got := decodeAPIError(t, response).Error.Code; got != "unauthenticated" {
+		t.Fatalf("GET /api/v1/excerpts code = %q", got)
+	}
+
+	authenticated := newAuthenticatedTestEnv(t)
+	response = authenticated.request(http.MethodGet, "/api/v1/excerpts", "", "")
+	if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("已认证 GET /api/v1/excerpts = %d, body = %q", response.Code, response.Body.String())
 	}
 }
 

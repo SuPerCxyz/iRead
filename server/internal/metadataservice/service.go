@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -218,15 +219,23 @@ func candidateDTO(candidate metadata.Candidate) CandidateDTO {
 }
 
 // RefreshResult 汇总一次抓取实际补写的字段与失败源。
+// RefreshResult 汇报补写字段；已有封面时通过 CoverCandidate 让前端确认是否替换。
 type RefreshResult struct {
 	BookID         string
 	Filled         []string
 	CoverFilled    bool
 	MetadataSource string
 	CoverSource    string
+	CoverCandidate *CoverCandidate
 	FetchedAt      string
 	FailedSources  []string
 	Candidates     int
+}
+
+// CoverCandidate 是刷新时发现但尚未写入的候选封面。
+type CoverCandidate struct {
+	URL    string `json:"url"`
+	Source string `json:"source"`
 }
 
 // Refresh 为指定书籍抓取候选并只补写缺失字段。
@@ -263,19 +272,17 @@ func (s *Service) Refresh(ctx context.Context, bookID string, applyCover bool) (
 
 	best := s.preferredCandidate(ctx, candidates)
 	info := store.MetadataFillInfo{MetadataSource: best.Source, FetchedAt: s.now().UTC()}
-	if _, err := s.store.FillBookMetadata(ctx, bookID, fieldsFromCandidate(best), info); err != nil {
+	filled, err := s.store.FillBookMetadata(ctx, bookID, fieldsFromCandidate(best), info)
+	if err != nil {
 		s.logger.Error("补写元数据失败", "bookId", bookID, "error", err)
 		return RefreshResult{}, newError(500, "internal_error", "服务器内部错误")
 	}
 	result.MetadataSource = best.Source
 	result.FetchedAt = info.FetchedAt.Format(time.RFC3339)
-	if after, err := s.store.GetMetadataSnapshot(ctx, bookID); err == nil {
-		result.Filled = diffFields(snapshot, after)
-	}
+	result.Filled = filled
 
-	// 显示书名只在“用户未改名”且“本地没有提取到书名”时升级。已有
-	// metadata.title 说明显示名来自真实提取，不是文件名 fallback。
-	if best.Title != "" && !snapshot.DisplayTitleUserSet && isNilOrBlank(snapshot.Title) {
+	// 只有本次填入空标题才允许升级显示名，避免并发候选各自覆盖显示名。
+	if slices.Contains(filled, "title") {
 		if updated, updateErr := s.store.FillBookDisplayTitle(ctx, bookID, clampField(strings.TrimSpace(best.Title))); updateErr != nil {
 			s.logger.Warn("更新显示书名失败", "bookId", bookID, "error", updateErr)
 		} else if updated {
@@ -283,13 +290,20 @@ func (s *Service) Refresh(ctx context.Context, bookID string, applyCover bool) (
 		}
 	}
 
-	if applyCover && snapshot.CoverResourceID == nil {
-		if coverSource, coverErr := s.applyCandidateCover(ctx, snapshot, best); coverErr != nil {
+	hasCover := snapshot.CoverResourceID != nil && strings.TrimSpace(*snapshot.CoverResourceID) != ""
+	if applyCover && !hasCover {
+		if coverSource, coverErr := s.applyCandidateCover(ctx, snapshot, best, false); coverErr != nil {
 			// 封面失败只记录；已补写的文本字段保留。
 			s.logger.Warn("候选封面下载失败，保留原有封面", "bookId", bookID, "error", coverErr)
 		} else if coverSource != "" {
 			result.CoverFilled = true
 			result.CoverSource = coverSource
+		}
+	} else if hasCover && strings.TrimSpace(best.CoverURL) != "" {
+		// 已有封面时不自动替换，交给前端预览确认。
+		result.CoverCandidate = &CoverCandidate{
+			URL:    strings.TrimSpace(best.CoverURL),
+			Source: best.Source,
 		}
 	}
 	return result, nil
@@ -371,6 +385,8 @@ type ApplySelection struct {
 	Series      *string
 	SeriesIndex *float64
 	CoverURL    string
+	// ReplaceCover 为 true 时允许替换已有封面；默认 false，只补空封面。
+	ReplaceCover bool
 	// ApplyTitleToDisplay 控制是否同时更新未改名的显示书名。
 	ApplyTitleToDisplay bool
 }
@@ -419,28 +435,27 @@ func (s *Service) Apply(ctx context.Context, bookID string, selection ApplySelec
 	}
 
 	// 封面下载依赖网络与外部地址；先完成下载与派生，再写文本字段，避免
-	// 封面失败时留下“文本已写、接口报错”的部分成功。已有封面时不下载。
+	// 封面失败时留下“文本已写、接口报错”的部分成功。默认只补空封面；
+	// ReplaceCover 为显式确认后的替换，允许覆盖已有封面。
 	var coverSource string
 	var coverErr error
-	if snapshot.CoverResourceID == nil && strings.TrimSpace(selection.CoverURL) != "" {
+	if strings.TrimSpace(selection.CoverURL) != "" {
 		coverSource, coverErr = s.applyCandidateCover(ctx, snapshot, metadata.Candidate{
 			CoverURL: selection.CoverURL, Source: selection.Source,
-		})
+		}, selection.ReplaceCover)
 		if coverErr != nil {
 			return ApplyResult{}, coverApplyError(coverErr)
 		}
 	}
 
 	info := store.MetadataFillInfo{MetadataSource: strings.TrimSpace(selection.Source), FetchedAt: s.now().UTC()}
-	if _, err := s.store.FillBookMetadata(ctx, bookID, fields, info); err != nil {
+	filled, err := s.store.FillBookMetadata(ctx, bookID, fields, info)
+	if err != nil {
 		s.logger.Error("应用元数据失败", "bookId", bookID, "error", err)
 		return ApplyResult{}, newError(500, "internal_error", "服务器内部错误")
 	}
-	result := ApplyResult{BookID: bookID}
-	if after, err := s.store.GetMetadataSnapshot(ctx, bookID); err == nil {
-		result.Filled = diffFields(snapshot, after)
-	}
-	if selection.ApplyTitleToDisplay && fields.Title != nil && !snapshot.DisplayTitleUserSet && isNilOrBlank(snapshot.Title) {
+	result := ApplyResult{BookID: bookID, Filled: filled}
+	if selection.ApplyTitleToDisplay && fields.Title != nil && slices.Contains(filled, "title") {
 		if updated, updateErr := s.store.FillBookDisplayTitle(ctx, bookID, *fields.Title); updateErr != nil {
 			s.logger.Warn("更新显示书名失败", "bookId", bookID, "error", updateErr)
 		} else if updated {
@@ -467,7 +482,7 @@ type ProviderSummary struct {
 type ProviderInput struct {
 	Name         string
 	BaseURL      string
-	AuthHeader   string
+	AuthHeader   *string
 	AuthValue    *string
 	Enabled      bool
 	Priority     int
@@ -502,7 +517,7 @@ func (s *Service) CreateProvider(ctx context.Context, input ProviderInput) (Prov
 		ID:           id,
 		Name:         validated.Name,
 		BaseURL:      validated.BaseURL,
-		AuthHeader:   nullableString(validated.AuthHeader),
+		AuthHeader:   validated.AuthHeader,
 		AuthValue:    validated.AuthValue,
 		Enabled:      validated.Enabled,
 		Priority:     validated.Priority,
@@ -518,29 +533,17 @@ func (s *Service) CreateProvider(ctx context.Context, input ProviderInput) (Prov
 	return providerSummary(provider), nil
 }
 
-// UpdateProvider 全量更新外部 provider；authValue 为 nil 表示保留原值。
+// UpdateProvider 更新外部 provider；认证字段留空可保留，凭据只能留在原连接。
 func (s *Service) UpdateProvider(ctx context.Context, id string, input ProviderInput) (ProviderSummary, *Error) {
 	validated, apiErr := validateProviderInput(input)
 	if apiErr != nil {
 		return ProviderSummary{}, apiErr
 	}
-	current, err := s.store.MetadataProviderByID(ctx, id)
-	if errors.Is(err, store.ErrMetadataProviderNotFound) {
-		return ProviderSummary{}, newError(404, "not_found", "元数据源不存在")
-	}
-	if err != nil {
-		s.logger.Error("读取元数据源失败", "id", id, "error", err)
-		return ProviderSummary{}, newError(500, "internal_error", "服务器内部错误")
-	}
-	authValue := validated.AuthValue
-	if authValue == nil {
-		authValue = current.AuthValue
-	}
 	provider, err := s.store.UpdateMetadataProvider(ctx, id, store.MetadataProviderParams{
 		Name:         validated.Name,
 		BaseURL:      validated.BaseURL,
-		AuthHeader:   nullableString(validated.AuthHeader),
-		AuthValue:    authValue,
+		AuthHeader:   validated.AuthHeader,
+		AuthValue:    validated.AuthValue,
 		Enabled:      validated.Enabled,
 		Priority:     validated.Priority,
 		AllowPrivate: validated.AllowPrivate,
@@ -550,6 +553,9 @@ func (s *Service) UpdateProvider(ctx context.Context, id string, input ProviderI
 	}
 	if errors.Is(err, store.ErrMetadataProviderNameTaken) {
 		return ProviderSummary{}, &Error{Status: 409, Code: "state_conflict", Message: "元数据源名称已存在", Field: "name", Reason: "duplicate"}
+	}
+	if errors.Is(err, store.ErrMetadataProviderAuthChangeRequired) {
+		return ProviderSummary{}, &Error{Status: 422, Code: "invalid_request", Message: "地址或认证头已更改，请填写新认证值或清除已有凭据", Field: "authValue", Reason: "credential_update_required"}
 	}
 	if err != nil {
 		s.logger.Error("更新元数据源失败", "id", id, "error", err)
@@ -628,14 +634,6 @@ func providerSummary(provider store.MetadataProvider) ProviderSummary {
 	return summary
 }
 
-func nullableString(value string) *string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return nil
-	}
-	return &trimmed
-}
-
 func validateProviderInput(input ProviderInput) (ProviderInput, *Error) {
 	name := strings.TrimSpace(input.Name)
 	if name == "" || utf8.RuneCountInString(name) > 100 || strings.ContainsRune(name, 0) {
@@ -652,11 +650,12 @@ func validateProviderInput(input ProviderInput) (ProviderInput, *Error) {
 	if err := metadata.CheckURL(baseURL, input.AllowPrivate); err != nil {
 		return ProviderInput{}, &Error{Status: 422, Code: "invalid_request", Message: "baseUrl 指向保留地址；如确为内网源请显式允许私网", Field: "baseUrl", Reason: "blocked_url"}
 	}
-	authHeader := strings.TrimSpace(input.AuthHeader)
-	if authHeader != "" {
+	if input.AuthHeader != nil {
+		authHeader := strings.TrimSpace(*input.AuthHeader)
 		if len(authHeader) > 200 || strings.ContainsAny(authHeader, "\r\n") {
 			return ProviderInput{}, &Error{Status: 422, Code: "invalid_request", Message: "authHeader 无效", Field: "authHeader", Reason: "invalid_value"}
 		}
+		input.AuthHeader = &authHeader
 	}
 	if input.Priority < 0 || input.Priority > 100000 {
 		return ProviderInput{}, &Error{Status: 422, Code: "invalid_request", Message: "priority 必须在 0 到 100000 之间", Field: "priority", Reason: "invalid_value"}
@@ -669,7 +668,6 @@ func validateProviderInput(input ProviderInput) (ProviderInput, *Error) {
 	validated := input
 	validated.Name = name
 	validated.BaseURL = strings.TrimRight(baseURL, "/")
-	validated.AuthHeader = authHeader
 	return validated, nil
 }
 
@@ -743,43 +741,6 @@ func clampField(value string) string {
 	}
 	runes := []rune(value)
 	return string(runes[:maxFieldRunes])
-}
-
-// diffFields 比较补写前后快照，返回真正从空变非空的字段。
-func diffFields(before, after store.MetadataSnapshot) []string {
-	fields := make([]string, 0, 9)
-	if isNilOrBlank(before.Title) && !isNilOrBlank(after.Title) {
-		fields = append(fields, "title")
-	}
-	if isNilOrBlank(before.Subtitle) && !isNilOrBlank(after.Subtitle) {
-		fields = append(fields, "subtitle")
-	}
-	if len(before.Authors) == 0 && len(after.Authors) > 0 {
-		fields = append(fields, "authors")
-	}
-	if isNilOrBlank(before.Publisher) && !isNilOrBlank(after.Publisher) {
-		fields = append(fields, "publisher")
-	}
-	if isNilOrBlank(before.PublishedAt) && !isNilOrBlank(after.PublishedAt) {
-		fields = append(fields, "publishedAt")
-	}
-	if isNilOrBlank(before.Language) && !isNilOrBlank(after.Language) {
-		fields = append(fields, "language")
-	}
-	if isNilOrBlank(before.Identifier) && !isNilOrBlank(after.Identifier) {
-		fields = append(fields, "identifier")
-	}
-	if isNilOrBlank(before.Series) && !isNilOrBlank(after.Series) {
-		fields = append(fields, "series")
-	}
-	if before.SeriesIndex == nil && after.SeriesIndex != nil {
-		fields = append(fields, "seriesIndex")
-	}
-	return fields
-}
-
-func isNilOrBlank(value *string) bool {
-	return value == nil || strings.TrimSpace(*value) == ""
 }
 
 func appendUnique(values []string, value string) []string {

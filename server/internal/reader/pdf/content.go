@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"iread/server/internal/bookfiles"
 	"iread/server/internal/store"
 )
 
@@ -40,8 +41,6 @@ var (
 	ErrBookNotFound = errors.New("pdf: book not found")
 	// ErrContentNotFound 表示书籍存在但没有可用的 PDF 原件。
 	ErrContentNotFound = errors.New("pdf: pdf content not found")
-
-	errUnsafeContentPath = errors.New("pdf: unsafe content path")
 )
 
 // Source 是服务端登记的原件元数据；StorageRelPath 不是客户端输入。
@@ -169,9 +168,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	file, info, err := h.openSource(source)
+	file, info, err := bookfiles.Open(h.booksDir, source.StorageRelPath)
 	if err != nil {
-		if errors.Is(err, errUnsafeContentPath) {
+		if errors.Is(err, bookfiles.ErrInvalidPath) {
 			h.logger.Error("PDF 原件存储路径越界", "bookId", bookID)
 			h.writeError(w, r, http.StatusNotFound, "not_found", "PDF 原件不存在")
 			return
@@ -209,65 +208,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.ServeContent(w, serveRequest, "content.pdf", info.ModTime(), file)
-}
-
-func (h *Handler) openSource(source Source) (*os.File, os.FileInfo, error) {
-	rel, err := safeRelPath(source.StorageRelPath)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	joined := filepath.Join(h.booksDir, filepath.FromSlash(rel))
-	within, err := filepath.Rel(h.booksDir, joined)
-	if err != nil || within == ".." || strings.HasPrefix(within, ".."+string(filepath.Separator)) {
-		return nil, nil, errUnsafeContentPath
-	}
-
-	root, err := os.OpenRoot(h.booksDir)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer root.Close()
-
-	file, err := root.Open(filepath.FromSlash(rel))
-	if err != nil {
-		return nil, nil, err
-	}
-	info, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		return nil, nil, err
-	}
-	if !info.Mode().IsRegular() {
-		_ = file.Close()
-		return nil, nil, fmt.Errorf("pdf: 原件不是普通文件")
-	}
-	return file, info, nil
-}
-
-// safeRelPath 只接受 books 根内的相对存储路径。服务端登记路径由 bookId/
-// 哈希/扩展名组成，不应出现反斜杠、百分号编码或 ".." 段。
-func safeRelPath(rel string) (string, error) {
-	if rel == "" || filepath.IsAbs(rel) || strings.ContainsRune(rel, 0) ||
-		strings.Contains(rel, `\`) || strings.Contains(rel, "%") {
-		return "", errUnsafeContentPath
-	}
-	for _, segment := range strings.Split(rel, "/") {
-		if segment == ".." {
-			return "", errUnsafeContentPath
-		}
-	}
-	cleaned := filepath.Clean(rel)
-	if cleaned == "." || cleaned == ".." || filepath.IsAbs(cleaned) ||
-		strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
-		return "", errUnsafeContentPath
-	}
-	for _, segment := range strings.Split(cleaned, string(filepath.Separator)) {
-		if segment == ".." || segment == "" {
-			return "", errUnsafeContentPath
-		}
-	}
-	return cleaned, nil
 }
 
 // parseContentPath 解析并校验路由参数；无效 ID 一律按 404 处理，避免把

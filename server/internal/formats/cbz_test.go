@@ -35,6 +35,16 @@ func TestCBZNoImagesRejected(t *testing.T) {
 	requireReason(t, result, err, ReasonCorruptContainer)
 }
 
+func TestCBZRejectsAmbiguousNormalizedEntries(t *testing.T) {
+	image := tinyPNG(t)
+	path := writeTempFile(t, "ambiguous.cbz", buildZIP(t, []zipSample{
+		{name: "pages/page1.png", data: image, method: zip.Store},
+		{name: "pages/./page1.png", data: image, method: zip.Store},
+	}))
+	result, err := Validate(t.Context(), path, FormatCBZ)
+	requireReason(t, result, err, ReasonCorruptContainer)
+}
+
 func TestCBZBrokenImageRejected(t *testing.T) {
 	path := writeTempFile(t, "comic.cbz", buildZIP(t, []zipSample{
 		{name: "page1.png", data: []byte("not a png")},
@@ -88,7 +98,7 @@ func TestNaturalSortOrder(t *testing.T) {
 		"page9.png",
 		"cover.png",
 	}
-	sort.Slice(input, func(i, j int) bool { return naturalLess(input[i], input[j]) })
+	sort.Slice(input, func(i, j int) bool { return NaturalLess(input[i], input[j]) })
 	want := []string{
 		"cover.png",
 		"page1.png",

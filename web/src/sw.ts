@@ -4,12 +4,15 @@ import { clientsClaim } from "workbox-core"
 import {
   cleanupOutdatedCaches,
   createHandlerBoundToURL,
+  getCacheKeyForURL,
+  matchPrecache,
   precacheAndRoute,
   type PrecacheEntry,
 } from "workbox-precaching"
 import { registerRoute } from "workbox-routing"
 
 import { isShellPath } from "@/lib/path"
+import { pdfWorkerPrecacheURL } from "@/pwa/pdf-worker-cache"
 
 declare const __IREAD_BUILD_ID__: string
 
@@ -30,7 +33,20 @@ registerRoute(
   ({ request }) => fetch(request),
 )
 
-// 只预缓存构建 Shell；不缓存 API、原件、章节、页面或 Range 响应。
+registerRoute(
+  ({ url }) => {
+    const entry = pdfWorkerPrecacheURL(url, self.location.origin, getCacheKeyForURL)
+    return entry ? [entry] : false
+  },
+  async ({ params, request }) => {
+    const entry = Array.isArray(params) ? params[0] : undefined
+    const cached = entry ? await matchPrecache(entry) : undefined
+    // 保持请求 URL，兼容模块会从 import.meta.url 中读取 src。
+    return cached ? new Response(cached.body, cached) : fetch(request)
+  },
+)
+
+// 预缓存构建 Shell 与 PDF.js 静态资源；保护的书籍资源和 Range 仍直通。
 precacheAndRoute(self.__WB_MANIFEST)
 
 // 只为已知客户端导航路由提供 index.html fallback。

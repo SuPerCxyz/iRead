@@ -3,18 +3,17 @@ package httpapi
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
-var (
-	knownBookRoute = regexp.MustCompile(`^/books/[^/]+$`)
-	knownReadRoute = regexp.MustCompile(`^/read/[^/]+$`)
-)
+var escapedPathSeparator = regexp.MustCompile(`(?i)%(25)*(2f|5c)`)
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -28,17 +27,15 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	urlPath := path.Clean(r.URL.Path)
-	if !strings.HasPrefix(urlPath, "/") {
-		urlPath = "/" + urlPath
-	}
-
-	if urlPath == "/" || urlPath == "/library" || urlPath == "/settings" ||
-		knownBookRoute.MatchString(urlPath) || knownReadRoute.MatchString(urlPath) {
+	if isKnownClientPath(r.URL.EscapedPath()) {
 		s.serveIndex(w, r, http.StatusOK)
 		return
 	}
 
+	urlPath := path.Clean(r.URL.Path)
+	if !strings.HasPrefix(urlPath, "/") {
+		urlPath = "/" + urlPath
+	}
 	if s.serveStaticFile(w, r, urlPath) {
 		return
 	}
@@ -50,6 +47,45 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 
 	// 未知客户端路径：返回 index.html 但保持 404，由前端渲染 404 页面。
 	s.serveIndex(w, r, http.StatusNotFound)
+}
+
+// 固定路由段按原始路径匹配，与 Web 路由和登录回跳的约定一致。
+func isKnownClientPath(escaped string) bool {
+	if !strings.HasPrefix(escaped, "/") || strings.HasPrefix(escaped, "//") {
+		return false
+	}
+	escaped = strings.TrimRight(escaped, "/")
+	switch escaped {
+	case "", "/library", "/excerpts", "/settings", "/settings/metadata-sources":
+		return true
+	}
+
+	parts := strings.Split(escaped, "/")
+	if len(parts) < 3 || !isClientPathID(parts[2]) {
+		return false
+	}
+	switch parts[1] {
+	case "books":
+		return len(parts) == 3 || (len(parts) == 4 && parts[3] == "preview")
+	case "read":
+		return len(parts) == 3
+	default:
+		return false
+	}
+}
+
+func isClientPathID(segment string) bool {
+	id, err := url.PathUnescape(segment)
+	if err != nil || id == "" || id == "." || id == ".." || !utf8.ValidString(id) ||
+		strings.ContainsAny(id, "/\\") || escapedPathSeparator.MatchString(id) {
+		return false
+	}
+	for _, ch := range id {
+		if ch <= 0x1f || ch == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) serveStaticFile(w http.ResponseWriter, r *http.Request, urlPath string) bool {

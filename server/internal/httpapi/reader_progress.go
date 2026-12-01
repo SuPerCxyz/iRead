@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"iread/server/internal/reader/fonts"
 	"iread/server/internal/reader/progress"
 	"iread/server/internal/store"
 )
@@ -21,6 +22,7 @@ type ReaderBookRef struct {
 	BookID      string
 	FileVersion string
 	Format      string
+	PageCount   int64
 }
 
 // ReaderBookResolver 提供当前原件版本与格式；未知书籍返回 store.ErrBookNotFound。
@@ -43,16 +45,20 @@ func (r StoreReaderBookResolver) ResolveReaderBook(ctx context.Context, bookID s
 		BookID:      detail.BookID,
 		FileVersion: detail.File.SHA256,
 		Format:      detail.Format,
+		PageCount:   pdfPageCount(detail),
 	}, nil
 }
 
 // ReaderDataOptions 构造阅读器进度/书签/设置 HTTP 处理器。
 type ReaderDataOptions struct {
-	Store        *store.Store
-	BookResolver ReaderBookResolver
-	RequireAuth  Middleware
-	RequireCSRF  Middleware
-	Logger       *slog.Logger
+	Store            *store.Store
+	BookResolver     ReaderBookResolver
+	RequireAuth      Middleware
+	RequireCSRF      Middleware
+	Logger           *slog.Logger
+	TranslationURL   string
+	TranslationToken string
+	ReaderFontsDir   string
 }
 
 // ReaderDataHandlers 只包含阅读器数据端点，不注册阅读引擎/资源/Range。
@@ -62,6 +68,8 @@ type ReaderDataHandlers struct {
 	logger       *slog.Logger
 	requireAuth  Middleware
 	requireCSRF  Middleware
+	translator   *onlineTranslator
+	fonts        *fonts.Store
 }
 
 // NewReaderDataHandlers 构造处理器；缺失认证/CSRF 依赖时按拒绝一切处理（fail closed）。
@@ -83,6 +91,8 @@ func NewReaderDataHandlers(options ReaderDataOptions) (*ReaderDataHandlers, erro
 		logger:       logger,
 		requireAuth:  options.RequireAuth,
 		requireCSRF:  options.RequireCSRF,
+		translator:   newOnlineTranslator(options.TranslationURL, options.TranslationToken),
+		fonts:        fonts.New(options.ReaderFontsDir),
 	}, nil
 }
 
@@ -92,8 +102,21 @@ func (h *ReaderDataHandlers) RegisterReaderDataRoutes(mux *http.ServeMux) {
 	if h == nil || mux == nil {
 		return
 	}
+	mux.Handle("/api/v1/books/{bookId}/annotations", h.authenticated(http.HandlerFunc(h.handleBookAnnotations)))
+	mux.Handle("/api/v1/books/{bookId}/annotations/{annotationId}", h.authenticated(http.HandlerFunc(h.handleAnnotationItem)))
+	mux.Handle("/api/v1/books/{bookId}/chapter-favorites", h.authenticated(http.HandlerFunc(h.handleChapterFavorites)))
+	mux.Handle("/api/v1/books/{bookId}/chapter-favorites/{chapterId}", h.authenticated(http.HandlerFunc(h.handleChapterFavoriteItem)))
+	mux.Handle("/api/v1/reading-entries", h.authenticated(http.HandlerFunc(h.handleReadingEntries)))
+	mux.Handle("/api/v1/translate", h.authenticated(http.HandlerFunc(h.handleTranslate)))
+	if h.fonts != nil {
+		mux.Handle("/api/v1/reader-fonts", h.authenticated(http.HandlerFunc(h.handleReaderFonts)))
+		mux.Handle("/api/v1/reader-fonts/{fontId}", h.authenticated(http.HandlerFunc(h.handleReaderFont)))
+	}
+	mux.Handle("/api/v1/excerpts", h.authenticated(http.HandlerFunc(h.handleExcerpts)))
+	mux.Handle("/api/v1/books/{bookId}/reading-coverage", h.authenticated(http.HandlerFunc(h.handleReadingCoverage)))
 	mux.Handle("/api/v1/settings/reader", h.authenticated(http.HandlerFunc(h.handleGlobalReaderSettings)))
 	mux.Handle("/api/v1/books/{bookId}/progress", h.authenticated(http.HandlerFunc(h.handleProgress)))
+	mux.Handle("/api/v1/books/{bookId}/completion", h.authenticated(http.HandlerFunc(h.handleBookCompletion)))
 	mux.Handle("/api/v1/books/{bookId}/bookmarks", h.authenticated(http.HandlerFunc(h.handleBookmarkCollection)))
 	mux.Handle("/api/v1/books/{bookId}/bookmarks/{bookmarkId}", h.authenticated(http.HandlerFunc(h.handleBookmarkItem)))
 	mux.Handle("/api/v1/books/{bookId}/reader-settings", h.authenticated(http.HandlerFunc(h.handleBookReaderSettings)))
@@ -212,7 +235,7 @@ func validReaderID(value string) bool {
 }
 
 func readingProgressDTO(record store.ReadingProgress) progress.DTO {
-	return progress.DTO{
+	output := progress.DTO{
 		SchemaVersion:   progress.SchemaVersion,
 		BookID:          record.BookID,
 		FileVersion:     record.FileVersion,
@@ -223,6 +246,10 @@ func readingProgressDTO(record store.ReadingProgress) progress.DTO {
 		UpdatedAt:       record.UpdatedAt.UTC().Format(time.RFC3339),
 		Revision:        formatReaderRevision(record.Revision),
 	}
+	if record.RestartRevision > 0 {
+		output.RestartRevision = formatReaderRevision(record.RestartRevision)
+	}
+	return output
 }
 
 func formatReaderRevision(revision int64) string {
@@ -298,6 +325,17 @@ func (h *ReaderDataHandlers) putProgress(w http.ResponseWriter, r *http.Request,
 		writeReaderValidation(w, r, err)
 		return
 	}
+	if input.Restart || input.UsesEPUBStart() {
+		valid, err := h.validRestartLocation(r.Context(), book, input, locator)
+		if err != nil {
+			h.writeProgressStoreError(w, r, bookID, err)
+			return
+		}
+		if !valid {
+			writeReaderError(w, r, http.StatusUnprocessableEntity, "unsupported_locator", "重读必须从当前原件的实际起点开始", nil)
+			return
+		}
+	}
 
 	record, _, err := h.store.PutReadingProgress(r.Context(), store.PutReadingProgressParams{
 		BookID:           bookID,
@@ -308,6 +346,8 @@ func (h *ReaderDataHandlers) putProgress(w http.ResponseWriter, r *http.Request,
 		ProgressPercent:  input.ProgressPercent,
 		BaseRevision:     input.BaseRevision,
 		ClientMutationID: input.ClientMutationID,
+		Restart:          input.Restart,
+		RestartRevision:  input.RestartRevision,
 	})
 	if err != nil {
 		h.writeProgressStoreError(w, r, bookID, err)
@@ -317,13 +357,21 @@ func (h *ReaderDataHandlers) putProgress(w http.ResponseWriter, r *http.Request,
 }
 
 func (h *ReaderDataHandlers) writeProgressStoreError(w http.ResponseWriter, r *http.Request, bookID string, err error) {
+	if errors.Is(err, store.ErrReadingFileVersion) {
+		writeReaderError(w, r, http.StatusConflict, "file_version_conflict", "原件版本已变化，请重新加载", nil)
+		return
+	}
 	var revisionConflict *store.ProgressRevisionConflictError
 	if errors.As(err, &revisionConflict) {
 		var current any
 		if revisionConflict.Current != nil {
 			current = readingProgressDTO(*revisionConflict.Current)
 		}
-		writeReaderError(w, r, http.StatusConflict, "revision_conflict", "阅读进度已在另一处更新",
+		message := "阅读进度已在另一处更新"
+		if revisionConflict.RestartChanged {
+			message = "这本书已从头重读，请载入服务器位置或刷新页面后再保存"
+		}
+		writeReaderError(w, r, http.StatusConflict, "revision_conflict", message,
 			map[string]any{"current": current})
 		return
 	}

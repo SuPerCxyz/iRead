@@ -241,6 +241,68 @@ func TestComicManifestCBZNaturalSort(t *testing.T) {
 	}
 }
 
+func TestCBZUploadIndexAndReadingShareCanonicalPages(t *testing.T) {
+	pageOne := comicFixture(t, "page1.jpg")
+	pageTwo := comicFixture(t, "page2.jpg")
+	archive := buildComicTestZIP(t, []struct {
+		name string
+		data []byte
+	}{
+		{"pages/", nil},
+		{"pages//page10.jpg", comicFixture(t, "page10.jpg")},
+		{"pages/page02.jpg", pageTwo},
+		{"pages/page2.jpg", pageTwo},
+		{"pages/Page2.JPG", pageTwo},
+		{"pages/./page1.jpg", pageOne},
+		{"./__MACOSX/ignored.jpg", []byte("not an image")},
+		{"pages/._page1.jpg", []byte("not an image")},
+	})
+	env, start := newRealIndexingTestEnv(t)
+	start()
+	stored := env.uploadReaderFile(t, "canonical.cbz", archive)
+	bookID := *stored.BookID
+	waitIndexReady(t, env, *stored.TaskID, bookID)
+
+	base := "/api/v1/books/" + bookID
+	rename := env.request(http.MethodPatch, base, `{"title":"第 100% 册"}`, "application/json")
+	if rename.Code != http.StatusOK {
+		t.Fatalf("CBZ rename = %d %s", rename.Code, rename.Body)
+	}
+	reindex := env.request(http.MethodPost, base+"/reindex", "", "")
+	if reindex.Code != http.StatusAccepted {
+		t.Fatalf("CBZ reindex = %d %s", reindex.Code, reindex.Body)
+	}
+	waitIndexReady(t, env, decodeData[reindexTaskDTO](t, reindex).TaskID, bookID)
+	detail := env.readerBookDetail(t, bookID)
+	wantPaths := []string{"pages/page1.jpg", "pages/Page2.JPG", "pages/page2.jpg", "pages/page02.jpg", "pages/page10.jpg"}
+	if detail.Metadata == nil || detail.Metadata.PageCount == nil || *detail.Metadata.PageCount != int64(len(wantPaths)) {
+		t.Fatalf("CBZ metadata = %+v", detail.Metadata)
+	}
+
+	response := env.request(http.MethodGet, base+"/manifest", "", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("CBZ manifest = %d %s", response.Code, response.Body)
+	}
+	manifest := decodeComicManifest(t, response)
+	if manifest.FormatData.PageCount != len(wantPaths) || len(manifest.FormatData.Pages) != len(wantPaths) {
+		t.Fatalf("CBZ manifest count = %d", manifest.FormatData.PageCount)
+	}
+	for index, page := range manifest.FormatData.Pages {
+		if page.Page != index+1 || page.ResourceID != comic.ResourceID(wantPaths[index]) {
+			t.Fatalf("CBZ page %d: %+v, expected %s", index+1, page, wantPaths[index])
+		}
+	}
+	resourceURL := base + "/versions/" + manifest.FileVersion + "/resources/" + manifest.FormatData.Pages[0].ResourceID
+	original := env.request(http.MethodGet, resourceURL+"?variant=original", "", "")
+	if original.Code != http.StatusOK || !bytes.Equal(original.Body.Bytes(), pageOne) {
+		t.Fatalf("CBZ original page response = %d size=%d", original.Code, original.Body.Len())
+	}
+	download := env.request(http.MethodGet, base+"/download", "", "")
+	if download.Code != http.StatusOK || !bytes.Equal(download.Body.Bytes(), archive) {
+		t.Fatalf("CBZ download = %d size=%d", download.Code, download.Body.Len())
+	}
+}
+
 func TestComicManifestPersistsAndVersionConflicts(t *testing.T) {
 	archive := buildComicTestZIP(t, []struct {
 		name string

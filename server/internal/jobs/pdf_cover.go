@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,10 +44,9 @@ func PDFCoverModeFrom(value string) PDFCoverMode {
 
 // renderPDFCover 用 pdftoppm 渲染第一页为 JPEG 并返回原始字节。
 //
-// 安全边界：只从服务端登记的原件路径读取，不使用任何客户端参数；临时文件
-// 写入容器 tmp 且文件名由 os.CreateTemp 随机生成；输出受 10 MiB 上限约束；
-// 子进程不继承 stdin、不产生 shell，也不以 root 身份额外提升权限。
-func renderPDFCover(ctx context.Context, filePath string, mode PDFCoverMode) ([]byte, error) {
+// 子进程只接收索引任务已打开的原件与私有输出目录。传入普通文件描述符
+// 保持输入可寻址，也避免为大 PDF 复制一份临时原件。
+func renderPDFCover(ctx context.Context, file *os.File, mode PDFCoverMode) ([]byte, error) {
 	if mode == PDFCoverOff {
 		return nil, nil
 	}
@@ -58,7 +58,15 @@ func renderPDFCover(ctx context.Context, filePath string, mode PDFCoverMode) ([]
 	renderCtx, cancel := context.WithTimeout(ctx, pdfCoverTimeout)
 	defer cancel()
 
-	// 临时目录由容器 TMPDIR 决定；Prefix 随机后缀由 CreateTemp 生成。
+	offset, err := file.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	defer file.Seek(offset, io.SeekStart)
+
 	tempDir, err := os.MkdirTemp("", "iread-pdf-cover-*")
 	if err != nil {
 		return nil, fmt.Errorf("创建封面临时目录失败: %w", err)
@@ -73,7 +81,7 @@ func renderPDFCover(ctx context.Context, filePath string, mode PDFCoverMode) ([]
 		"-scale-to-x", pdfCoverMaxWidth,
 		"-scale-to-y", "-1",
 		"-singlefile",
-		filePath,
+		"-",
 		outputPrefix,
 	)
 	// 只暴露固定环境；不继承调用方可能包含密钥的完整环境。
@@ -82,7 +90,7 @@ func renderPDFCover(ctx context.Context, filePath string, mode PDFCoverMode) ([]
 		"HOME=/nonexistent",
 		"TMPDIR=" + tempDir,
 	}
-	command.Stdin = nil
+	command.Stdin = file
 	if err := command.Run(); err != nil {
 		if renderCtx.Err() != nil {
 			return nil, fmt.Errorf("PDF 封面渲染超时: %w", renderCtx.Err())

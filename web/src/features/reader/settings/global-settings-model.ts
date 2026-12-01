@@ -4,6 +4,7 @@ import type {
   ReaderSettingsEnvelope,
 } from "../types"
 import { parseReaderSettingsEnvelope } from "../types"
+import { customReaderFontId, fieldWithReaderFonts, type ReaderFont } from "../reader-fonts"
 import {
   READER_SETTING_GROUPS,
   formatSettingValue,
@@ -247,7 +248,8 @@ function fieldValueError(
     if (typeof value !== "string") {
       return `${field.label}必须选择一个选项。`
     }
-    return field.options?.some((option) => option.value === value)
+    const customFont = field.key === "fontFamily" && customReaderFontId(value) !== null
+    return customFont || field.options?.some((option) => option.value === value)
       ? null
       : `${field.label}的当前值不在可用选项中。`
   }
@@ -380,6 +382,7 @@ export function formatUpdatedAt(updatedAt: string | null): string {
 
 export function recordFieldEntries(
   record: ReaderSettingsEnvelope,
+  fonts: ReaderFont[] = [],
 ): Array<{ path: string; groupLabel: string; label: string; value: string }> {
   const entries: Array<{
     path: string
@@ -398,7 +401,7 @@ export function recordFieldEntries(
         path: `${group.id}.${field.key}`,
         groupLabel: option.label,
         label: field.label,
-        value: formatSettingValue(field, value),
+        value: formatSettingValue(fieldWithReaderFonts(field, value, fonts), value),
       })
     }
   }

@@ -1395,8 +1395,9 @@ async function main() {
     })
     await waitForPdfReady(page)
     await page
-      .getByRole("heading", { level: 1, name: LONG_PDF_TITLE })
+      .getByRole("heading", { level: 1, name: uploaded.detail.title, exact: true })
       .waitFor({ timeout: 20_000 })
+    assert.ok(uploaded.detail.title.length > 40, "布局夹具必须保留长标题")
     const readyRoot = page.locator(".iread-pdf")
     await page.waitForFunction(
       () =>
@@ -1865,6 +1866,10 @@ async function main() {
     await legacyPage.close()
 
     logStep("重试打开：失败后重试成功，错误/loading/底部 notice 全部清除")
+    const beforeRetry = await adminApi.get(`/api/v1/books/${encodeURIComponent(uploaded.bookId)}/progress`)
+    const retryAnchor = beforeRetry.payload?.data?.locatorPayload
+    assert.equal(beforeRetry.status, 200)
+    assert.ok(retryAnchor?.page >= 1 && Number.isFinite(retryAnchor.pageOffset))
     const retryPage = await desktopContext.newPage()
     let failContent = true
     await retryPage.route("**/content", async (route) => {
@@ -1904,9 +1909,13 @@ async function main() {
     await retryPage
       .locator('.iread-pdf[data-pdf-ready="true"]')
       .waitFor({ timeout: 30_000 })
-    await retryPage
-      .locator('.iread-pdf__page[data-pdf-page="1"][data-state="ready"] canvas')
-      .waitFor({ timeout: 30_000 })
+    await waitForPage(retryPage, retryAnchor.page)
+    await waitForShellPage(retryPage, retryAnchor.page)
+    await retryPage.waitForFunction(({ page, offset }) => {
+      const root = document.querySelector(".iread-pdf")
+      return root && Number(root.dataset.pdfPage) === page &&
+        Math.abs(Number(root.dataset.pdfPageOffset) - offset) < 0.03
+    }, { page: retryAnchor.page, offset: retryAnchor.pageOffset }, { timeout: 15_000 })
     const retryRoot = retryPage.locator(".iread-pdf")
     assert.equal(
       await retryRoot.getAttribute("data-pdf-state"),
@@ -1962,8 +1971,8 @@ async function main() {
         .locator(".iread-reader-shell__position-text")
         .first()
         .innerText()) ?? "",
-      new RegExp(`第 1 / ${PAGE_COUNT} 页`),
-      "重试成功后 Shell 位置必须显示真实页数",
+      new RegExp(`第 ${retryAnchor.page} / ${PAGE_COUNT} 页`),
+      "重试成功后 Shell 位置必须显示保存页和真实总数",
     )
     await retryPage.screenshot({
       path: path.join(SCREENSHOT_DIR, "desktop-pdf-retry-recovered.png"),
@@ -2205,9 +2214,9 @@ async function main() {
     await mobile.getByRole("button", { name: "阅读设置" }).click()
     const mobileSettings = mobile.locator('[data-reader-panel="settings"]')
     await mobileSettings.waitFor({ timeout: 5_000 })
-    assert.equal(await mobile.getByRole("tab", { name: "PDF 布局" }).count(), 1)
+    assert.equal(await mobile.getByRole("tab").count(), 0)
     assert.equal(
-      await mobile.getByRole("tab", { name: "EPUB 文字" }).count(),
+      await mobile.getByRole("tab", { name: "字体" }).count(),
       0,
       "PDF 设置不得显示文字/行高控件",
     )
@@ -2282,11 +2291,21 @@ async function main() {
         `“⋯ 更多”菜单缺少 ${selector}`,
       )
     }
+    await mobile.setViewportSize({ width: 320, height: 420 })
+    const moreBody = mobile.locator(".iread-reader-more__body")
+    assert.equal(await moreBody.evaluate((el) => el.scrollHeight > el.clientHeight), true)
+    await mobile.keyboard.press("Control+f")
+    assert.equal(await mobile.locator('[role="dialog"][data-state="open"]').count(), 1)
     await mobile.locator("[data-reader-more-jump-input]").fill("5")
     await mobile.locator("[data-reader-more-jump-submit]").click()
     await waitForPage(mobile, 5)
     await waitForShellPage(mobile, 5)
     await mobile.locator("[data-reader-more-menu]").waitFor({ state: "hidden" })
+
+    await mobile.waitForFunction(() => document.activeElement?.classList.contains("iread-reader-shell__stage"))
+    const moreBox = await mobile.locator("[data-reader-more-trigger]").boundingBox()
+    assert.ok(moreBox && moreBox.x >= 0 && moreBox.x + moreBox.width <= 320)
+    await mobile.setViewportSize({ width: 390, height: 844 })
 
     await openPdfMoreMenu(mobile)
     const scaleBefore = Number(
@@ -2567,7 +2586,26 @@ async function main() {
     )
     await waitForPage(mobile, 5)
 
-    console.log("\n[PDF-SHELL-E2E] 通过：真实 /read/:id PDF 渲染、设置、搜索、目录、locator、Range、错误与手机均验证。")
+    logStep("手机：PDF 全部页面缩略图预览")
+    await mobile.getByRole("button", { name: "目录与书签" }).click()
+    const mobilePagesPanel = mobile.locator('[data-reader-panel="toc"]')
+    await mobilePagesPanel.waitFor({ timeout: 5_000 })
+    await mobilePagesPanel.getByRole("tab", { name: "页面" }).click()
+    const mobileThumbs = mobilePagesPanel.locator(".iread-pdf-thumb")
+    await mobileThumbs.first().waitFor({ timeout: 10_000 })
+    assert.ok(
+      (await mobileThumbs.count()) > 0,
+      "PDF 页面预览应至少显示一个页面缩略图",
+    )
+    const currentThumb = mobilePagesPanel.locator(
+      '.iread-pdf-thumb[aria-current="page"]',
+    )
+    await currentThumb.waitFor({ timeout: 5_000 })
+    await currentThumb.click()
+    await mobilePagesPanel.waitFor({ state: "hidden" })
+    await waitForPage(mobile, 5)
+
+    console.log("\n[PDF-SHELL-E2E] 通过：真实 /read/:id PDF 渲染、设置、搜索、目录、页面预览、locator、Range、错误与手机均验证。")
   } finally {
     for (const context of contexts) {
       await context.close().catch(() => {})

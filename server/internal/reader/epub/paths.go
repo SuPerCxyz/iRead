@@ -20,10 +20,7 @@ const (
 	maxTOCEntries      = 5000
 )
 
-var (
-	errInvalidReference = errors.New("epub: invalid archive reference")
-	errUnsafePath       = errors.New("epub: unsafe archive path")
-)
+var errInvalidReference = errors.New("epub: invalid archive reference")
 
 // normalizeArchiveRef 把 baseDir 内的 EPUB 相对引用解析为规范化归档路径。
 // 规则与 jobs/epub.resolveArchiveRef 保持一致：拒绝外部 URI、绝对路径、

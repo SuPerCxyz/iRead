@@ -1,5 +1,4 @@
 import {
-  BookOpen,
   LogOut,
   PanelLeft,
   ShieldOff,
@@ -45,13 +44,14 @@ export function AppSidebar() {
             <SidebarMenuButton asChild size="lg" tooltip="iRead">
               <Link
                 to="/"
+                aria-label="iRead"
                 onClick={() => {
                   if (isMobile) {
                     setOpenMobile(false)
                   }
                 }}
               >
-                <BookOpen aria-hidden="true" />
+                <img className="iread-sidebar-brand-icon" src="/pwa-64x64.png" alt="" width={20} height={20} />
                 <span className="iread-sidebar-brand-label">iRead</span>
               </Link>
             </SidebarMenuButton>

@@ -19,7 +19,7 @@ export interface AuthContextValue {
   busy: boolean
   /** 服务端明确返回 devNoAuth=true；开发模式不渲染登录/退出入口。 */
   devNoAuth: boolean
-  refresh: () => Promise<void>
+  refresh: (options?: { background?: boolean }) => Promise<void>
   setup: (password: string, setupToken?: string) => Promise<void>
   login: (password: string) => Promise<void>
   logout: () => Promise<void>

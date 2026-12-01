@@ -15,6 +15,7 @@ export interface PdfRenderWindowInput {
   visible: readonly number[]
   pageCount: number
   coarse: boolean
+  backward?: boolean
 }
 
 export interface PdfRenderWindow {
@@ -23,16 +24,16 @@ export interface PdfRenderWindow {
   retain: number[]
 }
 
-/** 桌面：前向 6 页、后向 2 页。 */
+/** 桌面：前向 10 页、后向 2 页。 */
 export const PDF_DESKTOP_PREFETCH: PdfPrefetchWindow = {
   before: 2,
-  after: 6,
+  after: 10,
 }
 
-/** 移动：前向 4 页、后向 1 页。 */
+/** 移动：前向 6 页、后向 1 页。 */
 export const PDF_MOBILE_PREFETCH: PdfPrefetchWindow = {
   before: 1,
-  after: 4,
+  after: 6,
 }
 
 export function pdfPrefetchWindowFor(coarse: boolean): PdfPrefetchWindow {
@@ -83,8 +84,8 @@ export function computePdfRenderWindow(
   const lastVisible = visible[visible.length - 1]
   const visibleSet = new Set(visible)
   const prefetchPages: number[] = []
-  const start = Math.max(1, firstVisible - before)
-  const end = Math.min(pageCount, lastVisible + after)
+  const start = Math.max(1, firstVisible - (input.backward ? after : before))
+  const end = Math.min(pageCount, lastVisible + (input.backward ? before : after))
   for (let page = start; page <= end; page += 1) {
     if (!visibleSet.has(page)) {
       prefetchPages.push(page)
@@ -107,7 +108,7 @@ export function computePdfRenderWindow(
       return distanceDelta
     }
     if (forward(left) !== forward(right)) {
-      return forward(left) ? -1 : 1
+      return forward(left) !== Boolean(input.backward) ? -1 : 1
     }
     return left - right
   })

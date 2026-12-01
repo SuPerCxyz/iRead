@@ -111,6 +111,7 @@ type BookFile struct {
 type BookMetadata struct {
 	Title             *string
 	Subtitle          *string
+	Description       *string
 	Language          *string
 	Publisher         *string
 	PublishedAt       *string
@@ -130,10 +131,12 @@ type BookMetadata struct {
 
 // BookSummary 是书库列表所需的联表投影。
 type BookSummary struct {
-	BookID            string
-	DisplayTitle      string
-	Format            string
-	Status            string
+	BookID       string
+	DisplayTitle string
+	Format       string
+	Status       string
+	Favorite     bool
+	BookCompletion
 	IndexVersion      int64
 	ByteSize          int64
 	Authors           []string
@@ -160,6 +163,7 @@ type BookListQuery struct {
 	CollectionID      string
 	Scope             string
 	Series            string
+	FavoritesOnly     bool
 	Sort              string
 	HasCursor         bool
 	CursorKey         string
@@ -182,18 +186,17 @@ const uploadIntentColumns = `id, client_upload_id, file_name, expected_size, byt
 	duplicate_of_book_id, task_id, error_code, error_message, error_reason,
 	error_retryable, created_at, updated_at, expires_at`
 
+const bookFavoriteExpr = `EXISTS (SELECT 1 FROM book_favorites bf WHERE bf.book_id = b.id)`
+
 const bookSummaryColumns = `b.id, b.display_title, b.format, b.status, b.index_version,
 	b.created_at, b.updated_at, f.byte_size, COALESCE(m.authors_json, '[]'),
-	m.cover_resource_id, rp.progress_percent, rp.updated_at`
+	m.cover_resource_id, rp.progress_percent, rp.updated_at, ` + bookFavoriteExpr + `, ` + finishedExpr + `, ` + manuallyFinishedExpr
 
-// finishedExpr 判定 finished：进度 >=99.5，或 PDF/漫画 locator 到达 pageCount。
-// pageCount 缺失/为 0 时只使用百分比阈值（README 记录该语义）。
-const finishedExpr = `(rp.progress_percent >= 99.5 OR (
-	m.page_count IS NOT NULL AND m.page_count > 0
-	AND rp.locator_type IN ('pdf-page', 'comic-page')
-	AND typeof(json_extract(rp.locator_payload, '$.page')) = 'integer'
-	AND json_extract(rp.locator_payload, '$.page') >= m.page_count
-))`
+const bookSummaryFrom = `
+	FROM books b
+	JOIN book_files f ON f.book_id = b.id
+	LEFT JOIN book_metadata m ON m.book_id = b.id
+	LEFT JOIN reading_progress rp ON rp.book_id = b.id`
 
 func dbTime(value time.Time) string {
 	return value.UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
@@ -839,12 +842,7 @@ func (s *Store) ListBooks(ctx context.Context, query BookListQuery) (BookListRes
 		orderBy = ` ORDER BY julianday(b.updated_at) DESC, b.id DESC`
 	}
 
-	const baseFrom = `
-		FROM books b
-		JOIN book_files f ON f.book_id = b.id
-		LEFT JOIN book_metadata m ON m.book_id = b.id
-		LEFT JOIN reading_progress rp ON rp.book_id = b.id`
-	sqlQuery := `SELECT ` + bookSummaryColumns + baseFrom + `
+	sqlQuery := `SELECT ` + bookSummaryColumns + bookSummaryFrom + `
 		WHERE 1 = 1` + where + cursorWhere + orderBy + ` LIMIT ?`
 	args = append(args, query.Limit+1)
 
@@ -873,7 +871,7 @@ func (s *Store) ListBooks(ctx context.Context, query BookListQuery) (BookListRes
 		result.HasMore = true
 	}
 
-	countQuery := `SELECT COUNT(*)` + baseFrom + ` WHERE 1 = 1` + where
+	countQuery := `SELECT COUNT(*)` + bookSummaryFrom + ` WHERE 1 = 1` + where
 	if err := s.db.QueryRowContext(ctx, countQuery, countArgs...).Scan(&result.Total); err != nil {
 		return BookListResult{}, fmt.Errorf("store: 统计书库失败: %w", err)
 	}
@@ -919,14 +917,10 @@ func bookListFilter(query BookListQuery) (string, []any) {
 		clauses = append(clauses, " AND trim(COALESCE(m.series, '')) = ?")
 		args = append(args, query.Series)
 	}
-	switch query.ReadingState {
-	case "unread":
-		clauses = append(clauses, " AND rp.book_id IS NULL")
-	case "reading":
-		clauses = append(clauses, " AND rp.book_id IS NOT NULL AND NOT "+finishedExpr)
-	case "finished":
-		clauses = append(clauses, " AND rp.book_id IS NOT NULL AND "+finishedExpr)
+	if query.FavoritesOnly {
+		clauses = append(clauses, " AND "+bookFavoriteExpr)
 	}
+	clauses = append(clauses, readingStateFilter(query.ReadingState))
 	return strings.Join(clauses, ""), args
 }
 
@@ -935,18 +929,19 @@ func escapeLike(value string) string {
 	return replacer.Replace(value)
 }
 
-func scanBookSummary(row libraryRowScanner) (BookSummary, error) {
+func scanBookSummary(row libraryRowScanner, extra ...any) (BookSummary, error) {
 	var summary BookSummary
 	var indexVersion int64
 	var createdAt, updatedAt, authorsJSON string
 	var coverID sql.NullString
 	var progressPercent sql.NullFloat64
 	var progressUpdatedAt sql.NullString
-	if err := row.Scan(
+	destinations := []any{
 		&summary.BookID, &summary.DisplayTitle, &summary.Format, &summary.Status,
 		&indexVersion, &createdAt, &updatedAt, &summary.ByteSize, &authorsJSON, &coverID,
-		&progressPercent, &progressUpdatedAt,
-	); err != nil {
+		&progressPercent, &progressUpdatedAt, &summary.Favorite, &summary.Finished, &summary.ManualFinished,
+	}
+	if err := row.Scan(append(destinations, extra...)...); err != nil {
 		return BookSummary{}, fmt.Errorf("store: 读取书库行失败: %w", err)
 	}
 	summary.IndexVersion = indexVersion
@@ -983,7 +978,7 @@ func (s *Store) GetBookDetail(ctx context.Context, bookID string) (BookDetail, e
 	var createdAt, updatedAt, authorsJSON string
 	var coverID sql.NullString
 	var fileCreatedAt string
-	var metadataTitle, subtitle, language, publisher, publishedAt, identifier, extractedAt sql.NullString
+	var metadataTitle, subtitle, description, language, publisher, publishedAt, identifier, extractedAt sql.NullString
 	var metadataSource, coverSource, metadataFetchedAt sql.NullString
 	var series sql.NullString
 	var seriesIndex sql.NullFloat64
@@ -999,10 +994,10 @@ func (s *Store) GetBookDetail(ctx context.Context, bookID string) (BookDetail, e
 			m.cover_resource_id,
 			f.original_file_name, f.extension, f.media_type, f.sha256, f.storage_rel_path,
 			f.created_at,
-			m.title, m.subtitle, m.language, m.publisher, m.published_at, m.identifier,
+				m.title, m.subtitle, m.description, m.language, m.publisher, m.published_at, m.identifier,
 			m.page_count, m.index_version, m.extraction_status, m.extracted_at,
 			m.series, m.series_index, m.metadata_source, m.cover_source, m.metadata_fetched_at,
-			rp.progress_percent, rp.updated_at
+			rp.progress_percent, rp.updated_at, `+bookFavoriteExpr+`, `+finishedExpr+`, `+manuallyFinishedExpr+`
 		FROM books b
 		JOIN book_files f ON f.book_id = b.id
 		LEFT JOIN book_metadata m ON m.book_id = b.id
@@ -1012,10 +1007,10 @@ func (s *Store) GetBookDetail(ctx context.Context, bookID string) (BookDetail, e
 		&createdAt, &updatedAt, &detail.ByteSize, &authorsJSON, &coverID,
 		&detail.File.OriginalFileName, &detail.File.Extension, &detail.File.MediaType,
 		&detail.File.SHA256, &detail.File.StorageRelPath, &fileCreatedAt,
-		&metadataTitle, &subtitle, &language, &publisher, &publishedAt, &identifier,
+		&metadataTitle, &subtitle, &description, &language, &publisher, &publishedAt, &identifier,
 		&pageCount, &metadataIndexVersion, &extractionStatus, &extractedAt,
 		&series, &seriesIndex, &metadataSource, &coverSource, &metadataFetchedAt,
-		&progressPercent, &progressUpdatedAt)
+		&progressPercent, &progressUpdatedAt, &detail.Favorite, &detail.Finished, &detail.ManualFinished)
 	if errors.Is(err, sql.ErrNoRows) {
 		return BookDetail{}, ErrBookNotFound
 	}
@@ -1052,6 +1047,7 @@ func (s *Store) GetBookDetail(ctx context.Context, bookID string) (BookDetail, e
 	detail.Metadata = BookMetadata{
 		Title:             stringPtr(metadataTitle),
 		Subtitle:          stringPtr(subtitle),
+		Description:       stringPtr(description),
 		Language:          stringPtr(language),
 		Publisher:         stringPtr(publisher),
 		PublishedAt:       stringPtr(publishedAt),

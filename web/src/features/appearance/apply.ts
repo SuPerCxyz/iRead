@@ -59,6 +59,13 @@ function clearCustomAccent(root: HTMLElement) {
   }
 }
 
+export function syncThemeColor(root: HTMLElement) {
+  const meta = root.ownerDocument?.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+  if (!meta) return
+  const color = root.ownerDocument.defaultView?.getComputedStyle(root).backgroundColor
+  if (color) meta.content = color
+}
+
 export function applyAppearance(
   root: HTMLElement,
   value: AppearanceValue,
@@ -100,6 +107,7 @@ export function applyAppearance(
     value.contentWidth === "auto" ? "100%" : `${value.contentWidth}%`
   root.style.setProperty("--iread-content-width", contentWidth)
   appliedCss["--iread-content-width"] = contentWidth
+  syncThemeColor(root)
 
   return appliedCss
 }

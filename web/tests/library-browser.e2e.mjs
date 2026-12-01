@@ -409,13 +409,9 @@ async function main() {
       }
       const center = (rect) => (rect.top + rect.bottom) / 2
       const items = [
+        box(".iread-library__scope"),
         box(".iread-library__search"),
-        box("#library-format"),
-        box("#library-reading-state"),
-        box("#library-sort"),
-        box(".iread-library__view-toggle"),
-        box(".iread-library__settings-button"),
-        box(".iread-library__summary"),
+        box(".iread-library__toolbar-end"),
       ].filter((rect) => rect !== null)
       return {
         topbar: box(".iread-topbar"),
@@ -423,8 +419,6 @@ async function main() {
         pageContent: box(".iread-page__content"),
         toolbar: box(".iread-library__toolbar"),
         toolbarEnd: box(".iread-library__toolbar-end"),
-        label: box(".iread-library__filters-desktop [data-slot=field-label]"),
-        summary: box(".iread-library__summary"),
         centers: items.map((rect) => center(rect)),
       }
     })
@@ -445,39 +439,26 @@ async function main() {
         layout.pageContent.top - layout.topbar.bottom <= 9,
       "页面内容应紧贴顶栏，顶部留白不超过 9px",
     )
-    assert.ok(
-      layout.label.height <= 1 && layout.label.width <= 1,
-      "桌面筛选标签应视觉隐藏",
-    )
-    assert.equal(
-      await page
-        .locator(".iread-library__filters-desktop")
-        .getByRole("combobox", { name: "格式", exact: true })
-        .count(),
-      1,
-      "视觉隐藏后筛选控件仍应保留可访问名称",
-    )
-    assert.equal(layout.centers.length, 7, "筛选行应包含全部控件")
-    assert.ok(
-      Math.max(...layout.centers) - Math.min(...layout.centers) <= 2,
-      "搜索、筛选与右侧视图控件应在同一水平基线",
-    )
-    assert.ok(
-      Math.abs(layout.summary.right - layout.toolbar.right) <= 1 &&
-        Math.abs(layout.toolbarEnd.right - layout.toolbar.right) <= 1,
-      "数量摘要应与视图控件同组并右对齐",
-    )
-    assert.equal(
-      await page.locator(".iread-library__toolbar-end .iread-library__summary").count(),
-      1,
-      "数量摘要应位于右侧操作组内",
-    )
+    const openLibraryFilters = async (targetPage) => {
+      const panel = targetPage.getByRole("dialog", { name: "筛选与排序" })
+      if (!(await panel.isVisible())) await targetPage.getByRole("button", { name: "筛选与排序" }).click()
+      await panel.waitFor()
+      return panel
+    }
+    const filterPanel = await openLibraryFilters(page)
+    await filterPanel.getByRole("combobox", { name: "格式", exact: true }).waitFor()
+    await page.keyboard.press("Escape")
+    await filterPanel.waitFor({ state: "hidden" })
+    assert.equal(layout.centers.length, 3, "同一行包含标题与数量、搜索和操作")
+    assert.ok(Math.max(...layout.centers) - Math.min(...layout.centers) <= 2)
+    assert.ok(Math.abs(layout.toolbarEnd.right - layout.toolbar.right) <= 1)
+    assert.equal(await page.locator(".iread-library__scope .iread-library__summary").count(), 1)
 
     logStep("分页、content-visibility 与 1000 本不全量挂载")
     assert.equal(
       await page.locator(".iread-book-card").count(),
-      24,
-      "初始只应挂载一页 24 本",
+      48,
+      "初始只应挂载一页 48 本",
     )
     assert.equal(
       await page.locator(".iread-book-card").first().evaluate(
@@ -486,14 +467,14 @@ async function main() {
       "auto",
       "卡片应启用 content-visibility: auto",
     )
-    await page.getByRole("button", { name: "加载更多" }).click()
+    await page.locator(".iread-library__pagination").scrollIntoViewIfNeeded()
     await waitUntil(
-      async () => (await page.locator(".iread-book-card").count()) === 48,
+      async () => (await page.locator(".iread-book-card").count()) === 96,
       "加载第二页",
     )
     assert.ok(
       (await page.locator(".iread-library__loaded").innerText()).includes(
-        "已显示 48 本 / 共 1000 本",
+        "已显示 96 本 / 共 1000 本",
       ),
       "分页计数应真实",
     )
@@ -512,8 +493,8 @@ async function main() {
       (await firstCard
         .locator(".iread-book-card__cover-link")
         .getAttribute("href")) ?? "",
-      /^\/read\//,
-      "可读图书封面应指向阅读器",
+      /^\/books\//,
+      "书库图书封面应指向详情",
     )
     assert.match(
       (await firstCard
@@ -696,26 +677,19 @@ async function main() {
     )
     const homeContinue = fallbackPage.locator(".iread-home__continue")
     assert.match(
-      (await homeContinue
-        .locator(".iread-home__continue-cover-link")
-        .getAttribute("href")) ?? "",
+      (await homeContinue.getAttribute("href")) ?? "",
       /^\/read\//,
-      "首页继续阅读封面应进入阅读器",
+      "点击首页最近阅读容器应进入阅读器",
     )
-    assert.match(
-      (await homeContinue
-        .locator(".iread-home__continue-info-link")
-        .getAttribute("href")) ?? "",
-      /^\/books\//,
-      "首页继续阅读标题应进入详情",
+    assert.equal(
+      await homeContinue.locator(".iread-home__continue-content").count(),
+      0,
+      "首页最近阅读卡不显示底部按钮",
     )
-    assert.match(
-      (await homeContinue
-        .locator(".iread-home__continue-content")
-        .getByRole("link", { name: /^继续阅读/ })
-        .getAttribute("href")) ?? "",
-      /^\/read\//,
-      "首页继续阅读按钮应进入阅读器",
+    assert.equal(
+      await homeContinue.locator(".iread-home__continue-authors").count(),
+      0,
+      "首页最近阅读卡不显示作者",
     )
     assert.equal(
       await homeCard.locator(".iread-book-card__cover-link").count(),
@@ -726,8 +700,8 @@ async function main() {
       (await homeCard
         .locator(".iread-book-card__cover-link")
         .getAttribute("href")) ?? "",
-      /^\/read\//,
-      "首页最近添加可读封面应进入阅读器",
+      /^\/books\//,
+      "首页最近添加封面应进入详情",
     )
     assert.match(
       (await homeCard
@@ -739,7 +713,7 @@ async function main() {
     await fallbackContext.close()
     contexts.splice(contexts.indexOf(fallbackContext), 1)
 
-    logStep("卡片点击矩阵：封面→阅读器，标题/信息→详情，不可读封面→详情")
+    logStep("卡片点击矩阵：书库封面和书名进入详情，整理中的图书也可查看详情")
     const linkMatrixContext = await browser.newContext({
       baseURL: BASE_URL,
       viewport: { width: 1280, height: 900 },
@@ -761,7 +735,7 @@ async function main() {
       await matrixCard
         .locator(".iread-book-card__cover-link")
         .getAttribute("aria-label"),
-      "继续阅读《Alpha 0》",
+      "《Alpha 0》封面，查看详情",
       "封面链接应有明确可访问名称",
     )
     assert.equal(
@@ -772,13 +746,13 @@ async function main() {
       "信息链接应有明确可访问名称",
     )
     await matrixCard.locator(".iread-book-card__cover-link").click()
-    await linkMatrixPage.waitForURL(`**/read/${matrixBookId}`, {
+    await linkMatrixPage.waitForURL(`**/books/${matrixBookId}`, {
       timeout: 10000,
     })
     assert.equal(
       new URL(linkMatrixPage.url()).pathname,
-      `/read/${matrixBookId}`,
-      "点击封面必须进入阅读器",
+      `/books/${matrixBookId}`,
+      "点击书库封面必须进入详情",
     )
     await linkMatrixPage.goto(url("/library?q=Alpha"), {
       waitUntil: "domcontentloaded",
@@ -955,7 +929,7 @@ async function main() {
         .click()
     }
 
-    await selectOption(page, page, "格式", "PDF")
+    await selectOption(page, await openLibraryFilters(page), "格式", "PDF")
     await waitUntil(
       async () =>
         (await page.locator(".iread-library__summary").innerText()).includes(
@@ -964,7 +938,7 @@ async function main() {
       "格式 PDF 返回 250 本",
     )
     assert.ok(page.url().includes("format=pdf"), "格式应写入 URL")
-    await selectOption(page, page, "阅读状态", "已读完")
+    await selectOption(page, await openLibraryFilters(page), "阅读状态", "已读完")
     await waitUntil(async () => {
       const text = await page.locator(".iread-library__summary").innerText()
       const match = /匹配 (\d+) 本图书/.exec(text)
@@ -996,7 +970,7 @@ async function main() {
       "清除全部筛选",
     )
 
-    await selectOption(page, page, "排序", "标题")
+    await selectOption(page, await openLibraryFilters(page), "排序", "标题")
     await waitUntil(
       async () =>
         (await page.locator(".iread-book-card__title").first().innerText()) ===
@@ -1004,19 +978,19 @@ async function main() {
       "标题排序首项为 Alpha 0",
     )
     assert.ok(page.url().includes("sort=title"), "排序应写入 URL")
-    await selectOption(page, page, "排序", "最近阅读")
+    await selectOption(page, await openLibraryFilters(page), "排序", "最近阅读")
     await waitUntil(
       async () =>
         (await page.locator(".iread-book-card__title").first().innerText()) ===
         "Alpha 0",
       "最近阅读排序首项为有进度且最新的 Alpha 0",
     )
-    await selectOption(page, page, "排序", "最近更新")
+    await selectOption(page, await openLibraryFilters(page), "排序", "最近更新")
     await waitUntil(
       async () => page.url().includes("sort=updated"),
       "最近更新排序写入 URL",
     )
-    await selectOption(page, page, "排序", "最近添加")
+    await selectOption(page, await openLibraryFilters(page), "排序", "最近添加")
 
     logStep("cursor 深链接与改筛选重置 cursor")
     const firstPage = await adminApi.get("/api/v1/books?limit=10")
@@ -1041,7 +1015,7 @@ async function main() {
           expectedSecondTitle,
       "cursor 深链接从第二页开始",
     )
-    await selectOption(page, page, "格式", "EPUB")
+    await selectOption(page, await openLibraryFilters(page), "格式", "EPUB")
     await waitUntil(async () => page.url().includes("format=epub"), "格式筛选生效")
     assert.equal(
       new URL(page.url()).searchParams.get("cursor"),
@@ -1059,25 +1033,11 @@ async function main() {
     await page
       .getByRole("heading", { level: 2, name: "书库视图" })
       .waitFor({ timeout: 15000 })
-    await waitUntil(
-      async () =>
-        (await page.locator(".iread-library-settings__status").innerText()).includes(
-          "已保存",
-        ),
-      "书库视图设置加载完成",
-    )
+    const waitSaved = () => page
+      .locator('.iread-library-settings[data-settings-status="saved"]')
+      .waitFor({ timeout: 15000 })
+    await waitSaved()
 
-    const waitSaved = async () => {
-      await waitUntil(
-        async () => {
-          const text = await page
-            .locator(".iread-library-settings__status")
-            .innerText()
-          return text.includes("已保存")
-        },
-        "设置保存完成",
-      )
-    }
     const getSettings = async () => {
       const result = await adminApi.get("/api/v1/settings/library")
       assert.equal(result.status, 200, "GET library settings 应成功")
@@ -1134,13 +1094,7 @@ async function main() {
     await page
       .getByRole("heading", { level: 2, name: "书库视图" })
       .waitFor({ timeout: 15000 })
-    await waitUntil(
-      async () =>
-        (await page.locator(".iread-library-settings__status").innerText()).includes(
-          "已保存",
-        ),
-      "重开设置页加载完成",
-    )
+    await waitSaved()
     assert.equal(
       await page.getByRole("combobox", { name: "网格列数" }).innerText(),
       "4 列",
@@ -1166,7 +1120,7 @@ async function main() {
       .getByRole("heading", { level: 1, name: "书库" })
       .waitFor({ timeout: 15000 })
     await waitUntil(
-      async () => (await page.locator(".iread-book-card").count()) === 24,
+      async () => (await page.locator(".iread-book-card").count()) === 48,
       "视图设置生效后加载书库",
     )
     assert.equal(
@@ -1351,7 +1305,7 @@ async function main() {
       .getByRole("heading", { level: 1, name: "书库" })
       .waitFor({ timeout: 15000 })
     await waitUntil(
-      async () => (await page.locator(".iread-book-card").count()) === 24,
+      async () => (await page.locator(".iread-book-card").count()) === 48,
       "刷新后重新加载书库",
     )
     await waitUntil(
@@ -1372,7 +1326,9 @@ async function main() {
       .getByRole("heading", { level: 1, name: savedTitle })
       .waitFor({ timeout: 15000 })
 
-    const detailTopbar = page.locator(".iread-book__topbar")
+    const detailTopbar = page.locator(".iread-topbar")
+    const coverActions = page.locator(".iread-book__cover-actions")
+    const detailMenu = coverActions.locator("[data-book-actions-trigger]")
     await detailTopbar.waitFor({ timeout: 10000 })
     assert.equal(
       await detailTopbar
@@ -1392,32 +1348,30 @@ async function main() {
       "旧底部返回容器应移除",
     )
     assert.equal(
-      await detailTopbar
-        .getByRole("link", { name: `下载《${savedTitle}》` })
-        .count(),
+      await detailMenu.count(),
       1,
-      "详情顶部应提供下载入口",
+      "封面下方应提供唯一更多操作",
     )
+    await detailMenu.click()
     assert.equal(
-      await detailTopbar
-        .getByRole("button", { name: `编辑《${savedTitle}》名称` })
-        .count(),
+      await page.getByRole("menuitem", { name: "修改书名", exact: true }).count(),
       1,
-      "详情顶部应提供编辑入口",
+      "更多菜单应保留编辑书名",
     )
-    const topReadLink = detailTopbar.getByRole("link", {
+    await page.keyboard.press("Escape")
+    const coverReadLink = coverActions.getByRole("link", {
       name: "继续阅读",
       exact: true,
     })
     assert.equal(
-      await topReadLink.count(),
+      await coverReadLink.count(),
       1,
-      "详情顶部应提供唯一继续阅读主按钮",
+      "封面下方应提供唯一继续阅读主按钮",
     )
     assert.match(
-      (await topReadLink.getAttribute("href")) ?? "",
+      (await coverReadLink.getAttribute("href")) ?? "",
       /^\/read\//,
-      "顶部主按钮应指向阅读器",
+      "主按钮应指向阅读器",
     )
     assert.equal(
       await page
@@ -1432,25 +1386,26 @@ async function main() {
       "可读图书不再显示已整理完成卡片",
     )
     const factLabels = await page
-      .locator(".iread-book__facts-grid dt")
+      .locator(".iread-book__metadata dt")
       .allInnerTexts()
     assert.deepEqual(
       factLabels,
-      ["文件大小", "页数", "语言", "文件名", "标识"],
-      "详情 facts 应按 canonical 顺序且不重复格式",
+      ["页数", "语言"],
+      "书籍信息应展示有效的出版事实",
     )
+    const fileFacts = page.getByRole("region", { name: "文件", exact: true })
+    assert.deepEqual(await fileFacts.locator("dt").allInnerTexts(), ["文件名", "格式", "文件大小"])
     const wideLabels = await page
       .locator(".iread-book__fact--wide dt")
       .allInnerTexts()
     assert.deepEqual(
       wideLabels,
-      ["文件名", "标识"],
-      "文件名与标识应为 wide 字段",
+      ["文件名"],
+      "文件名应为 wide 字段",
     )
+    await detailMenu.click()
     const renamedDownloadPromise = page.waitForEvent("download")
-    await detailTopbar
-      .getByRole("link", { name: `下载《${savedTitle}》` })
-      .click()
+    await page.getByRole("menuitem", { name: "下载原件", exact: true }).click()
     const renamedDownload = await renamedDownloadPromise
     assert.equal(
       renamedDownload.suggestedFilename(),
@@ -1472,7 +1427,7 @@ async function main() {
       "详情不再显示旧文案原始文件名",
     )
 
-    const factsGrid = page.locator(".iread-book__facts-grid").first()
+    const factsGrid = fileFacts.locator(".iread-book__facts-grid")
     const factColumns = async () =>
       factsGrid.evaluate(
         (node) =>
@@ -1521,19 +1476,17 @@ async function main() {
       "详情移动端不得横向溢出",
     )
     assert.equal(
-      await page.locator(".iread-book__back-label").evaluate(
-        (node) => getComputedStyle(node).display,
-      ),
-      "none",
+      await detailTopbar.getByRole("button", { name: "返回书库", exact: true }).innerText(),
+      "",
       "移动端返回按钮应图标化",
     )
+    await detailMenu.click()
     assert.equal(
-      await detailTopbar
-        .getByRole("link", { name: `下载《${savedTitle}》` })
-        .count(),
+      await page.getByRole("menuitem", { name: "下载原件", exact: true }).count(),
       1,
       "移动端下载入口保留可访问名称",
     )
+    await page.keyboard.press("Escape")
     await page.screenshot({
       path: "/tmp/opencode/iread-book-detail-390.png",
       fullPage: true,
@@ -1574,7 +1527,7 @@ async function main() {
       .waitFor({ timeout: 15000 })
     await page.getByRole("button", { name: "列表视图" }).click()
     await waitUntil(
-      async () => (await page.locator("[data-slot='item']").count()) === 24,
+      async () => (await page.locator("[data-slot='item']").count()) === 48,
       "切换列表视图",
     )
     assert.equal(
@@ -1583,11 +1536,11 @@ async function main() {
       "列表视图不渲染网格卡片",
     )
     assert.ok(
-      (await page.locator("[data-slot='item-title']").count()) === 24,
+      (await page.locator("[data-slot='item-title']").count()) === 48,
       "列表使用官方 ItemTitle",
     )
     assert.ok(
-      (await page.locator("[data-slot='item-media']").count()) === 24,
+      (await page.locator("[data-slot='item-media']").count()) === 48,
       "列表使用官方 ItemMedia",
     )
     const firstListItem = page.locator("[data-slot='item']").first()
@@ -1610,8 +1563,8 @@ async function main() {
       (await firstListItem
         .locator(".iread-book-list__cover-link")
         .getAttribute("href")) ?? "",
-      /^\/read\//,
-      "可读列表封面应进入阅读器",
+      /^\/books\//,
+      "列表封面应进入详情",
     )
     assert.match(
       (await firstListItem
@@ -1688,7 +1641,7 @@ async function main() {
           innerWidth: window.innerWidth,
           rows: items.map((item) => {
             const cover = item.querySelector(".iread-book-list__cover-cell")
-            const link = item.querySelector(".iread-book-list__link")
+            const info = item.querySelector(".iread-book-list__information")
             const actions = item.querySelector(".iread-book-list__actions")
             const format = item.querySelector(".iread-book-list__format")
             const status = item.querySelector(".iread-book-list__status")
@@ -1702,7 +1655,7 @@ async function main() {
               status !== null && getComputedStyle(status).display !== "none"
             return {
               height: rect(item).height,
-              centers: [cover, link, actions].map(center),
+              centers: [cover, info, actions].map(center),
               formatLeft: formatVisible ? rect(format).left : null,
               statusLeft: statusVisible ? rect(status).left : null,
               progressLeft:
@@ -1776,7 +1729,7 @@ async function main() {
     await page.waitForTimeout(120)
     await page.getByRole("button", { name: "网格视图" }).click()
     await waitUntil(
-      async () => (await page.locator(".iread-book-card").count()) === 24,
+      async () => (await page.locator(".iread-book-card").count()) === 48,
       "切回网格视图",
     )
     const listRestore = await getSettings()
@@ -1873,7 +1826,7 @@ async function main() {
       .getByRole("heading", { level: 1, name: "书库" })
       .waitFor({ timeout: 15000 })
     await waitUntil(
-      async () => (await equalPage.locator(".iread-book-card").count()) === 24,
+      async () => (await equalPage.locator(".iread-book-card").count()) === 48,
       "等高测试加载书库",
     )
     await waitUntil(
@@ -1902,7 +1855,7 @@ async function main() {
         .waitFor({ timeout: 15000 })
       await waitUntil(
         async () =>
-          (await equalPage.locator(".iread-book-card").count()) === 24,
+          (await equalPage.locator(".iread-book-card").count()) === 48,
         `${viewport.width} 宽度加载书库`,
       )
       await equalPage.evaluate(() => window.scrollTo(0, 0))
@@ -2006,13 +1959,7 @@ async function main() {
     await page.goto(url("/settings?group=bookshelf"), {
       waitUntil: "domcontentloaded",
     })
-    await waitUntil(
-      async () =>
-        (await page.locator(".iread-library-settings__status").innerText()).includes(
-          "已保存",
-        ),
-      "冲突测试前设置已加载",
-    )
+    await waitSaved()
     let failPut = true
     await page.route("**/api/v1/settings/library", async (route) => {
       if (route.request().method() === "PUT" && failPut) {
@@ -2079,7 +2026,7 @@ async function main() {
     )
     assert.equal(kept.value.coverRatio, "2:3")
 
-    logStep("移动端搜索、官方 Drawer、列数限制与清除筛选")
+    logStep("移动端共享搜索筛选、视图操作与列数限制")
     record = await getSettings()
     const columnsEight = {
       ...record.value,
@@ -2122,21 +2069,16 @@ async function main() {
       .waitFor({ timeout: 15000 })
     await waitUntil(
       async () =>
-        (await mobilePage.locator(".iread-book-card").count()) === 24,
+        (await mobilePage.locator(".iread-book-card").count()) === 48,
       "移动端加载书库",
     )
     assert.equal(
-      await mobilePage.getByRole("searchbox", { name: "搜索图书" }).isVisible(),
+      await mobilePage.getByRole("button", { name: "搜索图书" }).isVisible(),
       true,
-      "移动端保留搜索框",
+      "移动端顶栏保留搜索入口",
     )
-    assert.equal(
-      await mobilePage
-        .locator(".iread-library__filters-desktop")
-        .evaluate((node) => getComputedStyle(node).display),
-      "none",
-      "移动端隐藏桌面筛选控件",
-    )
+    assert.equal(await mobilePage.locator(".iread-library__toolbar-end").isVisible(), false)
+    assert.equal(await mobilePage.getByRole("button", { name: "更多书库操作" }).isVisible(), true)
     const mobileColumns = await mobilePage
       .locator(".iread-book-grid")
       .evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(" ").length)
@@ -2155,53 +2097,23 @@ async function main() {
       )) === true,
       "移动端不得横向溢出",
     )
-    const mobileToolbar = await mobilePage.evaluate(() => {
-      const box = (selector) => {
-        const rect = document.querySelector(selector).getBoundingClientRect()
-        return {
-          top: rect.top,
-          bottom: rect.bottom,
-          right: rect.right,
-        }
-      }
-      const toolbar = box(".iread-library__toolbar")
-      const filter = box(".iread-library__filter-trigger")
-      const summary = box(".iread-library__summary")
+    const mobileToolbar = await mobilePage.locator(".iread-library-topbar").evaluate((toolbar) => {
+      const box = (selector) => toolbar.querySelector(selector).getBoundingClientRect()
       return {
-        toolbarRight: toolbar.right,
-        filterCenter: (filter.top + filter.bottom) / 2,
-        summaryCenter: (summary.top + summary.bottom) / 2,
-        summaryRight: summary.right,
+        centers: [".iread-topbar__start", ".iread-library__summary", ".iread-library__search", ".iread-library__toolbar-overflow"]
+          .map(box).map((rect) => rect.top + rect.height / 2),
+        fits: toolbar.scrollWidth <= toolbar.clientWidth + 1,
       }
     })
-    assert.ok(
-      Math.abs(mobileToolbar.filterCenter - mobileToolbar.summaryCenter) <= 1,
-      "移动端筛选按钮与数量摘要应在同一水平基线",
-    )
-    assert.ok(
-      Math.abs(mobileToolbar.summaryRight - mobileToolbar.toolbarRight) <= 1,
-      "移动端数量摘要应右对齐",
-    )
+    assert.ok(mobileToolbar.fits)
+    assert.ok(Math.max(...mobileToolbar.centers) - Math.min(...mobileToolbar.centers) <= 2)
     await mobilePage.screenshot({
       path: "/tmp/opencode/iread-library-mobile-grid.png",
       fullPage: true,
     })
 
-    await mobilePage
-      .getByRole("button", { name: /筛选与视图/ })
-      .click()
-    const drawer = mobilePage.getByRole("dialog")
-    await drawer.getByText("筛选与视图", { exact: true }).waitFor({
-      timeout: 5000,
-    })
-    assert.equal(
-      await drawer
-        .locator(".iread-library-filters [data-slot=field-label]")
-        .filter({ hasText: "格式" })
-        .isVisible(),
-      true,
-      "移动端 Drawer 应保留筛选标签",
-    )
+    const mobileFilters = await openLibraryFilters(mobilePage)
+    await mobileFilters.getByRole("combobox", { name: "格式", exact: true }).waitFor()
     const mobileTopbar = await mobilePage.evaluate(() => {
       const box = (selector) => {
         const rect = document.querySelector(selector).getBoundingClientRect()
@@ -2221,8 +2133,8 @@ async function main() {
     })
     assert.equal(
       Math.round(mobileTopbar.uploadHeight),
-      44,
-      "移动端顶栏操作控件高度应为 44px",
+      40,
+      "390px 书库顶栏使用同高的图标操作控件",
     )
     assert.ok(
       Math.abs(mobileTopbar.topbarCenter - mobileTopbar.uploadCenter) <= 1,
@@ -2232,19 +2144,20 @@ async function main() {
       path: "/tmp/opencode/iread-library-mobile-drawer.png",
       fullPage: true,
     })
-    await selectOption(mobilePage, drawer, "格式", "EPUB")
-    await selectOption(mobilePage, drawer, "阅读状态", "未读")
-    await selectOption(mobilePage, drawer, "排序", "标题")
-    await drawer.getByRole("button", { name: "应用筛选" }).click()
-    await drawer.waitFor({ state: "hidden", timeout: 5000 })
+    await selectOption(mobilePage, mobileFilters, "格式", "EPUB")
+    await selectOption(mobilePage, mobileFilters, "阅读状态", "未读")
+    await selectOption(mobilePage, mobileFilters, "排序", "标题")
+    await mobileFilters.getByRole("button", { name: "应用筛选" }).click()
+    await mobileFilters.waitFor({ state: "hidden", timeout: 5000 })
     await waitUntil(
       async () =>
         mobilePage.url().includes("format=epub") &&
         mobilePage.url().includes("readingState=unread") &&
         mobilePage.url().includes("sort=title"),
-      "Drawer 应用筛选写入 URL",
+      "移动端应用筛选写入 URL",
     )
-    const mobileChips = await mobilePage
+    await openLibraryFilters(mobilePage)
+    const mobileChips = await mobileFilters
       .locator(".iread-library__active-filter")
       .allInnerTexts()
     assert.ok(mobileChips.some((text) => text.includes("格式：EPUB")))
@@ -2259,15 +2172,11 @@ async function main() {
       "移动端清除筛选恢复 URL",
     )
 
-    await mobilePage
-      .getByRole("button", { name: /筛选与视图/ })
-      .click()
-    const drawer2 = mobilePage.getByRole("dialog")
-    await selectOption(mobilePage, drawer2, "视图模式", "列表")
-    await drawer2.getByRole("button", { name: "应用筛选" }).click()
+    await mobilePage.getByRole("button", { name: "更多书库操作" }).click()
+    await mobilePage.getByRole("menuitemradio", { name: "列表视图" }).click()
     await waitUntil(
       async () =>
-        (await mobilePage.locator("[data-slot='item']").count()) === 24,
+        (await mobilePage.locator("[data-slot='item']").count()) === 48,
       "移动端切到列表视图",
     )
     const mobileListItem = mobilePage.locator("[data-slot='item']").first()
@@ -2303,14 +2212,10 @@ async function main() {
         "移动端隐藏格式列",
       )
     }
-    await mobilePage
-      .getByRole("button", { name: /筛选与视图/ })
-      .click()
-    const drawer3 = mobilePage.getByRole("dialog")
-    await selectOption(mobilePage, drawer3, "视图模式", "网格")
-    await drawer3.getByRole("button", { name: "应用筛选" }).click()
+    await mobilePage.getByRole("button", { name: "更多书库操作" }).click()
+    await mobilePage.getByRole("menuitemradio", { name: "网格视图" }).click()
     await waitUntil(
-      async () => (await mobilePage.locator(".iread-book-card").count()) === 24,
+      async () => (await mobilePage.locator(".iread-book-card").count()) === 48,
       "移动端切回网格视图",
     )
 
@@ -2371,7 +2276,7 @@ async function main() {
       .getByRole("heading", { level: 1, name: "书库" })
       .waitFor({ timeout: 15000 })
     await waitUntil(
-      async () => (await totalNullPage.locator(".iread-book-card").count()) === 24,
+      async () => (await totalNullPage.locator(".iread-book-card").count()) === 48,
       "total=null 仍展示结果",
     )
     assert.equal(
@@ -2419,12 +2324,12 @@ async function main() {
       .getByRole("heading", { level: 1, name: "书库" })
       .waitFor({ timeout: 15000 })
     await waitUntil(
-      async () => (await page.locator(".iread-book-card").count()) === 24,
+      async () => (await page.locator(".iread-book-card").count()) === 48,
       "返回测试前加载",
     )
-    await page.getByRole("button", { name: "加载更多" }).click()
+    await page.locator(".iread-library__pagination").scrollIntoViewIfNeeded()
     await waitUntil(
-      async () => (await page.locator(".iread-book-card").count()) === 48,
+      async () => (await page.locator(".iread-book-card").count()) === 96,
       "返回测试前加载第二页",
     )
     await page.evaluate(() => window.scrollTo(0, 700))

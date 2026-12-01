@@ -17,7 +17,8 @@ import {
   type PdfMountOptions,
   type PdfReaderEngineOptions,
 } from "../pdf"
-import type { ReaderLocation, ReaderManifest } from "../types"
+import type { ReadingCoverageSample } from "../reading-tools"
+import type { ReaderFormat, ReaderLocation, ReaderManifest } from "../types"
 
 /**
  * 格式引擎适配器接口。共享 Shell 只依赖这些方法，
@@ -47,6 +48,10 @@ export type ReaderEngineResult =
   | { ok: true }
   | { ok: false; reason: string; retryable: boolean }
 
+export interface ReaderMountOptions extends PdfMountOptions {
+  fromStart?: boolean
+}
+
 export interface ReaderEngine {
   readonly format: BookFormat
   readonly capabilities: ReaderCapabilities
@@ -54,12 +59,14 @@ export interface ReaderEngine {
     host: HTMLElement,
     manifest: ReaderManifest,
     signal: AbortSignal,
-    options?: PdfMountOptions,
+    options?: ReaderMountOptions,
   ): Promise<void>
   unmount(): void
   restore(location: ReaderLocation): Promise<ReaderEngineResult>
   navigateTo(location: ReaderLocation): Promise<ReaderEngineResult>
   advance(direction: "previous" | "next"): Promise<ReaderEngineResult>
+  getLocation?(): ReaderLocation | null
+  getReadingCoverageSample?(): ReadingCoverageSample | null
   subscribeLocation(listener: (location: ReaderLocation) => void): () => void
   handleViewportChange(metrics: ReaderViewportMetrics): void
   dispose(): void
@@ -77,7 +84,7 @@ export interface ReaderEngine {
   scrollBy?(delta: number): Promise<ReaderEngineResult>
 }
 
-const UNAVAILABLE_REASONS: Record<BookFormat, string> = {
+const UNAVAILABLE_REASONS: Record<ReaderFormat, string> = {
   epub: "EPUB 阅读引擎当前不可用。",
   pdf: "PDF 阅读引擎当前不可用。",
   cbz: "漫画阅读引擎当前不可用。",
@@ -121,7 +128,7 @@ export function createComicReaderEngine(
 }
 
 export function createReaderEngine(
-  format: BookFormat,
+  format: ReaderFormat,
   options?: ReaderEngineOptions,
 ): ReaderEngine {
   if (format === "epub") {
@@ -151,6 +158,6 @@ export function isComicReaderEngine(
   return engine instanceof ComicReaderEngine
 }
 
-export function readerEngineUnavailableMessage(format: BookFormat): string {
+export function readerEngineUnavailableMessage(format: ReaderFormat): string {
   return UNAVAILABLE_REASONS[format]
 }

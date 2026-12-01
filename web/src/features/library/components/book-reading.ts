@@ -34,6 +34,16 @@ const UNAVAILABLE_COPY: Record<string, ReadingUnavailableCopy> = {
     description: "整理过程中出现错误，原件已保留。",
     retryable: true,
   },
+  document_preview_failed: {
+    title: "文档预览生成失败",
+    description: "可重试生成预览或下载原件。",
+    retryable: true,
+  },
+  document_preview_too_large: {
+    title: "文档超过预览大小限制",
+    description: "可下载原件查看。",
+    retryable: false,
+  },
   drm_protected: {
     title: "受 DRM 保护",
     description: "这本书受 DRM 保护，原件已保留，但当前无法阅读。",
@@ -80,6 +90,7 @@ export type ReadingEntry =
       description: string
     }
   | { kind: "indexing" }
+  | { kind: "previewable" }
   | { kind: "unavailable"; copy: ReadingUnavailableCopy }
 
 /**
@@ -103,6 +114,7 @@ export function readingEntryFor(book: {
             )}。`,
     }
   }
+  if (book.readingCapabilities.canPreview) return { kind: "previewable" }
   if (book.status === "indexing") {
     return { kind: "indexing" }
   }

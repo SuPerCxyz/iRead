@@ -20,6 +20,11 @@ export const READER_LOCATOR_TYPES = [
 export type ReaderLocatorType = (typeof READER_LOCATOR_TYPES)[number]
 
 export const READER_FORMATS = ["epub", "pdf", "cbz", "cbr"] as const
+export type ReaderFormat = (typeof READER_FORMATS)[number]
+
+export function isReaderFormat(value: unknown): value is ReaderFormat {
+  return typeof value === "string" && (READER_FORMATS as readonly string[]).includes(value)
+}
 
 export interface EpubTextQuote {
   exact: string
@@ -197,6 +202,7 @@ interface ReaderProgressMeta {
   format: BookFormat
   updatedAt: string
   revision: string
+  restartRevision?: string
 }
 
 export type ReaderProgress = ReaderProgressMeta & ReaderLocation
@@ -360,12 +366,12 @@ function readRevision(
   protocolError(`服务器返回的${label}无效。`)
 }
 
-function readFormat(record: Record<string, unknown>): BookFormat {
+function readFormat(record: Record<string, unknown>): ReaderFormat {
   const format = readString(record, "format", "书籍格式")
-  if (!(READER_FORMATS as readonly string[]).includes(format)) {
+  if (!isReaderFormat(format)) {
     protocolError("服务器返回的书籍格式不受支持。")
   }
-  return format as BookFormat
+  return format
 }
 
 export function isReaderLocatorType(
@@ -675,6 +681,9 @@ export function parseReaderProgress(value: unknown): ReaderProgress {
     format: readFormat(record),
     updatedAt: readString(record, "updatedAt", "进度更新时间"),
     revision: readRevision(record, "revision", "进度修订号"),
+    ...(record.restartRevision === undefined ? {} : {
+      restartRevision: readRevision(record, "restartRevision", "重读起点修订号"),
+    }),
   }
   return { ...meta, ...location }
 }

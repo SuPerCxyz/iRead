@@ -7,8 +7,9 @@ import { fetchShelves } from "./api"
 import { libraryQueryKeys } from "../query-keys"
 
 /** localStorage 键：分组折叠状态只保存在本机。 */
-export const SHELF_GROUP_STATE_KEY = "iread.library.shelfGroups.v1"
-export const SHELF_GROUP_STATE_VERSION = 1
+export const SHELF_GROUP_STATE_KEY = "iread.library.shelfGroups.v2"
+export const SHELF_GROUP_STATE_VERSION = 2
+const LEGACY_SHELF_GROUP_STATE_KEY = "iread.library.shelfGroups.v1"
 
 export interface ShelfGroupState {
   system: boolean
@@ -17,9 +18,9 @@ export interface ShelfGroupState {
 }
 
 const DEFAULT_GROUP_STATE: ShelfGroupState = {
-  system: true,
+  system: false,
   collections: true,
-  series: true,
+  series: false,
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -36,7 +37,7 @@ export function parseShelfGroupState(raw: string | null): ShelfGroupState {
   } catch {
     return DEFAULT_GROUP_STATE
   }
-  if (!isRecord(parsed) || parsed.version !== SHELF_GROUP_STATE_VERSION) {
+  if (!isRecord(parsed) || (parsed.version !== SHELF_GROUP_STATE_VERSION && parsed.version !== 1)) {
     return DEFAULT_GROUP_STATE
   }
   const groups = parsed.groups
@@ -47,6 +48,10 @@ export function parseShelfGroupState(raw: string | null): ShelfGroupState {
     typeof groups[key] === "boolean"
       ? (groups[key] as boolean)
       : DEFAULT_GROUP_STATE[key]
+  if (parsed.version === 1) {
+    // 旧版会自动写入默认展开状态，升级时只沿用手动书架的状态。
+    return { ...DEFAULT_GROUP_STATE, collections: read("collections") }
+  }
   return {
     system: read("system"),
     collections: read("collections"),
@@ -63,7 +68,10 @@ function readGroupState(): ShelfGroupState {
     return DEFAULT_GROUP_STATE
   }
   try {
-    return parseShelfGroupState(window.localStorage.getItem(SHELF_GROUP_STATE_KEY))
+    return parseShelfGroupState(
+      window.localStorage.getItem(SHELF_GROUP_STATE_KEY) ??
+        window.localStorage.getItem(LEGACY_SHELF_GROUP_STATE_KEY),
+    )
   } catch {
     return DEFAULT_GROUP_STATE
   }

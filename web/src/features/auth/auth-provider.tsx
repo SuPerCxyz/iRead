@@ -13,6 +13,13 @@ import {
   clearCsrfToken,
   subscribeUnauthorized,
 } from "@/lib/api"
+import {
+  allowOfflineAccess,
+  captureOfflineAccess,
+  isOfflineNetworkError,
+  offlineGeneration,
+  revokeOfflineAccess,
+} from "@/features/offline/access"
 
 import { getAuthStatus, loginAdmin, logoutAdmin, setupAdmin } from "./api"
 import {
@@ -30,7 +37,7 @@ function asApiError(error: unknown): ApiError {
   }
   return new ApiError(
     0,
-    "network_error",
+    "auth_state_error",
     "无法连接本机服务，请确认服务已启动后重试。",
     "",
     {},
@@ -52,6 +59,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const authEpochRef = useRef(0)
   const authenticatedRef = useRef(false)
   const devNoAuthRef = useRef(false)
+  const loggingOutRef = useRef(false)
 
   useEffect(() => {
     mountedRef.current = true
@@ -64,7 +72,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     phaseRef.current = phase
   }, [phase])
 
-  const applyStatus = useCallback((next: AuthContextValue["status"]): void => {
+  const applyStatus = useCallback((next: AuthContextValue["status"], offlineRequest: ReturnType<typeof captureOfflineAccess>): void => {
     if (next === null) {
       return
     }
@@ -72,6 +80,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const wasAuthenticated = authenticatedRef.current
     devNoAuthRef.current = devNoAuth
     authenticatedRef.current = devNoAuth || next.authenticated
+    if (!devNoAuth && next.authenticated) {
+      if (!loggingOutRef.current) allowOfflineAccess(offlineRequest)
+    } else {
+      revokeOfflineAccess()
+    }
     setStatus(next)
     setPhase(resolveAuthPhase(next))
     // 会话在后台失效（例如状态接口直接返回未登录）时同样清理本机可读数据。
@@ -81,12 +94,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const refresh = useCallback(async (): Promise<void> => {
+  const refresh = useCallback(async ({ background = false } = {}): Promise<void> => {
     // 开发无密码模式不维护会话，也不因 401/重试反复刷新认证状态。
     if (devNoAuthRef.current) {
       return
     }
     const version = authEpochRef.current
+    const offlineRequest = captureOfflineAccess()
     if (
       refreshPromiseRef.current !== null &&
       refreshVersionRef.current === version
@@ -95,11 +109,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     const startPhase = phaseRef.current
-    if (startPhase === "error" || startPhase === "loading") {
+    if (!background && (startPhase === "error" || startPhase === "loading")) {
       setPhase("loading")
     }
     const promise = (async () => {
-      setError(null)
+      if (!background) setError(null)
       try {
         const next = await getAuthStatus()
         if (!mountedRef.current) {
@@ -109,7 +123,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (version !== authEpochRef.current) {
           return
         }
-        applyStatus(next)
+        setError(null)
+        applyStatus(next, offlineRequest)
       } catch (caught) {
         if (!mountedRef.current) {
           return
@@ -117,7 +132,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (version !== authEpochRef.current) {
           return
         }
-        setError(asApiError(caught))
+        const failure = asApiError(caught)
+        if (failure.status === 401) revokeOfflineAccess()
+        setError(failure)
         setPhase("error")
       }
     })()
@@ -141,15 +158,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const handleOnline = () => {
       if (phaseRef.current === "error") {
-        void refresh()
+        void refresh({ background: true })
       }
     }
     window.addEventListener("online", handleOnline)
-    return () => window.removeEventListener("online", handleOnline)
+    const verifyOffline = () => { void refresh() }
+    window.addEventListener("offline", verifyOffline)
+    return () => {
+      window.removeEventListener("online", handleOnline)
+      window.removeEventListener("offline", verifyOffline)
+    }
   }, [refresh])
+
+  const canReconnect = phase === "error" && isOfflineNetworkError(error)
+  useEffect(() => {
+    if (!canReconnect) return
+    const retry = () => {
+      if (navigator.onLine && document.visibilityState === "visible" && offlineGeneration()) {
+        void refresh({ background: true })
+      }
+    }
+    // 服务器或代理恢复时不一定会触发浏览器 online 事件。
+    const timer = window.setInterval(retry, 8000)
+    document.addEventListener("visibilitychange", retry)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", retry)
+    }
+  }, [canReconnect, refresh])
 
   useEffect(() => {
     return subscribeUnauthorized(() => {
+      revokeOfflineAccess()
       // 开发模式 API 不依赖会话；即使收到 401 也不切回登录页。
       if (devNoAuthRef.current) {
         return
@@ -174,11 +214,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (password: string, setupToken?: string): Promise<void> => {
       setBusy(true)
       setError(null)
+      const offlineRequest = captureOfflineAccess()
       try {
         const next = await setupAdmin(password, setupToken)
         authEpochRef.current += 1
         queryClient.clear()
-        applyStatus(next)
+        applyStatus(next, offlineRequest)
         setNotice(null)
       } catch (caught) {
         const apiError = asApiError(caught)
@@ -200,11 +241,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (password: string): Promise<void> => {
       setBusy(true)
       setError(null)
+      const offlineRequest = captureOfflineAccess()
       try {
         const next = await loginAdmin(password)
         authEpochRef.current += 1
         queryClient.clear()
-        applyStatus(next)
+        applyStatus(next, offlineRequest)
         setNotice(null)
       } catch (caught) {
         const apiError = asApiError(caught)
@@ -223,6 +265,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
 
   const logout = useCallback(async (): Promise<void> => {
+    loggingOutRef.current = true
+    revokeOfflineAccess()
     // 开发模式没有登录会话：只清理可重建的本机缓存，不调用 logout 接口，
     // 也不刷新认证状态或切换登录页。
     if (devNoAuthRef.current) {
@@ -231,9 +275,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (mountedRef.current) {
         setNotice("开发模式无需登录。")
       }
+      loggingOutRef.current = false
       return
     }
 
+    authEpochRef.current += 1
     setBusy(true)
     setError(null)
     let failure: ApiError | null = null
@@ -265,6 +311,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         ? null
         : "已在本机退出，但未能通知服务器；请重新登录。",
     )
+    loggingOutRef.current = false
 
     if (failure === null) {
       await refresh()

@@ -203,6 +203,97 @@ func TestMigrationsAreIdempotentAcrossReopen(t *testing.T) {
 	}
 }
 
+func TestReadingClosesMigrationKeepsExistingProgress(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "iread.db")
+	before := rawTestDB(t, path)
+	ctx := context.Background()
+	files, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := fstest.MapFS{}
+	for _, file := range files {
+		if file >= "migrations/0011" {
+			continue
+		}
+		content, err := fs.ReadFile(migrationFiles, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy[file] = &fstest.MapFile{Data: content}
+	}
+	if err := migrateFS(ctx, before, legacy); err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("e", 32)
+	insertBook(t, before, id)
+	const locator = `{"cfi":"epubcfi(/6/2)"}`
+	mustExec(t, before, `INSERT INTO reading_progress (
+		book_id, file_version, format, locator_type, locator_payload, progress_percent, client_mutation_id, revision, updated_at
+	) VALUES (?, ?, 'epub', 'epub-cfi', ?, 25, 'recorded-before-upgrade', 3, ?)`, id, strings.Repeat("a", 64), locator, testTimestamp)
+	if err := before.Close(); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = upgraded.Close() })
+	progress, err := upgraded.GetReadingProgress(ctx, id)
+	if err != nil || progress == nil || progress.Revision != 3 || string(progress.LocatorPayload) != locator {
+		t.Fatalf("expected an unchanged position, got %+v, %v", progress, err)
+	}
+	if countRows(t, upgraded.db, "reading_closes") != 0 || migrationCount(t, upgraded.db) != expectedMigrationCount(t) {
+		t.Fatal("upgrade did not add an initially empty last-close table")
+	}
+}
+
+func TestBookDetailsMigrationPreservesManualFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "iread.db")
+	legacy := rawTestDB(t, path)
+	ctx := t.Context()
+	files, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	phase13 := fstest.MapFS{}
+	for _, file := range files {
+		if file >= "migrations/0014" {
+			continue
+		}
+		content, err := fs.ReadFile(migrationFiles, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		phase13[file] = &fstest.MapFile{Data: content}
+	}
+	if err := migrateFS(ctx, legacy, phase13); err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("d", 32)
+	insertBook(t, legacy, id)
+	mustExec(t, legacy, `INSERT INTO book_manual_metadata_fields (book_id, field) VALUES (?, 'subtitle'), (?, 'authors')`, id, id)
+	if err := migrateFS(ctx, legacy, migrationFiles); err != nil {
+		t.Fatal(err)
+	}
+	var fields string
+	if err := legacy.QueryRow(`SELECT group_concat(field, ',') FROM
+		(SELECT field FROM book_manual_metadata_fields WHERE book_id = ? ORDER BY field)`, id).Scan(&fields); err != nil || fields != "authors,subtitle" {
+		t.Fatalf("old manual fields = %q, %v", fields, err)
+	}
+	if countRows(t, legacy, "book_reviews") != 0 || !indexExists(t, legacy, "idx_reading_sessions_book_ended") {
+		t.Fatal("new review and log schema mismatch")
+	}
+	mustExec(t, legacy, `INSERT INTO book_manual_metadata_fields (book_id, field) VALUES (?, 'description')`, id)
+	expectExecError(t, legacy, `INSERT INTO book_manual_metadata_fields (book_id, field) VALUES (?, 'description')`, id)
+	expectExecError(t, legacy, `INSERT INTO book_manual_metadata_fields (book_id, field) VALUES (?, 'description')`, strings.Repeat("e", 32))
+	mustExec(t, legacy, `INSERT INTO book_reviews (book_id, rating, review) VALUES (?, 5, '复核样本')`, id)
+	mustExec(t, legacy, `DELETE FROM books WHERE id = ?`, id)
+	if countRows(t, legacy, "book_manual_metadata_fields") != 0 || countRows(t, legacy, "book_reviews") != 0 {
+		t.Fatal("book removal must cascade to the preserved fields and reviews")
+	}
+}
+
 // TestMigrationFailureRollsBackWholeScript 验证单个迁移文件内的多条语句同事务回滚。
 func TestMigrationFailureRollsBackWholeScript(t *testing.T) {
 	databasePath := filepath.Join(t.TempDir(), "iread.db")

@@ -24,15 +24,16 @@ type BookCursor struct {
 
 // BookListParams 是书库列表参数。
 type BookListParams struct {
-	Query        string
-	Format       string
-	ReadingState string
-	CollectionID string
-	Scope        string
-	Series       string
-	Sort         string
-	Cursor       *BookCursor
-	Limit        int
+	Query         string
+	Format        string
+	ReadingState  string
+	CollectionID  string
+	Scope         string
+	Series        string
+	FavoritesOnly bool
+	Sort          string
+	Cursor        *BookCursor
+	Limit         int
 }
 
 // BookListItem 是书库列表项：在列表投影上补充书库卡片需要的元数据。
@@ -63,26 +64,24 @@ func (s *Service) ListBooks(ctx context.Context, params BookListParams) (BookLis
 	}
 	format := strings.ToLower(strings.TrimSpace(params.Format))
 	if format != "" {
-		switch format {
-		case formats.FormatEPUB, formats.FormatPDF, formats.FormatCBZ, formats.FormatCBR:
-		default:
+		canonical, valid := formats.FormatForExtension(format)
+		if !valid || strings.HasPrefix(format, ".") {
 			return BookListPage{}, newError(400, "invalid_request", "format 不受支持")
 		}
+		format = canonical
 	}
 	readingState := strings.ToLower(strings.TrimSpace(params.ReadingState))
-	switch readingState {
-	case "", "unread", "reading", "finished":
-	default:
+	if readingState != "" && !store.ReadingStateValid(readingState) {
 		return BookListPage{}, newError(400, "invalid_request", "readingState 仅支持 unread/reading/finished")
 	}
 	collectionID := strings.TrimSpace(params.CollectionID)
 	if collectionID != "" {
 		if !validOpaqueID(collectionID) {
-			return BookListPage{}, newError(404, "not_found", "收藏不存在")
+			return BookListPage{}, newError(404, "not_found", "书架不存在")
 		}
 		if _, err := s.store.GetCollection(ctx, collectionID); err != nil {
 			if errors.Is(err, store.ErrCollectionNotFound) {
-				return BookListPage{}, newError(404, "not_found", "收藏不存在")
+				return BookListPage{}, newError(404, "not_found", "书架不存在")
 			}
 			s.logger.Error("读取收藏失败", "collectionId", collectionID, "error", err)
 			return BookListPage{}, newError(500, "internal_error", "服务器内部错误")
@@ -107,15 +106,16 @@ func (s *Service) ListBooks(ctx context.Context, params BookListParams) (BookLis
 	}
 
 	queryParams := store.BookListQuery{
-		Query:        query,
-		Format:       format,
-		ReadingState: readingState,
-		CollectionID: collectionID,
-		Scope:        scope,
-		Series:       series,
-		Sort:         sortOrder,
-		Limit:        params.Limit,
-		Now:          s.clock(),
+		Query:         query,
+		Format:        format,
+		ReadingState:  readingState,
+		CollectionID:  collectionID,
+		Scope:         scope,
+		Series:        series,
+		FavoritesOnly: params.FavoritesOnly,
+		Sort:          sortOrder,
+		Limit:         params.Limit,
+		Now:           s.clock(),
 	}
 	if params.Cursor != nil {
 		if !validOpaqueID(params.Cursor.ID) {

@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import type { FormEvent, RefObject } from "react"
 import {
   ArrowLeft,
@@ -8,6 +8,7 @@ import {
   ListTree,
   Maximize,
   Minimize,
+  RotateCcw,
   RotateCw,
   Search,
   Settings2,
@@ -66,18 +67,21 @@ const PDF_LAYOUT_ORDER: readonly PdfLayoutMode[] = [
 interface ReaderTopToolbarProps {
   visible: boolean
   title: string
-  book: BookDetail | null
+  book: Pick<BookDetail, "status"> | null
   format: BookFormat | null
   manifest: ReaderManifest | null
   manifestPending: boolean
-  location: ReaderLocation | null
   exitLabel: string
   exitPending: boolean
   onExit: () => void
   onOpenToc: () => void
-  onOpenSettings: () => void
-  pdfSearchAvailable: boolean
-  onOpenPdfSearch: () => void
+  tocOpen: boolean
+  tocOnly?: boolean
+  onOpenSettings?: () => void
+  settingsOpen: boolean
+  searchFormat: "PDF" | "EPUB" | null
+  onOpenSearch: () => void
+  onReturnToLocation?: () => void
   tocTriggerRef: RefObject<HTMLButtonElement | null>
   settingsTriggerRef: RefObject<HTMLButtonElement | null>
   searchTriggerRef: RefObject<HTMLButtonElement | null>
@@ -93,14 +97,17 @@ export function ReaderTopToolbar({
   format,
   manifest,
   manifestPending,
-  location,
   exitLabel,
   exitPending,
   onExit,
   onOpenToc,
+  tocOpen,
+  tocOnly,
   onOpenSettings,
-  pdfSearchAvailable,
-  onOpenPdfSearch,
+  settingsOpen,
+  searchFormat,
+  onOpenSearch,
+  onReturnToLocation,
   tocTriggerRef,
   settingsTriggerRef,
   searchTriggerRef,
@@ -125,6 +132,7 @@ export function ReaderTopToolbar({
               type="button"
               variant="ghost"
               size={buttonSize}
+              className="iread-reader-shell__back-button"
               aria-label={exitLabel}
               disabled={exitPending}
               onClick={onExit}
@@ -150,7 +158,7 @@ export function ReaderTopToolbar({
             {format === null ? null : (
               <Badge variant="outline">{FORMAT_LABELS[format]}</Badge>
             )}
-            {book === null ? null : (
+            {book === null || book.status === "ready" ? null : (
               <Badge variant={BOOK_STATUS_VARIANTS[book.status]}>
                 {BOOK_STATUS_LABELS[book.status]}
               </Badge>
@@ -161,17 +169,23 @@ export function ReaderTopToolbar({
             {manifest === null && manifestPending ? (
               <Badge variant="secondary">清单加载中</Badge>
             ) : null}
-            {location !== null ? (
-              <Badge variant="outline">
-                {formatProgressPercent(location.progressPercent)}
-              </Badge>
-            ) : null}
+
           </div>
         </div>
       </div>
 
       <div className="iread-reader-shell__topbar-end">
-        {pdfSearchAvailable ? (
+        {onReturnToLocation ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button type="button" variant="ghost" size="icon" aria-label="返回原处" onClick={onReturnToLocation}>
+                <RotateCcw aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>返回原处</TooltipContent>
+          </Tooltip>
+        ) : null}
+        {searchFormat ? (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -179,14 +193,14 @@ export function ReaderTopToolbar({
                 type="button"
                 variant="ghost"
                 size="icon"
-                aria-label="搜索 PDF 内容"
-                data-reader-pdf-search-trigger
-                onClick={onOpenPdfSearch}
+                aria-label={`搜索 ${searchFormat} 内容`}
+                data-reader-pdf-search-trigger={searchFormat === "PDF" ? "" : undefined}
+                onClick={onOpenSearch}
               >
                 <Search aria-hidden="true" />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>搜索 PDF 内容（/）</TooltipContent>
+            <TooltipContent>搜索 {searchFormat} 内容（/）</TooltipContent>
           </Tooltip>
         ) : null}
 
@@ -197,16 +211,17 @@ export function ReaderTopToolbar({
               type="button"
               variant="ghost"
               size="icon"
-              aria-label="目录与书签"
+              aria-label={tocOnly ? "目录" : "目录与书签"}
+              aria-expanded={tocOpen}
               onClick={onOpenToc}
             >
               <ListTree aria-hidden="true" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>目录与书签（S）</TooltipContent>
+          <TooltipContent>{tocOnly ? "目录" : "目录、页面与书签"}（S）</TooltipContent>
         </Tooltip>
 
-        <Tooltip>
+        {onOpenSettings ? <Tooltip>
           <TooltipTrigger asChild>
             <Button
               ref={settingsTriggerRef}
@@ -214,13 +229,14 @@ export function ReaderTopToolbar({
               variant="ghost"
               size="icon"
               aria-label="阅读设置"
+              aria-expanded={settingsOpen}
               onClick={onOpenSettings}
             >
               <Settings2 aria-hidden="true" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>阅读设置</TooltipContent>
-        </Tooltip>
+        </Tooltip> : null}
 
         {canFullscreen ? (
           <Tooltip>
@@ -257,11 +273,13 @@ interface ReaderBottomToolbarProps {
   pageCount: number | null
   canNavigate: boolean
   engineReady: boolean
+  failed: boolean
   navigationUnavailableReason: string | null
   onPreviousPage: () => void
   onNextPage: () => void
   onSeekPercent: (percent: number) => void
-  onJumpToPage: (page: number) => void
+  onJumpToPage: (page: number) => Promise<boolean> | undefined
+  stageRef: RefObject<HTMLElement | null>
   pdfView: PdfViewSettings | null
   onPdfZoomIn: () => void
   onPdfZoomOut: () => void
@@ -285,11 +303,13 @@ export function ReaderBottomToolbar({
   pageCount,
   canNavigate,
   engineReady,
+  failed,
   navigationUnavailableReason,
   onPreviousPage,
   onNextPage,
   onSeekPercent,
   onJumpToPage,
+  stageRef,
   pdfView,
   onPdfZoomIn,
   onPdfZoomOut,
@@ -308,7 +328,14 @@ export function ReaderBottomToolbar({
   const buttonSize = buttonSizeForDensity(value.density)
   const [jumpValue, setJumpValue] = useState("")
   const [jumpError, setJumpError] = useState<string | null>(null)
-  const [moreOpen, setMoreOpen] = useState(false)
+  const focusStageAfterJump = useRef(false)
+  const moreTrigger = useRef<HTMLButtonElement>(null)
+  const [moreOpen, setMoreOpenState] = useState(false)
+  const moreGeneration = useRef(0)
+  const setMoreOpen = (open: boolean) => {
+    moreGeneration.current++
+    setMoreOpenState(open)
+  }
 
   const page = location === null ? null : locatorPage(location)
   const isPaged = format === "pdf" || format === "cbz" || format === "cbr"
@@ -332,8 +359,8 @@ export function ReaderBottomToolbar({
   const showMore = mobile || isPdf || jumpAvailable
   // 加载态与 ready 共用同一底栏结构：状态只附在 position 文案尾部，
   // 不新增会改变 flex 行的子项；ready 后若仍不可翻页则说明具体原因。
-  const wideStatus = !engineReady ? "正在读取…" : navigationUnavailableReason
-  const compactStatus = !engineReady ? "读取中" : navigationUnavailableReason
+  const wideStatus = failed ? "暂不可阅读" : !engineReady ? "正在读取…" : navigationUnavailableReason
+  const compactStatus = failed ? "暂不可阅读" : !engineReady ? "读取中" : navigationUnavailableReason
   const pdfControlsDisabled = !engineReady
   // ready 且可翻页后不再渲染读取状态；占位是空 span + 固定宽度，
   // 避免在 DOM/读屏里再复制一份“正在读取…”造成重复文案。
@@ -362,7 +389,7 @@ export function ReaderBottomToolbar({
     event.preventDefault()
     const target = parseJump()
     if (target !== null) {
-      onJumpToPage(target)
+      void onJumpToPage(target)?.then((ok) => { if (ok) stageRef.current?.focus({ preventScroll: true }) })
     }
   }
 
@@ -370,8 +397,12 @@ export function ReaderBottomToolbar({
     event.preventDefault()
     const target = parseJump()
     if (target !== null) {
-      onJumpToPage(target)
-      setMoreOpen(false)
+      const generation = ++moreGeneration.current
+      void onJumpToPage(target)?.then((ok) => {
+        if (!ok || generation !== moreGeneration.current) return
+        focusStageAfterJump.current = true
+        setMoreOpen(false)
+      })
     }
   }
 
@@ -380,7 +411,7 @@ export function ReaderBottomToolbar({
       className="iread-reader-shell__bottombar"
       inert={!visible}
       aria-hidden={!visible}
-      aria-busy={!engineReady}
+      aria-busy={!failed && !engineReady}
     >
       <div className="iread-reader-shell__position">
         <span className="iread-reader-shell__position-text iread-reader-shell__position-text--wide">
@@ -626,6 +657,7 @@ export function ReaderBottomToolbar({
           aria-label="更多阅读工具"
           aria-haspopup="dialog"
           aria-expanded={moreOpen}
+          ref={moreTrigger}
           data-reader-more-trigger
           onClick={() => setMoreOpen(true)}
         >
@@ -637,6 +669,13 @@ export function ReaderBottomToolbar({
         <SheetContent
           side="bottom"
           className="iread-reader-more"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            const target = focusStageAfterJump.current ? stageRef.current : moreTrigger.current
+            focusStageAfterJump.current = false
+            const visibleTarget = target?.getClientRects().length ? target : stageRef.current
+            visibleTarget?.focus({ preventScroll: true })
+          }}
           data-reader-more-menu
         >
           <SheetHeader>

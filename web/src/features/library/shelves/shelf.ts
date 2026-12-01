@@ -13,7 +13,7 @@ const SERIES_PREFIX = "series:"
 
 const COLLECTION_ID_PATTERN = /^[0-9a-fA-F]{32}$/
 
-/** 校验收藏名称：服务端 trim 后要求 1–100 个字符且不含 NUL。 */
+/** 校验书架名称：服务端 trim 后要求 1–100 个字符且不含 NUL。 */
 export function normalizeCollectionName(value: string): string | null {
   const trimmed = value.trim()
   if (trimmed.includes("\u0000")) {
@@ -28,13 +28,13 @@ export function normalizeCollectionName(value: string): string | null {
 
 export function collectionNameError(value: string): string | null {
   if (value.trim().length === 0) {
-    return "收藏名称不能为空。"
+    return "书架名称不能为空。"
   }
   if (Array.from(value.trim()).length > 100) {
-    return "收藏名称不能超过 100 个字符。"
+    return "书架名称不能超过 100 个字符。"
   }
   if (value.includes("\u0000")) {
-    return "收藏名称包含无效字符。"
+    return "书架名称包含无效字符。"
   }
   return null
 }
@@ -57,6 +57,9 @@ export function parseShelfParam(value: string | null): LibraryShelf | null {
     return null
   }
   const lower = raw.toLowerCase()
+  if (lower === "favorites") {
+    return { kind: "favorites" }
+  }
   if (lower.startsWith(SYSTEM_PREFIX)) {
     const key = raw.slice(SYSTEM_PREFIX.length).trim().toLowerCase()
     return isShelfSystemKey(key) ? { kind: "system", key } : null
@@ -87,7 +90,13 @@ export function shelfParamValue(shelf: LibraryShelf): string {
       return `${COLLECTION_PREFIX}${shelf.collectionId}`
     case "series":
       return `${SERIES_PREFIX}${shelf.name}`
+    case "favorites":
+      return "favorites"
   }
+}
+
+export function shelfHref(shelf: LibraryShelf | null): string {
+  return shelf === null ? "/library" : `/library?shelf=${encodeURIComponent(shelfParamValue(shelf))}`
 }
 
 export function sameShelf(
@@ -109,10 +118,10 @@ export function sameShelf(
   if (left.kind === "series" && right.kind === "series") {
     return left.name === right.name
   }
-  return false
+  return left.kind === "favorites" && right.kind === "favorites"
 }
 
-/** 书架标题与数量；收藏缺失时回退到 URL 标识，避免显示空白。 */
+/** 书架标题与数量；书架缺失时回退到 URL 标识，避免显示空白。 */
 export function shelfTitle(
   shelf: LibraryShelf,
   shelves: ShelvesSnapshot | undefined,
@@ -126,10 +135,12 @@ export function shelfTitle(
       const match = shelves?.collections.find(
         (item) => item.collectionId === shelf.collectionId,
       )
-      return match?.name ?? "收藏"
+      return match?.name ?? "书架"
     }
     case "series":
       return shelf.name
+    case "favorites":
+      return "收藏"
   }
 }
 
@@ -152,6 +163,8 @@ export function shelfCount(
       const match = shelves?.series.find((item) => item.name === shelf.name)
       return match?.count ?? null
     }
+    case "favorites":
+      return shelves?.favoritesCount ?? null
   }
 }
 
@@ -164,7 +177,7 @@ const SHELF_LABEL_FALLBACK: Record<ShelfSystemKey, string> = {
   metadata_missing: "元数据待完善",
 }
 
-/** 收藏多选差量：返回需要新增与移除的收藏编号。 */
+/** 书架多选差量：返回需要新增与移除的书架编号。 */
 export function collectionDiff(
   current: readonly string[],
   next: readonly string[],

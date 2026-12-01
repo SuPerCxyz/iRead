@@ -4,12 +4,14 @@ import type { ResourceKey } from "./resource-key"
  * 三层缓存预算的起点值。它们是可配置的导出常量，不是服务端设置，
  * 也不进入全局 reader / 单书 overrides 同步。
  *
- * 预算按“移动/桌面”两档；真实设备档位可在运行时用 selectCacheTier 选择。
+ * 移动和桌面各有内存预算，同一浏览器分区使用相同的持久预算。
  * L1 存网络资源字节，L2 存引擎渲染对象，L3 存可重建的持久资源。
  */
 export type CacheTier = "mobile" | "desktop"
 
 export const MiB = 1_024 * 1_024
+export const PDF_CHUNK_SIZE = 65_536
+export const READER_PERSISTENT_CACHE_MAX_BYTES = 1_024 * MiB
 
 export interface CacheLayerBudget {
   maxBytes: number
@@ -28,6 +30,13 @@ export interface ReaderCacheBudget {
   concurrency: number
 }
 
+const persistentBudget: CacheLayerBudget = {
+  maxBytes: READER_PERSISTENT_CACHE_MAX_BYTES,
+  // 1 GiB 可容纳 16,384 个 PDF 块，另外为短块和清单留出条目。
+  maxEntries: Math.ceil(READER_PERSISTENT_CACHE_MAX_BYTES / PDF_CHUNK_SIZE) + 4_096,
+  maxAgeMs: 30 * 24 * 60 * 60_000,
+}
+
 export const READER_CACHE_BUDGETS: Record<CacheTier, ReaderCacheBudget> = {
   mobile: {
     tier: "mobile",
@@ -41,11 +50,7 @@ export const READER_CACHE_BUDGETS: Record<CacheTier, ReaderCacheBudget> = {
       maxEntries: 16,
       maxAgeMs: 5 * 60_000,
     },
-    l3: {
-      maxBytes: 256 * MiB,
-      maxEntries: 1_200,
-      maxAgeMs: 30 * 24 * 60 * 60_000,
-    },
+    l3: persistentBudget,
     departureProtectionMs: 15_000,
     concurrency: 2,
   },
@@ -61,11 +66,7 @@ export const READER_CACHE_BUDGETS: Record<CacheTier, ReaderCacheBudget> = {
       maxEntries: 48,
       maxAgeMs: 5 * 60_000,
     },
-    l3: {
-      maxBytes: 1_024 * MiB,
-      maxEntries: 6_000,
-      maxAgeMs: 30 * 24 * 60 * 60_000,
-    },
+    l3: persistentBudget,
     departureProtectionMs: 30_000,
     concurrency: 4,
   },

@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom"
+import { Link, useLocation } from "react-router-dom"
 
 import { Badge } from "@/components/ui/badge"
 import {
@@ -11,13 +11,11 @@ import { Progress } from "@/components/ui/progress"
 import type { LibraryCoverRatio } from "../settings/model"
 import type { BookSummary } from "../types"
 import { FORMAT_LABELS, formatProgressPercent } from "../types"
+import type { BookActionFeedback } from "./book-action-feedback"
 import { BookActions } from "./book-actions"
-import {
-  bookAuthorsFor,
-  bookSubtitleFor,
-  readingLinkFor,
-} from "./book-info"
+import { bookAuthorsFor, bookSubtitleFor } from "./book-info"
 import { BookCover } from "./book-cover"
+import { bookDetailLink, type LibraryDetailOrigin } from "../detail-navigation"
 import { BOOK_STATUS_LABELS, BOOK_STATUS_VARIANTS } from "./book-status"
 
 interface BookListItemProps {
@@ -29,8 +27,9 @@ interface BookListItemProps {
   showSubtitle: boolean
   coverRatio: LibraryCoverRatio
   showActions?: boolean
-  showShelfAction?: boolean
-  onShelfSaved?: (message: string) => void
+  libraryDetail?: LibraryDetailOrigin
+  onAddToShelf?: (restoreFocus: (event: Event) => void) => void
+  onFeedback?: (feedback: BookActionFeedback) => void
 }
 
 export function BookListItem({
@@ -42,13 +41,14 @@ export function BookListItem({
   showSubtitle,
   coverRatio,
   showActions = false,
-  showShelfAction = false,
-  onShelfSaved,
+  libraryDetail,
+  onAddToShelf,
+  onFeedback,
 }: BookListItemProps) {
   const authors = bookAuthorsFor(book).join("、")
   const subtitle = bookSubtitleFor(book)
-  const links = readingLinkFor(book)
-  const navigationState = { from, scrollY: 0 }
+  const location = useLocation()
+  const detailLink = bookDetailLink(book.bookId, from, location.key, libraryDetail)
   const statusLabel = BOOK_STATUS_LABELS[book.status]
 
   return (
@@ -58,12 +58,7 @@ export function BookListItem({
       data-book-card={book.bookId}
     >
       <div className="iread-book-list__cover-cell">
-        <Link
-          className="iread-book-list__cover-link"
-          to={links.coverTarget}
-          state={navigationState}
-          aria-label={links.labels.cover}
-        >
+        <Link className="iread-book-list__cover-link" {...detailLink} aria-label={`《${book.title}》封面，查看详情`}>
           <ItemMedia variant="image" className="iread-book-list__cover">
             <BookCover book={book} variant="list" ratio={coverRatio} />
           </ItemMedia>
@@ -78,23 +73,20 @@ export function BookListItem({
           </span>
         ) : null}
       </div>
-      <Link
-        className="iread-book-list__link"
-        to={links.infoTarget}
-        state={navigationState}
-        aria-label={links.labels.info}
-      >
+      <div className="iread-book-list__information">
         <div className="iread-book-list__content">
           <ItemTitle className="iread-book-list__title" title={book.title}>
-            {book.title}
+            <Link className="iread-book-list__link" {...detailLink} aria-label={`查看《${book.title}》详情`}>
+              {book.title}
+            </Link>
           </ItemTitle>
-          {showSubtitle && subtitle !== null ? (
-            <ItemDescription className="iread-book-list__subtitle">
+          {showSubtitle ? (
+            <ItemDescription className="iread-book-list__subtitle" aria-hidden={subtitle === null || undefined}>
               {subtitle}
             </ItemDescription>
           ) : null}
-          {showAuthors && authors.length > 0 ? (
-            <ItemDescription className="iread-book-list__authors">
+          {showAuthors ? (
+            <ItemDescription className="iread-book-list__authors" aria-hidden={authors.length === 0 || undefined}>
               {authors}
             </ItemDescription>
           ) : null}
@@ -118,22 +110,24 @@ export function BookListItem({
                   aria-label={`${book.title} 阅读进度`}
                 />
                 <span>
-                  {formatProgressPercent(book.progress.progressPercent)}
+                  {book.finished ? "已读完" : formatProgressPercent(book.progress.progressPercent)}
                 </span>
               </>
-            ) : null}
+            ) : book.finished ? <span>已读完</span> : null}
           </div>
         ) : null}
-      </Link>
+      </div>
       {showActions ? (
         <div className="iread-book-list__actions">
           <BookActions
             book={book}
+            detailFrom={from}
+            libraryDetail={libraryDetail}
             variant="inline"
             size="icon-sm"
             iconOnly
-            showShelfAction={showShelfAction}
-            onShelfSaved={onShelfSaved}
+            onAddToShelf={onAddToShelf}
+            onFeedback={onFeedback}
           />
         </div>
       ) : null}

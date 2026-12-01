@@ -1,0 +1,126 @@
+package library
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+
+	"iread/server/internal/formats"
+	"iread/server/internal/reader/document"
+)
+
+type DocumentPreview struct {
+	BookID         string `json:"bookId"`
+	Format         string `json:"format"`
+	Kind           string `json:"kind"`
+	FileVersion    string `json:"fileVersion"`
+	PreviewVersion string `json:"previewVersion,omitempty"`
+	IndexVersion   int64  `json:"indexVersion"`
+	ByteSize       int64  `json:"byteSize,omitempty"`
+	PageCount      int    `json:"pageCount,omitempty"`
+}
+
+func (s *Service) documentPreview(ctx context.Context, bookID, originalSHA string) (DocumentPreview, *os.File, *Error) {
+	detail, apiErr := s.GetBookDetail(ctx, bookID)
+	if apiErr != nil {
+		return DocumentPreview{}, nil, apiErr
+	}
+	if !formats.IsDocument(detail.Format) {
+		return DocumentPreview{}, nil, newError(404, "not_found", "该书籍没有文档预览")
+	}
+	if originalSHA != "" && originalSHA != detail.File.SHA256 {
+		return DocumentPreview{}, nil, newError(409, "file_version_conflict", "原件版本已变化，请重新打开文档")
+	}
+	if apiErr := documentPreviewStatus(detail.Status); apiErr != nil {
+		return DocumentPreview{}, nil, apiErr
+	}
+	preview := DocumentPreview{
+		BookID:       bookID,
+		Format:       detail.Format,
+		FileVersion:  detail.File.SHA256,
+		IndexVersion: detail.IndexVersion,
+	}
+	switch detail.Format {
+	case formats.FormatMarkdown:
+		preview.Kind = "markdown"
+	case formats.FormatTXT:
+		preview.Kind = "text"
+	default:
+		file, derived, err := document.Open(s.cacheDir, bookID, detail.File.SHA256, detail.IndexVersion)
+		if err != nil {
+			return DocumentPreview{}, nil, newError(409, "document_preview_missing", "文档预览需要重新生成")
+		}
+		preview.Kind = "pdf"
+		preview.PreviewVersion = derived.SHA256
+		preview.ByteSize = derived.ByteSize
+		preview.PageCount = derived.Pages
+		return preview, file, nil
+	}
+	if detail.File.ByteSize > formats.MaxDocumentTextBytes {
+		return DocumentPreview{}, nil, newError(409, "document_preview_too_large", "文档超过预览大小限制，可下载原件")
+	}
+	return preview, nil, nil
+}
+
+func documentPreviewStatus(status string) *Error {
+	switch status {
+	case "ready":
+		return nil
+	case "error":
+		return newError(409, "document_preview_failed", "文档预览生成失败，可重试或下载原件")
+	case "unsupported":
+		return newError(409, "document_preview_too_large", "文档超过预览大小限制，可下载原件")
+	default:
+		return newError(409, "not_ready", "正在准备文档预览，请稍候")
+	}
+}
+
+func (s *Service) GetDocumentPreview(ctx context.Context, bookID string) (DocumentPreview, *Error) {
+	preview, file, apiErr := s.documentPreview(ctx, bookID, "")
+	if file != nil {
+		file.Close()
+	}
+	return preview, apiErr
+}
+
+type DocumentContent struct {
+	io.ReadSeeker
+	MediaType string
+	ETag      string
+	File      *os.File
+}
+
+// OpenDocumentPreview verifies both versions before opening any response body.
+func (s *Service) OpenDocumentPreview(ctx context.Context, bookID, originalSHA, previewSHA string) (DocumentContent, *Error) {
+	preview, file, apiErr := s.documentPreview(ctx, bookID, originalSHA)
+	if apiErr != nil {
+		return DocumentContent{}, apiErr
+	}
+	if preview.PreviewVersion != previewSHA {
+		if file != nil {
+			file.Close()
+		}
+		return DocumentContent{}, newError(409, "document_preview_changed", "文档预览已变化，请重新打开文档")
+	}
+	if file != nil {
+		return DocumentContent{ReadSeeker: file, File: file, MediaType: "application/pdf", ETag: preview.PreviewVersion}, nil
+	}
+	original, apiErr := s.OpenOriginal(ctx, bookID)
+	if apiErr != nil {
+		return DocumentContent{}, apiErr
+	}
+	defer original.File.Close()
+	if original.SHA256 != originalSHA {
+		return DocumentContent{}, newError(409, "file_version_conflict", "原件版本已变化，请重新打开文档")
+	}
+	text, err := formats.ReadDocumentText(ctx, original.File)
+	if errors.Is(err, formats.ErrDocumentTextTooLarge) {
+		return DocumentContent{}, newError(409, "document_preview_too_large", "文档超过预览大小限制，可下载原件")
+	}
+	if err != nil {
+		return DocumentContent{}, newError(409, "document_preview_failed", "文档内容无法预览，可下载原件")
+	}
+	return DocumentContent{ReadSeeker: bytes.NewReader(text), MediaType: "text/plain; charset=utf-8", ETag: original.SHA256}, nil
+}

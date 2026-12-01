@@ -1,4 +1,3 @@
-import { BookOpen } from "lucide-react"
 import { useState } from "react"
 
 import { AspectRatio } from "@/components/ui/aspect-ratio"
@@ -7,9 +6,19 @@ import type { BookSummary } from "../types"
 import { coverHrefFor } from "../types"
 
 interface BookCoverProps {
-  book: Pick<BookSummary, "title" | "cover">
+  book: Pick<BookSummary, "bookId" | "title" | "cover">
   variant: "grid" | "detail" | "list"
   ratio?: LibraryCoverRatio
+}
+
+const COVER_PALETTES = ["linen", "pine", "navy", "wine"] as const
+
+function coverPalette(bookId: string) {
+  let hash = 0
+  for (const character of bookId) {
+    hash = (hash * 31 + character.charCodeAt(0)) >>> 0
+  }
+  return COVER_PALETTES[hash % COVER_PALETTES.length]
 }
 
 function ratioNumber(
@@ -71,8 +80,8 @@ export function BookCover({
           }}
         />
       ) : (
-        <div className="iread-book-cover__fallback">
-          <BookOpen aria-hidden="true" />
+        <div className="iread-book-cover__fallback" data-cover-palette={coverPalette(book.bookId)}>
+          <span className="iread-book-cover__art" aria-hidden="true" />
           <span className="iread-book-cover__title" title={book.title}>
             {book.title}
           </span>

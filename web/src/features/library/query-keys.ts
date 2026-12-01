@@ -31,6 +31,8 @@ export const libraryQueryKeys = {
     ] as const,
   bookRoot: ["library", "book"] as const,
   book: (bookId: string) => ["library", "book", bookId] as const,
+  readingLog: (bookId: string) => ["library", "book", bookId, "reading-log"] as const,
+  relatedBooks: (bookId: string) => ["library", "related", bookId] as const,
   taskRoot: ["library", "task"] as const,
   task: (taskId: string) => ["library", "task", taskId] as const,
   shelvesRoot: ["library", "shelves"] as const,
@@ -38,4 +40,13 @@ export const libraryQueryKeys = {
   bookCollectionsRoot: ["library", "book-collections"] as const,
   bookCollections: (bookId: string) =>
     ["library", "book-collections", bookId] as const,
+}
+
+type LibraryBooksKey = ReturnType<typeof libraryQueryKeys.books>
+
+export function isLibraryFilterChange(previous: LibraryBooksKey, next: LibraryBooksKey): boolean {
+  const [, , previousSearch, previousFormat, previousState, previousSort, previousShelf, , previousLimit] = previous
+  const [, , search, format, state, sort, shelf, , limit] = next
+  return previousSearch === search && previousShelf === shelf && previousLimit === limit &&
+    (previousFormat !== format || previousState !== state || previousSort !== sort)
 }

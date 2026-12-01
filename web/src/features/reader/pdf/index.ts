@@ -18,5 +18,5 @@ export type {
   PdfViewSettings,
   PdfZoomMode,
 } from "./model"
-export type { PdfOutlineEntry } from "./outline"
+export type { PdfChapterTarget, PdfOutlineEntry } from "./outline"
 export type { PdfNetworkRequest, PdfNetworkStats } from "./range"

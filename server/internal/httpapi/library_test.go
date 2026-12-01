@@ -440,11 +440,20 @@ func TestBookListPaginationAndCursorBinding(t *testing.T) {
 	if specialPage.Meta.Total == nil || *specialPage.Meta.Total != 0 {
 		t.Fatalf("百分号应按字面搜索，total = %v", specialPage.Meta.Total)
 	}
+	office := env.upload("office.docx", []byte("office fixture"))
+	filtered := env.request(http.MethodGet, "/api/v1/books?format=docx", nil, "")
+	if filtered.Code != http.StatusOK {
+		t.Fatalf("DOCX 筛选 status = %d，body=%s", filtered.Code, filtered.Body.String())
+	}
+	books := decodeLibraryData[[]bookDTO](t, filtered)
+	if len(books) != 1 || office.BookID == nil || books[0].BookID != *office.BookID || books[0].Format != formats.FormatDOCX {
+		t.Fatalf("DOCX 筛选 = %+v", books)
+	}
 	for _, target := range []string{
 		"/api/v1/books?limit=0",
 		"/api/v1/books?limit=101",
 		"/api/v1/books?limit=abc",
-		"/api/v1/books?format=docx",
+		"/api/v1/books?format=html",
 		"/api/v1/books?readingState=bogus",
 		"/api/v1/books?unknown=1",
 		"/api/v1/books?cursor=not-base64",
@@ -532,7 +541,7 @@ func TestUploadHTTPErrors(t *testing.T) {
 	env := newLibraryHTTPEnv(t, readableTestValidator(), allowAllMiddleware, allowAllMiddleware)
 
 	badExtension := env.request(http.MethodPost, "/api/v1/uploads",
-		[]byte(`{"clientUploadId":"c1","fileName":"a.txt","byteSize":1}`), "application/json")
+		[]byte(`{"clientUploadId":"c1","fileName":"a.html","byteSize":1}`), "application/json")
 	if badExtension.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("非法扩展名 status = %d", badExtension.Code)
 	}

@@ -137,6 +137,7 @@ export class EpubResourceClient {
   private readonly bookId: string
   private readonly fileVersion: string
   private readonly cache: ReaderCacheRuntime | null
+  private readonly fetchImpl: typeof fetch
   private readonly byId = new Map<string, EpubResourceEntry>()
   private readonly byHref = new Map<string, EpubResourceEntry>()
   private readonly byLowerHref = new Map<string, EpubResourceEntry | null>()
@@ -148,11 +149,12 @@ export class EpubResourceClient {
 
   constructor(
     manifest: EpubReaderManifest,
-    options: { cache?: ReaderCacheRuntime | null } = {},
+    options: { cache?: ReaderCacheRuntime | null; fetchImpl?: typeof fetch } = {},
   ) {
     this.bookId = manifest.bookId
     this.fileVersion = manifest.fileVersion
     this.cache = options.cache ?? null
+    this.fetchImpl = options.fetchImpl ?? fetch
     for (const [resourceId, resource] of Object.entries(
       manifest.formatData.resources,
     )) {
@@ -366,7 +368,8 @@ export class EpubResourceClient {
     try {
       let response: Response
       try {
-        response = await fetch(this.urlFor(entry), {
+        const fetchImpl = this.fetchImpl
+        response = await fetchImpl(this.urlFor(entry), {
           method: "GET",
           credentials: "same-origin",
           cache: "no-store",
@@ -449,7 +452,8 @@ export class EpubResourceClient {
         : AbortSignal.any([signal, timeout.signal])
     const request = (async (): Promise<ResourcePayload> => {
       try {
-        const response = await fetch(this.urlFor(entry), {
+        const fetchImpl = this.fetchImpl
+        const response = await fetchImpl(this.urlFor(entry), {
           method: "GET",
           credentials: "same-origin",
           cache: "no-store",

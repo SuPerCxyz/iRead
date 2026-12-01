@@ -50,6 +50,7 @@ export interface ReaderProgressRevisionHint {
   bookId: string
   fileVersion: string
   revision: string
+  restartRevision?: string
   updatedAt: string
 }
 
@@ -163,6 +164,8 @@ export const localProgressRevisionStore: ProgressRevisionHintStore = {
         bookId,
         fileVersion: record.fileVersion,
         revision: record.revision,
+        ...(typeof record.restartRevision === "string" && /^\d+$/.test(record.restartRevision)
+          ? { restartRevision: record.restartRevision } : {}),
         updatedAt: record.updatedAt,
       }
     } catch {

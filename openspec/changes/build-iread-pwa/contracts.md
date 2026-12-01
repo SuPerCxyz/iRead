@@ -13,7 +13,7 @@
 | 失败 | `{"error":{"code":"稳定机器码","message":"可理解的中文","requestId":"非敏感关联ID","details":{}}}`；details仅按错误白名单返回 |
 | ID | bookId/taskId/uploadId/resourceId为不透明稳定字符串；不含宿主路径、密码或会话凭据 |
 | 版本 | schemaVersion为整数；revision/baseRevision为十进制字符串，避免JS大整数精度丢失；fileVersion为服务端验证的原件SHA-256小写十六进制 |
-| 时间 | updatedAt等为UTC的RFC3339时间；服务端提交时间用于对账，客户端时间不能单独决定胜负 |
+| 时间 | updatedAt等为UTC的RFC3339时间；进度以服务端提交时间与 revision 对账，客户端时间不能单独决定进度胜负；最后关闭按第 19 节的实际事件时间归并 |
 | 输入 | 拒绝未知字段/无效枚举/非有限数/错误版本；每个端点限定body大小，上传使用独立流式限额 |
 | 响应 | JSON明确Content-Type；受保护API使用no-store；错误不泄露SQL/堆栈/磁盘路径；不把未知API或资产404改成SPA200 |
 
@@ -25,9 +25,11 @@ JSON端点统一错误表：400 `invalid_request`，401 `unauthenticated`，403 
 
 | 方法与路径 | 输入 | 成功/失败与规则 |
 |---|---|---|
-| GET `/auth/status` | 无 | 200 `{initialized,authenticated,csrfToken,csrfExpiresAt,setupTokenRequired}`，为预认证/认证状态提供绑定上下文的CSRF令牌，不返回原始会话ID或安装令牌 |
+| GET `/auth/status` | 无 | 200 `{initialized,authenticated,csrfToken,csrfExpiresAt,setupTokenRequired,oidcEnabled?}`，为预认证或认证状态提供绑定上下文的 CSRF 令牌。已初始化、未登录且可使用配置的 OIDC 时返回 `oidcEnabled:true`。 |
 | POST `/auth/setup` | `{password}`及CSRF头；配置安装令牌时另需 `{setupToken}` 或 `X-Setup-Token` | 201完成唯一管理员初始化并返回认证状态/新csrfToken；未配置令牌时仅回环地址，配置后必须提供正确令牌（错误403 `setup_token_invalid`）；并发仅一个成功，其余409 |
 | POST `/auth/login` | `{password}`及CSRF头 | 200认证状态/新csrfToken并建立Cookie；凭据错误401、限流429；不增加用户名体系 |
+| POST `/auth/oidc/start` | `{returnTo}`、同源、预认证 Cookie 和 CSRF 头 | 发起与浏览器绑定的短时授权，返回 `data.authorizationUrl`。提供方不可用时可恢复到密码登录。 |
+| GET `/auth/oidc/callback` | 授权码及 state，携带原预认证 Cookie | 仅当一次性授权和配置的管理员身份验证通过才签发 `iread_session`，并以 303 返回安全的同源应用入口。失败提供固定提示。 |
 | POST `/auth/logout` | CSRF头 | 204；撤销会话并过期Cookie；无会话但具备有效预认证CSRF上下文时仍204 |
 
 密码采用成熟库的安全散列及独立随机salt，不在前端源码、URL、日志或本地存储中保存密码/会话Token。生产仅HTTPS，Cookie为Secure、HttpOnly、SameSite，限制Path/Domain范围；登录刷新会话标识，设置绝对/空闲到期。开发本机例外不能自动延伸成公网部署授权。初始化保护必须在首次公网暴露前完成，不能让任意访客抢先设管理员密码。
@@ -38,7 +40,7 @@ CSRF协议：客户端先GET auth/status；未登录时创建短期预认证Http
 
 资源/原件/缩略图/目录/任务/设置/进度均执行相同会话与书籍归属检查，不能依靠“URL难猜”。受保护原件不放公开静态目录。认证失败停止预取并保留待同步状态，明确引导重新登录，不把错误当空书库。
 
-主动退出清除可读正文/封面等敏感内存与本地阅读资源入口，停止会话任务；未同步进度/偏好不得冒充保存成功，可保留待同一管理员重新认证后处理的非可读同步队列。离线不创建新管理员会话，已退出或已知失效的会话不能借Shell缓存绕过登录。具体离线授权恢复须在阶段5测试，不能声称离线时服务端仍能实时校验会话。
+主动退出撤销可读正文和本机离线资源入口并停止会话任务。未同步进度及偏好保留未确认状态，可等待重新认证后处理非可读队列。离线授权只可按第 23 节打开已下载书，不能创建管理员会话，也不能把已知失效的会话当作离线有效。
 
 ## 3. 端点总表与实施阶段
 
@@ -68,17 +70,19 @@ CSRF协议：客户端先GET auth/status；未登录时创建短期预认证Http
 | 5 | GET `/cache/usage` | 服务端派生缓存用量/状态；浏览器缓存用量由本机读取再展示 |
 | 5 | POST `/cache/clear` | 仅阅读派生缓存清理，202任务结果，绝不删除原件/进度/偏好 |
 
-除`/healthz`外路径均相对`/api/v1`。原件下载与显示书名编辑已纳入本轮范围（见 4.1）；图书删除、格式转换、提取元数据编辑、上传断点续传仍不属于已确认范围。尚未实现端点不可在UI中伪装已可操作。
+除`/healthz`外路径均相对`/api/v1`。原件下载与显示书名编辑见 4.1，阶段 14 的单书手动元数据见第 18 节。图书删除、格式转换和上传断点续传仍不属于已确认范围。尚未实现端点不可在UI中伪装已可操作。
 
 ## 4. 书库查询与存储模型
 
 `GET /books`参数：`q`、`format`、`readingState`、`sort`、`cursor`、`limit`。q按标题/作者检索，format为受支持格式标识，readingState为unread/reading/finished，sort为recent-added/recent-read/title；游标必须绑定筛选/排序组合，limit有服务端上限。筛选变化重置游标，前端保留每个书库地址的滚动/搜索上下文。封面返回受限缩略图入口，不直接把原图当书架封面。
 
+首页最近阅读由第 19 节的独立查询提供。
+
 | 实体 | 最少字段与约束 |
 |---|---|
 | books | id、displayTitle、format、status、createdAt、updatedAt；status为indexing/ready/unsupported/error，不能仅凭上传HTTP成功标可读 |
 | book_files | bookId、原始文件名/扩展名、sha256、byteSize、内部存储引用、createdAt；当前每书一个原件即可，hash/大小可核验，存储引用不暴露给客户端；显示书名编辑后展示名与存储引用同步更新，sha256 不变 |
-| book_metadata | bookId、title、authors、subtitle、coverResourceId、索引版本/提取状态；提取元数据/作者编辑不纳入当前范围，显示书名由 `PATCH /books/{bookId}` 维护 |
+| book_metadata | bookId、title、authors、subtitle、coverResourceId、索引版本/提取状态；可手动维护的字段和标记见第 18 节，显示书名由 `PATCH /books/{bookId}` 维护 |
 | app_settings | group、schemaVersion、value、revision、updatedAt；每组一行，持久化默认/用户值来源可区分 |
 | book_reader_overrides | bookId、fileVersion、schemaVersion、稀疏overrides、revision、updatedAt；不拷贝全局快照 |
 | reading_progress | bookId、fileVersion、format、locatorType、locatorPayload、progressPercent、updatedAt、revision；位置与样式版本分离 |
@@ -132,6 +136,15 @@ cancel输入`{baseRevision}`；queued/running时202返回cancellationRequested=t
 Foliate必须先锁定revision、验证官方自定义chapter/resource loader和章节网络spike；若只能整体取书，则另做资源适配，不能以统一封装降低按需目标。EPUB内容在受限/隔离环境运行，应用/解析器与出版物活动内容的权限分开；WebKit若需allow-scripts，不能只看sandbox属性便声称安全。
 
 内容消息只接受指定iframe/worker实例、当前会话generation/nonce及严格类型白名单；`origin="null"`本身不构成可信身份。禁止内容读取Cookie/主DOM/任意API、任意网络和顶层导航；如需可信引擎脚本，必须验证出版物脚本无法借用其权限。恶意内容/链接/脚本测试先于EPUB接入，无法证明则阻止该加载方式。
+
+### 6.1 在线文档预览
+
+书库 `format` 新增 `md`、`txt`、`docx`、`doc`、`rtf` 与 `odt`。`.md` 和 `.markdown` 都归为 `md`，原件记录和下载继续使用实际扩展名。可预览文档通过 `readingCapabilities.canPreview` 呈现，仍按原有阅读器清单解释 EPUB、PDF、CBZ 和 CBR 的 locator、进度、书签与离线能力。
+
+| 方法与路径 | 规则 |
+| --- | --- |
+| GET `/books/{bookId}/document-preview` | 返回当前原件版本、格式、预览 `kind` 与认证 `contentHref`。Office 提供派生版本、字节数和页数。索引中、失败或派生缓存待重建返回可区分的状态。 |
+| GET/HEAD `/books/{bookId}/versions/{fileVersion}/document-preview` | 读取当前原件对应内容，Office URL 含派生版本参数。Office 使用派生 PDF 的强 ETag，支持 Range。文本以有界 UTF-8 返回。原件下载继续走 `/books/{bookId}/download`。 |
 
 ## 7. PDF原件与HTTP条件请求
 
@@ -190,7 +203,7 @@ PUT单书覆盖的精确输入为`{schemaVersion:1,fileVersion,baseRevision,over
 
 PUT progress携带baseRevision和clientMutationId。服务端原子比较；同mutationId已提交可确认已有结果，旧revision的不同意图409而非覆盖。跨端/多标签不得单凭客户端时间或更大百分比判定；故意向后阅读是合法新位置。格式/fileVersion不匹配返回422/409并要求重新加载，不能把旧位置应用到另一个原件。
 
-精确写入体为`{schemaVersion:1,fileVersion,baseRevision,clientMutationId,format,locatorType,locatorPayload,progressPercent}`，bookId取路径、updatedAt/revision由服务端生成；成功200返回`{data:进度记录}`，与GET相同。首次从无记录创建使用baseRevision="0"；GET未读书籍200返回`{data:null}`，不伪造已读百分比。除revision_conflict外，非法locator为422，原件版本失配为409 `file_version_conflict`。
+基础写入体为`{schemaVersion:1,fileVersion,baseRevision,clientMutationId,format,locatorType,locatorPayload,progressPercent}`，第 21 节增加 `restart` 和 `restartRevision`。书籍未明确重读时仍用原保存和幂等摘要。bookId取路径、updatedAt/revision由服务端生成；成功200返回`{data:进度记录}`，与GET相同。首次从无记录创建使用baseRevision="0"；GET未读书籍200返回`{data:null}`，不伪造已读百分比。除revision_conflict外，非法locator为422，原件版本失配为409 `file_version_conflict`。
 
 本地IndexedDB记录已确认快照和待同步队列，节流更新；章节切换、退出、visibilitychange/pagehide尽力立即提交，不能依赖beforeunload或承诺后台一定执行。恢复先显示可确认的最近本地位置，再与服务端对账；有冲突必须保留双方信息及明确选择，不闪回第1页。样式schema/版本单独存储，排版缓存失效不清网络资源或进度。
 
@@ -217,11 +230,11 @@ openBook异步返回会话身份；可见请求异步返回带资源描述/身�
 
 ## 11. 缓存清理、PWA与安全更新
 
-GET cache usage分别报告服务端派生字节与任务状态；浏览器仅展示可实际测得的本机资源字节/条目和估算标识，StorageManager整个origin用量不能伪装成准确阅读缓存。POST clear输入`{scope:"reading-derived"}`，只允许应用管理的派生区，202返回taskId。
+GET cache usage 报告服务端派生字节、条目和任务状态。`byKind` 由后台同一统计结果提供 `covers`、`comic`、`documents` 的 `{bytes,entries}`，无缓存时仍提供零值。总量来自相同分项。浏览器仅展示可实际测得的本机资源字节/条目和估算标识，StorageManager 整个 origin 用量不能伪装成准确阅读缓存。POST clear 输入 `{scope:"reading-derived"}`，只允许应用管理的派生区，202 返回 taskId。
 
 清理流程：冻结/取消过期预取→推进cacheGeneration→安全删除派生条目→报告部分失败/成功→重新读取用量。迟到旧任务不得重新填回被清的generation。不能清原件、进度、单书偏好或全局设置；重新阅读可按需重建。客户端资源CacheStorage/IndexedDB仅清对应资源store，不能用清整个origin数据替代。部分失败可重试，UI不虚报零用量。
 
-SW预缓存仅包含版本化Shell静态资产和本地安装图标；API、原件/章节/页面资源及所有Range请求显式绕过通用缓存。离线只承诺Shell和明确保留的有限已授权内容，不预缓存整本大书。Workbox官方媒体Range方案依赖已缓存的完整响应，并不自动提供PDF稀疏字节块缓存，因此本项目默认绕过；未来若增加部分字节持久缓存，必须独立实现与测试正确206语义。[官方说明](https://developer.chrome.com/docs/workbox/serving-cached-audio-and-video)
+SW 预缓存仅包含版本化 Shell 静态资产、本地安装图标及阅读引擎的构建依赖。认证 API、原件/章节/页面资源及线上 Range 继续绕过通用缓存。主动下载与 PDF 本地 Range 仅依第 23 节的独立书包工作。[Workbox Range 官方说明](https://developer.chrome.com/docs/workbox/serving-cached-audio-and-video)
 
 新SW进入waiting后只提示；用户阅读期间不自动skipWaiting或刷新，退出阅读且待保存状态已处理后由用户选择应用更新。页面/worker版本不一致时不能让旧缓存key污染新实现。iOS后台JS可能暂停，仅前台预取、后台尽力存位置、前台恢复；不能承诺持续后台下载。[vite-plugin-pwa更新模式](https://vite-pwa-org.netlify.app/guide/prompt-for-update.html)
 
@@ -296,8 +309,9 @@ SW预缓存仅包含版本化Shell静态资产和本地安装图标；API、原�
 - 文件名 fallback 清洗：去扩展名、`(z-library.sk, 1lib.sk, z-lib.sk)`/`(z-lib.org)` 等来源标记、前导 `\d+-` 序号、重复空白，以及仅当与 `authors` 匹配时的结尾 `(作者)`；保留书名主体与系列括号，不覆盖用户改名。
 - 外部 provider：`metadata_providers` 存 `{name,baseUrl,authHeader,authValue,enabled,priority,allowPrivate}`；`authValue` 只写不读，任何响应只返回 `hasAuthValue`，日志不记录。契约 `GET {baseUrl}/search?title=&author=&isbn=` → `{"results":[Candidate...]}`，可选 `GET {baseUrl}/isbn/{isbn}` → 单个 Candidate。默认拒绝 localhost/私网/链路本地/云元数据（含 `169.254.169.254`），只有 `allowPrivate=true` 的源才允许内网主机；封面下载必须与允许私网的源同主机才放宽，其余一律严格白名单。
 - 字段来源优先级：`GET/PUT /api/v1/metadata/field-priority` 存 `{title,author,cover,series}` 的来源顺序，仅用于候选排序配置；实际写入仍遵循“只填缺失字段”。
-- 缓存：`metadata_cache(query_key,source,response_json,fetched_at)`，默认 7 天；键只含规范化 ISBN/标题/作者与 provider 名，不含 key。缓存命中不访问网络。
+- 缓存：`metadata_cache(query_key,source,response_json,fetched_at)`，默认 7 天。内置源键沿用规范化 ISBN/标题/作者与来源名；自定义源在查询键加入 ID 与配置更新时间，来源名与对外反馈保持原值。缓存键不含地址或凭据。更新时间在每次更新时单调推进，配置变动后的下一次检索不复用旧配置结果。
 - 端点：`POST /books/{id}/metadata/refresh`（抓取并只填空字段，返回 `filledFields/coverFilled/metadataSource/coverSource/fetchedAt/failedSources/candidateCount`）、`GET /books/{id}/metadata/candidates?q=`、`POST /books/{id}/metadata/apply`（只写显式给出的字段）、`GET/POST/PUT/DELETE /api/v1/metadata-providers`（别名 `/api/v1/metadata/providers`）。
+- 阶段 15 的来源设置继续读取 `GET /api/v1/metadata-providers` 的 `{builtin,providers}`，使用原有鉴权；创建、更新、删除仍校验同源和 CSRF。`PUT` 省略 `authHeader` 时保留已有认证头，显式空字符串移除。含已配置凭据的源改动地址或认证头时，`PUT` 必须给 `authValue` 指定新值或显式发送空字符串清除；省略或 `null` 仅可在连接不变时保留原值。接口仍只返回 `hasAuthValue` 表达凭据状态。
 - 封面下载：仅 `http/https`、≤10 MiB、10 秒超时、通过 SSRF 校验、必须可解码为图片；写入与索引相同的 grid/detail 派生路径，`cover_resource_id` 仍为 `cover:<indexVersion>`，不递增 `books.index_version`，不影响阅读器 manifest 版本语义。已有封面时不再写入。
 - 失败语义：provider 全失败或无网时 `refresh` 仍返回 200，`filledFields=[]`、`failedSources` 列出实际失败源，本地元数据与 `ready` 不变；非法/被 SSRF 拒绝的 `baseUrl` 或 `coverUrl` 返回 422 `invalid_request`（`details.reason=blocked_url`）。
 
@@ -424,14 +438,14 @@ SW预缓存仅包含版本化Shell静态资产和本地安装图标；API、原�
 - `GET /api/v1/reading/stats?range=week|month|year&tz=<IANA>`，认证后返回 `{readingDays,totalSeconds,currentStreak,longestStreak,finishedBooks,inProgressBooks,byDay:[{date,seconds}],byBook:[{bookId,title,seconds}],yearGoal:null|{target,finished,percent},range,tz}`；`range` 默认 `week`，`tz` 默认 `Asia/Shanghai`，非法值分别 400。
 - 区间为本地自然周（周一 00:00）/自然月/自然年至今；`byDay` 只含区间内有会话的日期，`date` 为本地 `YYYY-MM-DD`，`seconds` 为区间内时长之和。`byBook` 按区间时长降序，最多 10 本，标题取 `books.display_title`。
 - `readingDays` 只统计区间内有正时长会话的本地日期数，不等于连续天数；`totalSeconds` 只含区间内会话。`durationSeconds=0` 的会话可保存（页数变化审计）但不计入阅读天数、时长与连续天数。`currentStreak/longestStreak` 基于全部历史会话的本地日期集合计算：今天有会话则从今天倒数，否则从昨天开始（当天结束前不中断）；`longestStreak` 取历史最长连续段。
-- `finishedBooks/inProgressBooks` 是实时书架口径（全量，不按区间）：`finished` 与内置 scope 相同的进度判定（`progressPercent >= 99.5`，或 PDF/漫画 locator 页到达 `page_count`）；`inProgress` 为有进度且未完成。
-- `yearGoal` 使用 `reading_goals` 当年目标；未设置或 `target=0` 返回 `null`。`finished` 使用 `reading_progress.updated_at` 落在当年的已完成书籍数（进度表无独立完成时间，这是本期已知近似，README 与契约同时说明）；`percent` 四舍五入为整数，可能超过 100。
-- 历史统计不补：升级前的阅读行为没有会话行，因此不计入任何时长/连续天数。
+- `finishedBooks/inProgressBooks` 是实时书架口径（全量，不按区间），分别复用第 21 节完成判定和内置在读范围。当前人工读完无需已有进度，已确认从头重读的零进度属于在读。
+- `yearGoal` 使用 `reading_goals` 当年目标；未设置或 `target=0` 返回 `null`。`finished` 对年度时区区间内有完成证据的书籍去重计数。旧版 `reading_progress.updated_at` 只在迁移时承接为来源已标识的近似证据；正常同位保存不改写完成时间。`percent` 四舍五入为整数，可能超过 100。
+- 旧阅读时长不补：没有实际会话行的行为不计入任何时长/连续天数。
 
 ### 15.4 书架与智能范围
 
 - `GET /api/v1/shelves` → `{system:[{key,label,count}]×6, collections:[CollectionDTO], series:[{name,count}]}`；`system` 顺序固定为 `reading/unread/finished/recent/quick/metadata_missing`，count 为实时联表统计。
-- 内置规则：`reading` = 有进度且 `0 < progressPercent < 99.5` 且未完成；`unread` = 无进度或 `progressPercent = 0`；`finished` = 同完成表达式；`recent` = `books.created_at` 在最近 30 天内；`quick` = `page_count BETWEEN 1 AND 300`，或页数未知/为 0 且 `byte_size < 5 MiB`；`metadata_missing` = 无封面 `cover_resource_id`，或 `authors_json` 为空数组/空串，或 `series` 为 `NULL`/空白。
+- 内置规则：`reading` = 当前未完成，且有正进度或已确认重读；`unread` = 当前未完成、未确认重读，且无进度或进度为 0；`finished` = 统一完成表达式，包含无进度的人工完成；`recent` = `books.created_at` 在最近 30 天内；`quick` = `page_count BETWEEN 1 AND 300`，或页数未知/为 0 且 `byte_size < 5 MiB`；`metadata_missing` = 无封面 `cover_resource_id`，或 `authors_json` 为空数组/空串，或 `series` 为 `NULL`/空白。
 - `GET/POST /api/v1/collections`、`GET/PATCH/DELETE /api/v1/collections/{id}`：`CollectionDTO={collectionId,name,description,icon,color,sortOrder,bookCount,createdAt,updatedAt}`；`name` 去空白后 1–100 字符，空/超长/含 NUL → 422；空 PATCH 视为无变化并返回当前记录；未知 ID → 404；DELETE 成功 204 且级联清归属，不删除书籍。
 - `PUT /api/v1/collections/{id}/books`，JSON `{add?:[],remove?:[],order?:[]}`，单事务执行且全部幂等：重复 add 不改变已有 position；order 只更新已存在归属的 position；remove 不存在视为成功；任一书/收藏不存在 → 404 并整体回滚。成功 `200 {collectionId,bookIds:[...]}`，数组按 position/added_at/book_id 排序。
 - `GET/PUT /api/v1/books/{bookId}/collections`：GET 返回 `{bookId,collections:[...]}`；PUT `{collectionIds:[...]}` 用给定集合替换归属（幂等，保留已有 position），未知书籍或收藏 → 404。
@@ -447,3 +461,76 @@ SW预缓存仅包含版本化Shell静态资产和本地安装图标；API、原�
 
 - `GET /api/v1/reading/goals?year=YYYY`：有记录返回 `{year,targetBooks,updatedAt}`，无记录返回 `{data:null}`；`year` 缺省为服务端默认时区的当年，非法 → 400。
 - `PUT /api/v1/reading/goals`，JSON `{year,targetBooks}`：`year` 1970–9999、`targetBooks` 0–100000，越界/缺失 → 422；`targetBooks=0` 删除目标并返回 `{year,targetBooks:0}`。写操作需 CSRF。
+
+## 16. 阅读选区、书摘、已读分布和在线翻译
+
+端点使用既有 JSON 包络与认证，PUT 和 POST 还须通过同源及 CSRF 校验。fileVersion 为原件 SHA-256。
+
+- `GET /api/v1/books/{bookId}/annotations?before={id}` 按标注编号倒序返回 `{items,next}`，每页最多 100 条。标注含 `id,bookId,bookTitle,fileVersion,available,locatorType,locatorPayload,rects,quote,highlighted,saved`。原件版本更新后旧记录仍可列出，`available=false`。
+- `PUT /api/v1/books/{bookId}/annotations` 使用 `{fileVersion,locatorType,locatorPayload,rects,quote,field,value}`。EPUB 使用范围 CFI，PDF 使用页码定位与按页 PDF 坐标矩形 `{page,left,bottom,right,top}`。同一本书同一原件的同一选区可重复提交。已知页面总数的 PDF 拒绝越界页码和矩形。
+- `PUT /api/v1/books/{bookId}/annotations/{annotationId}` 使用 `{field,value}`，field 为 `highlighted` 或 `saved`，一次只变更一个状态。成功返回更新后的标注，两项均关闭时仍返回 `data:null`；阶段 19 的独立笔记可继续保留该条目。旧版本可以关闭原有状态，尝试打开时返回 `409 file_version_conflict`。
+- `GET /api/v1/excerpts?bookId={bookId}&before={id}` 只列出收藏的选区。两个参数均可省略，首屏同时返回可筛选的 `books:[{id,title}]`。册级书库收藏保持自己的 API。
+- `GET/PUT /api/v1/books/{bookId}/reading-coverage` 返回 `{fileVersion,total,ranges,sections}`，区段为从 1 起算的闭区间 `[start,end]`，目录边界为 `{page,titles}`。新版本没有样本时返回 `total:0,ranges:[],sections:[]`。PUT 与同版本数据取并集，拒绝过期版本和越界页。固定页书籍采用实际页码，EPUB 使用稳定虚拟页，不从续读百分比倒推。
+- `POST /api/v1/translate` 使用 `{text,to}`，text 最多 2,000 字，to 为 `en` 或 `zh-Hans`，原文采用另一语种。成功返回 `{text}`，服务限流返回 `429 translation_busy`，失败或超时返回 `503 translation_unavailable`。用户主动触发，Go 仅向当前服务发送 `{source_lang,target_lang,text_list:[text]}`，读取 `translations[0].text`。服务端可通过 `IREAD_TRANSLATION_URL` 配置完整地址，默认 `https://mtrans.soocoo.xyz/imme`。可选 `IREAD_TRANSLATION_TOKEN` 随显式配置的地址作为 `token` 查询参数传给上游。禁止重定向，读取响应限 64 KiB，请求最长 15 秒，选段与令牌不得写入日志。
+
+## 17. 书库入口与整本书收藏
+
+- 手动书架复用 `/api/v1/collections` 和 `/api/v1/books/{bookId}/collections` 及其原有字段和编号。保留 `/library?collection={id}`、`/library?shelf=collection:{id}`、`?scope=`、`?series=` 与现有对应 `shelf` 链接。
+- 书库归属编辑读取 `GET /api/v1/books/{bookId}/collections`，按用户改动调用既有 `PUT /api/v1/collections/{id}/books` 的 `add` 或 `remove`。部分失败时仍刷新实际结果，保留待重试项。原有全量替换端点继续兼容。
+- `PUT /api/v1/books/{bookId}/favorite` 接收 JSON `{favorite:boolean}`，成功返回 `{bookId,favorite}`。所有写入要求认证、同源与 CSRF；未知书籍返回 404，重复设置同一值不新增关系或改变计数。
+- 书籍列表和详情增加 `favorite:boolean`，`GET /api/v1/shelves` 增加 `favoritesCount`。整书收藏、书架归属与书摘各自持久化。
+- `/library?shelf=favorites` 使用 `GET /api/v1/books?favorites=true`，可组合既有筛选、排序和分页。省略或 `favorites=false` 表示普通结果。过滤值参与原有游标比对，既有游标缺少该字段时按 false 处理。
+
+## 18. 书籍管理与手动元数据
+
+- 详情使用原有 `indexTaskId` 和任务状态决定整理命令。书库入口可通过查看详情进入该任务，原任务读取、确认和条件写入端点继续使用。
+- `PATCH /api/v1/books/{bookId}/metadata/manual` 要求认证、同源和 CSRF。严格 JSON 对象最多 64 KiB，只接收 `subtitle`、`authors`、`publisher`、`publishedAt`、`language`、`identifier`、`series`、`seriesIndex` 和第 22 节的 `description`。成功返回 `{bookId,updatedFields}`。未知书籍 404，语法错误 400，未知字段、空更新、非法类型或字段值 422，超过请求体上限 413，非 JSON 415。
+- 除简介外，文本字段 trim 后为 1–500 个 Unicode 字符，也允许 `null` 清空。出版时间沿用现有文本值。`authors` 接受最多 20 个有效文本名字，`[]` 或 `null` 清空。`seriesIndex` 是 0–1,000,000 的有限数字或 `null`。单行字段拒绝控制字符。省略字段维持原值及其标记。
+- 0010 新增 `book_manual_metadata_fields`，以 `(book_id, field)` 标记手动设定或清空的字段，书籍移除时级联。值仍位于 `book_metadata`，更新与标记同事务提交。在线补缺、候选应用和原件重新整理保留有标记的字段。老库保持未标记字段的原处理规则。
+- 既有 `POST /metadata/refresh` 与 `/metadata/apply` 的请求和响应保持兼容。`filledFields` 记录本次在线事务实际补写的文本字段，原有独立显示书名和封面结果继续使用各自返回值。手工编辑通过原身份和版本访问书籍，显示书名及文件路径仍走原更名端点。
+
+## 19. 最近阅读与最后关闭时间
+
+- `GET /api/v1/reading/recent` 要求有效会话，返回最多三条 `{book,lastClosedAt,latestActivityAt}`。`book` 沿用列表书籍 DTO，关闭和活动时间使用 RFC 3339，未记录关闭时为 `null`。仅选择有确切进度保存或关闭时间且当前能阅读的书籍，活动取两种事件中较新者，按活动时间和书籍 ID 倒序。
+- `PUT /api/v1/books/{bookId}/last-closed` 要求认证、同源和 CSRF。严格 JSON `{closedAt}` 提交 RFC 3339 的事件时刻，不能早于 Unix 纪元或晚于服务端当前时刻五分钟以上。有效的新、重复或更早事件均返回 204，书籍不存在返回 404。该资源与阅读进度及阅读会话分离。
+- 0011 的 `reading_closes` 每书一条，随书籍级联删除。只在事件时间晚于已保存值时替换；已有库为未记录，迁移不改写已有进度。
+
+## 20. 章节、选段和笔记
+
+- `GET/PUT /api/v1/books/{bookId}/chapter-favorites` 提供当前书的目录收藏状态与按原始目录节点设定收藏。写入含 `{fileVersion,source,path,saved}`，来源为 `epub-toc` 或 `pdf-outline`，路径是原始树各层从 0 起算的序号。EPUB 按当前清单解析章名路径和 `epub-anchor`；PDF 额外提交真实目录 `titles` 与内部目标 `locator:{page,left?,top?}`，校验版本、页码和有限坐标。按 `(bookId,fileVersion,source,path)` 去重。外链、纯分组和无目标节点不产生收藏；PDF 回看时核对当前原件解析出的目录路径和目标。
+- `GET/PUT /api/v1/books/{bookId}/chapter-favorites/{chapterId}` 按数字 ID 读取真实章名路径、定位、书名、版本及 `available`；写入分别用 `{saved}` 或 `{note}`。`PUT /annotations` 可用 `note` 代替 `{field,value}` 为已有真实选区创建或编辑笔记；`PUT /annotations/{annotationId}` 可单独提交 `{note}`。`note` 是最多 8 KiB 的纯文本，空白清空，每次只更新一个状态。新选区在有可靠目录上下文时另保存章节路径；旧选段响应保留所有既有字段，附加 `note`、`sectionTitles` 只在有值时出现。
+- `GET /api/v1/reading-entries` 为新界面提供分页 `{items,next,books?}`。可用 `bookId` 按书过滤，默认只含章节及选段收藏和有笔记的记录。单书 `view=all` 加入划线。每项按 `kind` 区分选段或章节，游标稳定区分两类记录。`/api/v1/excerpts` 继续只返回原收藏选段，首屏书目筛选及原分页不变。两个导出入口逐页读取同一单书默认投影，含仍保存的失效条目，读齐才下载。
+- 0012 新字段与章节记录随书籍清理。收藏和笔记事务内各自更新，重复写入不重复创建；只当没有任何保留状态才清理。迁移包含保护有笔记选段的删除触发器；旧服务关闭两个标志的删除请求保留原 ID 及笔记。版本变更后禁用回跳、新收藏及非空笔记写入，保留明确撤销已有状态和清空笔记。新路由沿用认证，所有 PUT 必须通过同源及 CSRF；非法路径、正文或目标拒绝写入。
+
+## 21. 手动读完、撤销与重读
+
+- `PUT /api/v1/books/{bookId}/completion` 使用 `{manualFinished:boolean}`，要求认证、同源和 CSRF，返回 `{finished,manualFinished}`。重复设置或撤销幂等，未知书籍返回 404。书库、详情和最近阅读返回这两个布尔字段。`finished` 延续自然达标判定，并包含当次人工完成。撤销人工标记只清除当次标记及其可撤销的完成事件，原本自然达标仍计为读完。书库 `readingState=finished`、`scope=finished`、智能书架和首页总数使用同一判定。
+- 0013 独立保存完成时间和来源，并记住已确认重读的当前原件和起点进度 revision。按现有自然达标规则和可识别的旧进度保存时间填入旧证据，不把旧时间写成真实完成时刻。年度查询对时区区间内的完成记录按书去重；从头重读不会删除早先的读完历史。
+- 现行 `PUT /api/v1/books/{bookId}/progress` 接受可选 `restart: true`。其余字段、请求幂等和响应向后兼容。省略该字段的请求继续使用原摘要规则。重读使用真实 EPUB 起点或固定格式首页定位、当前原件以及 `baseRevision`。非起点、过期原件和修订冲突均不改变事务状态；重复提交同一重读 mutation 只完成一次。已确认的重读与起点进度同事务保存，结束当次人工标记的活动状态，并保留其完成历史。重读与普通保存都不直接更改阅读时长、关闭记录、读过区段或笔记。
+- 同一位置的自动保存、重试及退出不能产生新的自然完成事件。固定格式单页重读维持在读，首页与末页重合或相同定位发出不同 mutation 都不触发自动完成；读者可主动标记读完。重读响应未知时复用同一 mutation 或以服务端确认结果读回，不另起一轮。
+- 发生明确重读的当前原件，进度读取和响应额外返回 `restartRevision`，该轮次的普通写入需要同值。旧标签不能借新的共享 revision 继续写原位置，缺失或过期轮次返回 `409 revision_conflict` 与当前记录，可采用服务器或刷新。相同旧 mutation 的已接受重放仍优先返回原结果。未重读书保持原请求和提示行为。
+- EPUB 重读起点使用当前清单第一个线性章节的 `epub-anchor`。清单既没有标记线性的章节又能阅读时，使用第一条正文顺序记录。锚点包含与清单一致的 `spineIndex`、`resourceId` 和 `href`，片段和引文均为空，`chapterProgress` 与 `progressPercent` 均为 0。首次重读和已有轮次仍停在真实起点时可以提交该定位，普通未重读请求沿用原 anchor 规则。PDF、CBZ 和 CBR 使用 `page: 1`、`pageOffset: 0`，PDF 的 `relativeViewport` 与 `view` 必须为空。
+- 重读等待确认时，普通进度同步只读服务端基准，不发送、替换或删除原有本机队列。确认后才启用新轮次普通同步；未确认并返回后，再按普通阅读打开可以恢复原队列。
+
+## 22. 详情内容、阅读日志、相关书与试读
+
+- `GET /api/v1/books/{bookId}` 原字段兼容，增加可空 `metadata.description`、`personalReview:{rating,review}` 与 `readingActivity:{totalSeconds,lastCompletion}`。`lastCompletion` 可空，非空时为 `{at,source}`，来源 `manual`、`progress` 或 `legacy`。仅 `legacy` 使用可验证的旧进度保存时间。详情右侧只显示通过校验位的 ISBN；非 ISBN 的原始 identifier 仍保留给元数据编辑。
+- 0014 加法增加 `book_metadata.description` 和按书保存的个人评分、书评。简介的手动数据仍用第 18 节 PATCH，接受最多 10,000 个 Unicode 字符的多行文本或 `null`。手动设置和主动清空都沿用标记，整理和补缺时保留。旧记录无可信简介时为空。
+- `PATCH /api/v1/books/{bookId}/review` 在认证、同源和 CSRF 下接收严格 JSON `{rating?,review?}`。至少有一项，`rating` 为 1–5 的整数或 `null`，`review` 为最多 10,000 个 Unicode 字符的多行文本或 `null`。响应 `{rating,review}`，未知书籍 404，正文损坏 400，非法字段或值 422，超限 413，非 JSON 415。只更新提供的字段，清空与省略的行为分别明确。
+- `GET /api/v1/books/{bookId}/reading-log?limit=&cursor=` 返回 `{items,nextCursor}`。沿用真实会话的 `startedAt`、`endedAt`、`durationSeconds` 和已存 `pagesDelta`。按 `endedAt`、`sessionId` 倒序，游标只用于本书，查询失败保留已取得的条目。没有会话时是空列表，未存的按次阅读百分比维持缺失。
+- `GET /api/v1/books/{bookId}/related` 返回最多 6 个其他书籍的 `bookId`、`title`、`cover` 和真实 `reasons`。原因类型为 `series`、`author`、`shelf`，分别对应本地同系列、共作者、共手动书架；没有匹配时是空列表。读取接口沿用认证和书籍存在校验。
+- `/read/{bookId}?preview=1` 沿用阅读器深链，独立挂载真实引擎，从头翻页并返回本书详情。试读不初始化、修改或冲送正式阅读本地队列，也不触发服务端进度、重读、计时、关闭、区段、书签、标注或持久书籍设置写入。应用级关闭同步在试读期间保留本书待补交的正式事件，退出试读后恢复。
+
+## 23. 整本离线包与条件同步
+
+- `/library?downloaded=1` 查看这个浏览器的完整下载。详情文件区提供下载状态、进度、占用、取消、重试和移除，封面「更多」直达同一区域。普通 HTTP 保持在线阅读，并说明下载所需受信源。删除本机包保留原件、书摘和未确认阅读数据。
+- 下载使用已授权的同源书籍、清单、资源及进度接口。独立本地目录记录原件版本、授权世代和资源库存。原件和完整性校验后，当前尝试与授权世代仍匹配才提交。取消、配额或资源失败只影响本次尝试。下载中断和已知失效的版本均不能作为完整包装入阅读器。
+- `/read/{bookId}?offline=1` 沿用已知阅读路由。联网时验证真实管理员会话和原件版本，开发无密码模式不授予本机离线许可。实际传输失败时，当前受信源必须持有可读取且未撤销的本地许可和本书完整版本。HTTP 401、403、404、5xx 或取消沿用对应错误路径。明确未认证、认证资源 401 和主动退出同步撤销本地许可，跨标签与异步清理失败时保持拒绝。本机许可只保存授权世代。
+- PDF 下载以当前原件 SHA 绑定的强 ETag 校验 `206`、`Content-Range`、各段长度及覆盖范围，未重新计算整份 SHA。本机 `HEAD`、`206` 和不满足范围时的 `416` 只服务该 PDF 引擎的书包请求。EPUB 和漫画完整下载全部阅读资源。通用 SW 的线上 API 和 Range 保持直通。
+- 正式离线阅读保存实际定位的本地快照和原条件进度队列。关闭使用第 19 节真实离开事件。重新认证后，现有 API 按原文件版本、`baseRevision`、幂等 mutation 与本次 `restartRevision` 确认。遇到更新原件、失效认证或真正冲突，保留已有本机待同步位置与相应提示。试读位置不进入队列。
+
+## 24. EPUB 自定义字体
+
+- `GET /api/v1/reader-fonts` 返回字体列表 `[{id,name,format}]`。`POST` 接收一个 `multipart/form-data` 的 `font` 文件，成功返回相同结构的单个字体。ID 是原始字节的 SHA-256 小写十六进制。重复上传返回已保存的字体。格式和字节错误返回 400，超过 32 MiB 返回 413。
+- `GET /api/v1/reader-fonts/{fontId}` 返回认证范围内的 `font/woff2`、`font/ttf` 或 `font/otf` 字节，私有且不缓存。未知 ID 返回 404。`DELETE` 对同一有效 ID 重试返回 204。上传和删除沿用同源与 CSRF 校验。文件原子写入数据库卷的 `fonts` 目录，原有 SQLite 表结构保持兼容。
+- `reflow.fontFamily` 支持原枚举或 `custom:<fontId>`，沿用全局和单书修订保存与恢复。文件不可用时按设备字体渲染，已保存 ID 可在字体重新上传后继续生效。可用字体以通过浏览器验证的 Blob 应用于 EPUB 正文，沿用现有 CSP。下载书包无需增加字体资源。

@@ -7,12 +7,16 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/url"
+	"os"
 	"path"
+	"regexp"
 	"strings"
 
 	"iread/server/internal/formats"
+	"iread/server/internal/metadata"
 	"iread/server/internal/store"
 )
 
@@ -61,8 +65,11 @@ type epubPackage struct {
 	XMLName          xml.Name `xml:"package"`
 	UniqueIdentifier string   `xml:"unique-identifier,attr"`
 	Metadata         struct {
-		Titles      []string `xml:"title"`
-		Creators    []string `xml:"creator"`
+		Titles       []string `xml:"title"`
+		Creators     []string `xml:"creator"`
+		Descriptions []struct {
+			Content string `xml:",innerxml"`
+		} `xml:"description"`
 		Languages   []string `xml:"language"`
 		Publishers  []string `xml:"publisher"`
 		Dates       []string `xml:"date"`
@@ -117,15 +124,11 @@ func fontObfuscated(ctx context.Context, file *zip.File) (bool, error) {
 	return true, nil
 }
 
-func extractEPUB(ctx context.Context, filePath, displayTitle string, report phaseReporter) (extraction, error) {
-	if err := statBookFile(filePath); err != nil {
-		return extraction{}, err
-	}
-	archive, err := zip.OpenReader(filePath)
+func extractEPUB(ctx context.Context, file *os.File, size int64, displayTitle string, report phaseReporter) (extraction, error) {
+	archive, err := zip.NewReader(file, size)
 	if err != nil {
 		return extraction{}, invalidBookFile(err)
 	}
-	defer archive.Close()
 	if len(archive.File) > formats.MaxArchiveEntries {
 		return extraction{}, invalidBookFile(errors.New("EPUB 条目过多"))
 	}
@@ -223,6 +226,7 @@ func extractEPUB(ctx context.Context, filePath, displayTitle string, report phas
 			result.Title = &fallback
 		}
 	}
+	result.Description = epubDescription(&pkg)
 	result.Language = firstTrimmed(pkg.Metadata.Languages)
 	result.Publisher = firstTrimmed(pkg.Metadata.Publishers)
 	result.PublishedAt = firstTrimmed(pkg.Metadata.Dates)
@@ -279,6 +283,30 @@ func extractEPUB(ctx context.Context, filePath, displayTitle string, report phas
 		result.Partial = true
 	}
 	return result, nil
+}
+
+var (
+	descriptionHidden = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script\s*>|<style\b[^>]*>.*?</style\s*>`)
+	descriptionBreak  = regexp.MustCompile(`(?is)<br\b[^>]*>|</(?:p|div|li|h[1-6])\s*>`)
+	descriptionTag    = regexp.MustCompile(`(?s)</?[A-Za-z][^>]*>`)
+)
+
+func epubDescription(pkg *epubPackage) *string {
+	for _, entry := range pkg.Metadata.Descriptions {
+		raw := strings.TrimSpace(entry.Content)
+		if inner, ok := strings.CutPrefix(raw, "<![CDATA["); ok {
+			raw = strings.TrimSuffix(inner, "]]>")
+		} else {
+			raw = html.UnescapeString(raw)
+		}
+		raw = descriptionHidden.ReplaceAllString(raw, "")
+		raw = descriptionBreak.ReplaceAllString(raw, "\n")
+		raw = descriptionTag.ReplaceAllString(raw, "")
+		if text, ok := metadata.NormalizeBookText(html.UnescapeString(raw)); ok {
+			return &text
+		}
+	}
+	return nil
 }
 
 func decodeStrictXML(data []byte, target any) error {

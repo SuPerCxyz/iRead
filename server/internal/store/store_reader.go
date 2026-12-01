@@ -57,7 +57,8 @@ var (
 // ProgressRevisionConflictError 表示 baseRevision 与服务端当前进度不一致。
 // Current 为 nil 表示客户端声称已有记录，但服务端没有该书的进度行。
 type ProgressRevisionConflictError struct {
-	Current *ReadingProgress
+	Current        *ReadingProgress
+	RestartChanged bool
 }
 
 func (e *ProgressRevisionConflictError) Error() string { return "阅读进度 revision 已变化" }
@@ -110,6 +111,7 @@ type ReadingProgress struct {
 	ProgressPercent  float64
 	ClientMutationID string
 	Revision         int64
+	RestartRevision  int64
 	UpdatedAt        time.Time
 }
 
@@ -124,6 +126,8 @@ type PutReadingProgressParams struct {
 	ProgressPercent  float64
 	BaseRevision     int64
 	ClientMutationID string
+	Restart          bool
+	RestartRevision  int64
 }
 
 // Bookmark 是 bookmarks 的领域投影。
@@ -196,7 +200,9 @@ const bookManifestColumns = `book_id, file_version, format, index_version, schem
 	manifest_json, created_at, updated_at`
 
 const readingProgressColumns = `book_id, file_version, format, locator_type, locator_payload,
-	progress_percent, client_mutation_id, revision, updated_at`
+	progress_percent, client_mutation_id, revision, updated_at,
+	COALESCE((SELECT rr.start_revision FROM reading_restarts rr WHERE rr.book_id = reading_progress.book_id
+	AND rr.file_version = reading_progress.file_version), 0)`
 
 const bookmarkColumns = `bookmark_id, book_id, file_version, format, locator_type,
 	locator_payload, locator_key, label, client_mutation_id, revision, created_at, updated_at`
@@ -360,7 +366,7 @@ func scanReadingProgress(row readerRowScanner) (ReadingProgress, error) {
 	if err := row.Scan(
 		&progress.BookID, &progress.FileVersion, &progress.Format, &progress.LocatorType,
 		&payload, &progress.ProgressPercent, &progress.ClientMutationID, &progress.Revision,
-		&updatedAt,
+		&updatedAt, &progress.RestartRevision,
 	); err != nil {
 		return ReadingProgress{}, err
 	}
@@ -531,6 +537,7 @@ type progressSnapshot struct {
 	ProgressPercent float64         `json:"progressPercent"`
 	UpdatedAt       string          `json:"updatedAt"`
 	Revision        int64           `json:"revision"`
+	RestartRevision int64           `json:"restartRevision,omitempty"`
 }
 
 func snapshotReadingProgress(progress ReadingProgress) progressSnapshot {
@@ -544,6 +551,7 @@ func snapshotReadingProgress(progress ReadingProgress) progressSnapshot {
 		ProgressPercent: progress.ProgressPercent,
 		UpdatedAt:       progress.UpdatedAt.UTC().Format(time.RFC3339Nano),
 		Revision:        progress.Revision,
+		RestartRevision: progress.RestartRevision,
 	}
 }
 
@@ -569,6 +577,7 @@ func (snapshot progressSnapshot) readingProgress() (ReadingProgress, error) {
 		LocatorPayload:  payload,
 		ProgressPercent: snapshot.ProgressPercent,
 		Revision:        snapshot.Revision,
+		RestartRevision: snapshot.RestartRevision,
 		UpdatedAt:       updatedAt.UTC(),
 	}, nil
 }
@@ -581,6 +590,8 @@ func progressRequestHash(p PutReadingProgressParams, locator json.RawMessage) (s
 		LocatorPayload  string `json:"locatorPayload"`
 		ProgressPercent string `json:"progressPercent"`
 		BaseRevision    string `json:"baseRevision"`
+		Restart         bool   `json:"restart,omitempty"`
+		RestartRevision int64  `json:"restartRevision,omitempty"`
 	}{
 		FileVersion:     p.FileVersion,
 		Format:          p.Format,
@@ -588,6 +599,8 @@ func progressRequestHash(p PutReadingProgressParams, locator json.RawMessage) (s
 		LocatorPayload:  string(locator),
 		ProgressPercent: strconv.FormatFloat(p.ProgressPercent, 'g', -1, 64),
 		BaseRevision:    strconv.FormatInt(p.BaseRevision, 10),
+		Restart:         p.Restart,
+		RestartRevision: p.RestartRevision,
 	})
 	if err != nil {
 		return "", fmt.Errorf("store: 计算进度请求 hash 失败: %w", err)
@@ -603,7 +616,7 @@ func (s *Store) PutReadingProgress(ctx context.Context, p PutReadingProgressPara
 		!validReaderFormat(p.Format) || strings.TrimSpace(p.LocatorType) == "" ||
 		strings.TrimSpace(p.ClientMutationID) == "" || p.BaseRevision < 0 ||
 		math.IsNaN(p.ProgressPercent) || math.IsInf(p.ProgressPercent, 0) ||
-		p.ProgressPercent < 0 || p.ProgressPercent > 100 {
+		p.ProgressPercent < 0 || p.ProgressPercent > 100 || (p.Restart && p.ProgressPercent != 0) {
 		return ReadingProgress{}, false, ErrReaderInvalidInput
 	}
 	locator, err := normalizeReaderJSONObject(p.LocatorPayload)
@@ -627,6 +640,16 @@ func (s *Store) PutReadingProgress(ctx context.Context, p PutReadingProgressPara
 	}
 	if !exists {
 		return ReadingProgress{}, false, ErrBookNotFound
+	}
+
+	if p.Restart {
+		version, err := readingFileVersion(ctx, tx, p.BookID)
+		if err != nil {
+			return ReadingProgress{}, false, err
+		}
+		if version != p.FileVersion {
+			return ReadingProgress{}, false, ErrReadingFileVersion
+		}
 	}
 
 	var storedHash, storedResponse string
@@ -666,12 +689,33 @@ func (s *Store) PutReadingProgress(ctx context.Context, p PutReadingProgressPara
 	}
 	now := formatStoreTime(s.nowUTC())
 	nextRevision := int64(1)
+	var previous *ReadingProgress
+	var previouslyFinished bool
 	if found {
+		if !p.Restart && current.FileVersion == p.FileVersion && current.RestartRevision != p.RestartRevision {
+			return ReadingProgress{}, false, &ProgressRevisionConflictError{Current: &current, RestartChanged: true}
+		}
 		if current.Revision != p.BaseRevision {
 			return ReadingProgress{}, false, &ProgressRevisionConflictError{Current: &current}
 		}
 		if current.Revision == math.MaxInt64 {
 			return ReadingProgress{}, false, ErrReaderRevisionLimit
+		}
+		previous = &current
+		if !p.Restart && current.FileVersion == p.FileVersion {
+			previouslyFinished, err = currentNaturalCompletion(ctx, tx, p.BookID)
+			if err != nil {
+				return ReadingProgress{}, false, err
+			}
+			if current.RestartRevision > 0 && p.ProgressPercent > 0 {
+				atStart, err := sameRestartPlace(ctx, tx, p.FileVersion, p.BookID, p.LocatorType, locator)
+				if err != nil {
+					return ReadingProgress{}, false, err
+				}
+				if atStart {
+					p.ProgressPercent = 0
+				}
+			}
 		}
 		nextRevision = current.Revision + 1
 		result, err := tx.ExecContext(ctx, `
@@ -727,6 +771,12 @@ func (s *Store) PutReadingProgress(ctx context.Context, p PutReadingProgressPara
 		`SELECT `+readingProgressColumns+` FROM reading_progress WHERE book_id = ?`, p.BookID))
 	if err != nil {
 		return ReadingProgress{}, false, fmt.Errorf("store: 读取进度写入结果失败: %w", err)
+	}
+	if err := updateProgressCompletion(ctx, tx, previous, written, p.Restart, previouslyFinished, now); err != nil {
+		return ReadingProgress{}, false, err
+	}
+	if p.Restart {
+		written.RestartRevision = written.Revision
 	}
 	responseJSON, err := json.Marshal(snapshotReadingProgress(written))
 	if err != nil {

@@ -66,6 +66,7 @@ type ShelfCounts struct {
 	Recent          int64
 	Quick           int64
 	MetadataMissing int64
+	Favorites       int64
 }
 
 // Collection 是 collections 的持久化投影。
@@ -582,16 +583,31 @@ const quickScopeMaxPages int64 = 300
 const quickScopeMaxBytes int64 = 5 << 20
 const recentScopeDays = 30
 
+// ReadingStateValid reports whether the book list supports the given read state.
+func ReadingStateValid(state string) bool {
+	return readingStateFilter(state) != ""
+}
+
+func readingStateFilter(state string) string {
+	switch state {
+	case ScopeReading:
+		return " AND (rp.progress_percent > 0 OR " + restartedExpr + ") AND NOT " + finishedExpr
+	case ScopeUnread:
+		return " AND (rp.book_id IS NULL OR rp.progress_percent = 0) AND NOT " + restartedExpr + " AND NOT " + finishedExpr
+	case ScopeFinished:
+		return " AND " + finishedExpr
+	default:
+		return ""
+	}
+}
+
 // scopeFilter 返回内置范围的 WHERE 片段；未知键返回 false。
 // 所有片段只依赖 b/f/m/rp 别名，便于与既有书库筛选组合。
 func scopeFilter(scope string, now time.Time) (string, []any, bool) {
+	if where := readingStateFilter(scope); where != "" {
+		return where, nil, true
+	}
 	switch scope {
-	case ScopeReading:
-		return " AND rp.book_id IS NOT NULL AND rp.progress_percent > 0 AND NOT " + finishedExpr, nil, true
-	case ScopeUnread:
-		return " AND (rp.book_id IS NULL OR rp.progress_percent = 0)", nil, true
-	case ScopeFinished:
-		return " AND rp.book_id IS NOT NULL AND " + finishedExpr, nil, true
 	case ScopeRecent:
 		cutoff := now.UTC().AddDate(0, 0, -recentScopeDays)
 		return " AND b.created_at >= ?", []any{formatStoreTime(cutoff)}, true
@@ -654,6 +670,10 @@ func (s *Store) ShelfCounts(ctx context.Context, now time.Time) (ShelfCounts, er
 	}
 	if counts.MetadataMissing, err = count(ScopeMetadataMissing); err != nil {
 		return ShelfCounts{}, err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM book_favorites bf
+		JOIN book_files f ON f.book_id = bf.book_id`).Scan(&counts.Favorites); err != nil {
+		return ShelfCounts{}, fmt.Errorf("store: 统计收藏书籍失败: %w", err)
 	}
 	return counts, nil
 }

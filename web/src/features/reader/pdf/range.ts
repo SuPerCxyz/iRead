@@ -3,6 +3,8 @@ import { PDFDataRangeTransport } from "pdfjs-dist/legacy/build/pdf.mjs"
 
 import type { ReaderCacheRuntime } from "../session/reader-cache-runtime"
 import type { ResourcePriority } from "../session/resource-scheduler"
+import { PDF_CHUNK_SIZE } from "../cache/budgets"
+import { pdfChunkWriteBehind } from "../cache/pdf-write-behind"
 import {
   pdfRangeKey,
   resourceKeyId,
@@ -16,7 +18,7 @@ import {
  * PDFDataRangeTransport 按需请求页对象。这里不缓存整本文件，也不把
  * 200 响应包装成可继续读取的“伪 Range”；服务端必须返回真实 206。
  */
-export const PDF_RANGE_CHUNK_SIZE = 65_536
+export const PDF_RANGE_CHUNK_SIZE = PDF_CHUNK_SIZE
 
 export interface PdfNetworkRequest {
   begin: number
@@ -62,7 +64,6 @@ export class PdfLoadError extends Error {
 export interface InitialRange {
   data: Uint8Array
   totalBytes: number
-  request: PdfNetworkRequest
 }
 
 interface ErrorEnvelope {
@@ -181,127 +182,12 @@ export interface PdfChunkPayload {
   etag: string
 }
 
-/** 单个 PDF 会话最多同时挂起的 IndexedDB 写入数。 */
-export const PDF_WRITE_BEHIND_LIMIT = 8
-
-type PdfChunkWriteInput = Omit<
-  Parameters<ReaderCacheRuntime["persistent"]["writePdfChunk"]>[0],
-  "generation"
-> & {
-  /**
-   * 在发起 Range 请求时就开始读取 generation，但不阻塞字节返回；
-   * 真正写入前再等待结果，写入层仍会校验 generation 是否前进。
-   */
-  generation: number | Promise<number>
-}
-
-export interface PdfWriteBehindStats {
-  pending: number
-  stored: number
-  failed: number
-  dropped: number
-}
-
-const writeBehindQueues = new WeakMap<
-  ReaderCacheRuntime["persistent"],
-  PdfChunkWriteBehind
->()
-
-/**
- * PDF Range 块的持久化写队列。
- *
- * PDF.js 只关心拿到的字节；IndexedDB 写入是尽力而为的旁路。若每次读取
- * 都 `await writePdfChunk`，缓存层的预算整理或慢磁盘会直接拖住首开。
- * 这里限制同时挂起的写入数量，超出时丢弃新写入（内存缓存仍然有效），
- * 写入失败或 generation 过期也只记入统计，不影响本次读取。
- */
-export class PdfChunkWriteBehind {
-  readonly #persistent: ReaderCacheRuntime["persistent"]
-  readonly #limit: number
-  readonly #pending = new Set<Promise<void>>()
-  readonly #idleWaiters: Array<() => void> = []
-  #stored = 0
-  #failed = 0
-  #dropped = 0
-
-  constructor(
-    persistent: ReaderCacheRuntime["persistent"],
-    limit = PDF_WRITE_BEHIND_LIMIT,
-  ) {
-    this.#persistent = persistent
-    this.#limit = Math.max(1, limit)
-  }
-
-  /** 入队并立即返回；队列饱和时丢弃本次写入并返回 false。 */
-  enqueue(input: PdfChunkWriteInput): boolean {
-    if (this.#pending.size >= this.#limit) {
-      this.#dropped += 1
-      return false
-    }
-    const job = this.#run(input)
-    this.#pending.add(job)
-    void job.finally(() => {
-      this.#pending.delete(job)
-      if (this.#pending.size === 0) {
-        for (const resolve of this.#idleWaiters.splice(0)) {
-          resolve()
-        }
-      }
-    })
-    return true
-  }
-
-  stats(): PdfWriteBehindStats {
-    return {
-      pending: this.#pending.size,
-      stored: this.#stored,
-      failed: this.#failed,
-      dropped: this.#dropped,
-    }
-  }
-
-  /** 等待当前队列清空；测试或卸载前的可选钩子。 */
-  async idle(): Promise<void> {
-    if (this.#pending.size === 0) {
-      return
-    }
-    await new Promise<void>((resolve) => {
-      this.#idleWaiters.push(resolve)
-    })
-  }
-
-  async #run(input: PdfChunkWriteInput): Promise<void> {
-    try {
-      const { generation, ...rest } = input
-      const result = await this.#persistent.writePdfChunk({
-        ...rest,
-        generation: await generation,
-      })
-      if (result.stored) {
-        this.#stored += 1
-        return
-      }
-      // generation 前进后旧块被拒绝是正常淘汰，不计为失败。
-      if (result.reason !== "stale-generation") {
-        this.#failed += 1
-      }
-    } catch {
-      this.#failed += 1
-    }
-  }
-}
-
-/** 同一持久缓存实例共享一个有界写队列。 */
-export function pdfChunkWriteBehind(
-  persistent: ReaderCacheRuntime["persistent"],
-): PdfChunkWriteBehind {
-  let queue = writeBehindQueues.get(persistent)
-  if (queue === undefined) {
-    queue = new PdfChunkWriteBehind(persistent)
-    writeBehindQueues.set(persistent, queue)
-  }
-  return queue
-}
+export {
+  PDF_WRITE_BEHIND_LIMIT,
+  PdfChunkWriteBehind,
+  pdfChunkWriteBehind,
+  type PdfWriteBehindStats,
+} from "../cache/pdf-write-behind"
 
 /** 把任意请求区间切成稳定的 64KiB 块，供 L1/L3 键复用。 */
 export function pdfChunkRanges(
@@ -342,8 +228,8 @@ function memoryBytes(
  * 读取一个 64KiB 块：L1 → L3 → scheduler 网络请求。
  * 只接受 206 + 匹配的 Content-Range；200 完整响应会被拒绝。
  *
- * `revalidate` 用于首块：已有缓存仍先向服务器校验（让 409/权限错误可见），
- * 只有网络不可达时才回退缓存；因此离线重开仍可用。
+ * 首块有缓存时先用 HEAD 验证当前权限、版本和总长度。代理缺少所需的
+ * 响应头时仍读取真实 206。网络不可达时沿用同版本缓存。
  */
 export async function loadPdfChunk(
   cache: ReaderCacheRuntime,
@@ -354,7 +240,7 @@ export async function loadPdfChunk(
     fetchImpl?: typeof fetch
     onRequest?: (request: PdfNetworkRequest) => void
     priority?: ResourcePriority
-    revalidate?: boolean
+    initialLength?: number
   },
 ): Promise<PdfChunkPayload> {
   const key = pdfRangeKey(
@@ -365,9 +251,32 @@ export async function loadPdfChunk(
   )
   const keyId = resourceKeyId(key)
   const cached = await readPdfChunkCache(cache, key, keyId, options.signal)
-  if (cached !== null && options.revalidate !== true) {
-    cache.scheduler.recordCacheHit(key, cached.source)
-    return cached.payload
+  const initialLength = options.initialLength
+  const recordCachedHit = (hit: NonNullable<typeof cached>) => {
+    cache.scheduler.recordCacheHit(key, hit.source)
+    return hit.payload
+  }
+  if (cached !== null && initialLength === undefined) {
+    return recordCachedHit(cached)
+  }
+  const etag = `"${cache.fileVersion}"`
+  const cacheMatchesFile = cached !== null && initialLength !== undefined &&
+    (cached.payload.totalBytes === 0 || cached.payload.totalBytes === initialLength) &&
+    (!cached.payload.etag.startsWith('"') || cached.payload.etag === etag)
+  let allowOfflineCache = cacheMatchesFile
+  if (cacheMatchesFile && cached.payload.etag === etag && initialLength !== undefined) {
+    try {
+      if (await verifyPdfHead(contentUrl, etag, initialLength, options)) {
+        return recordCachedHit(cached)
+      }
+      // 收到过在线回复但无法验证，接下来必须使用真实的 Range。
+      allowOfflineCache = false
+    } catch (error) {
+      if (error instanceof PdfLoadError && error.code === "network_error") {
+        return recordCachedHit(cached)
+      }
+      throw error
+    }
   }
   try {
     return await cache.scheduler.request(
@@ -395,16 +304,45 @@ export async function loadPdfChunk(
     )
   } catch (error) {
     if (
-      options.revalidate === true &&
+      allowOfflineCache &&
       cached !== null &&
       error instanceof PdfLoadError &&
       error.code === "network_error"
     ) {
-      cache.scheduler.recordCacheHit(key, cached.source)
-      return cached.payload
+      return recordCachedHit(cached)
     }
     throw error
   }
+}
+
+async function verifyPdfHead(
+  url: URL,
+  etag: string,
+  length: number,
+  options: { signal: AbortSignal; fetchImpl?: typeof fetch },
+): Promise<boolean> {
+  let response: Response
+  try {
+    response = await (options.fetchImpl ?? fetch)(url, {
+      method: "HEAD",
+      credentials: "include",
+      cache: "no-store",
+      headers: { Accept: "application/pdf" },
+      signal: options.signal,
+    })
+  } catch (error) {
+    if (options.signal.aborted) throw error
+    throw new PdfLoadError("network_error", "无法校验 PDF 原件版本，请检查网络。", {
+      retryable: true, cause: error,
+    })
+  }
+  if (options.signal.aborted) throw new DOMException("Range 请求已取消", "AbortError")
+  if (response.status === 405 || response.status === 501) return false
+  if (!response.ok) throw pdfErrorForStatus(response.status, "", "")
+  if (response.status !== 200 || response.headers.get("ETag") !== etag ||
+      response.headers.get("Content-Length") !== String(length)) return false
+  validateContentType(response)
+  return true
 }
 
 async function readPdfChunkCache(
@@ -417,22 +355,25 @@ async function readPdfChunkCache(
   source: "L1" | "L3"
 } | null> {
   const cached = cache.memory.get(keyId)
+  const range = key.range
+  if (range === undefined) return null
+  const expectedBytes = range.end - range.start + 1
   if (cached !== null) {
-    const bytes =
-      memoryBytes(cached.value) ??
-      new Uint8Array(await (cached.value as Blob).arrayBuffer())
+    const bytes = memoryBytes(cached.value)
     const total = Number(cached.version)
-    return {
-      source: "L1",
-      payload: {
-        bytes,
-        begin: key.range?.start ?? 0,
-        end: key.range?.end ?? 0,
-        totalBytes:
-          Number.isSafeInteger(total) && total > 0 ? total : 0,
-        contentType: cached.mediaType || "application/pdf",
-        etag: "",
-      },
+    if (bytes !== null && bytes.byteLength === expectedBytes) {
+      if (signal.aborted) throw new DOMException("Range 请求已取消", "AbortError")
+      return {
+        source: "L1",
+        payload: {
+          bytes,
+          begin: range.start,
+          end: range.end,
+          totalBytes: Number.isSafeInteger(total) && total > 0 ? total : 0,
+          contentType: cached.mediaType || "application/pdf",
+          etag: cached.etag ?? "",
+        },
+      }
     }
   }
   const stored = await cache.persistent
@@ -441,19 +382,20 @@ async function readPdfChunkCache(
   if (signal.aborted) {
     throw new DOMException("Range 请求已取消", "AbortError")
   }
-  if (stored === null) {
+  if (stored === null || stored.bytes.byteLength !== expectedBytes) {
     return null
   }
   cache.memory.set(keyId, stored.bytes, {
     mediaType: stored.contentType || "application/pdf",
     version: String(stored.totalBytes ?? 0),
+    etag: stored.etag,
   })
   return {
     source: "L3",
     payload: {
       bytes: stored.bytes,
-      begin: key.range?.start ?? 0,
-      end: key.range?.end ?? 0,
+    begin: range.start,
+    end: range.end,
       totalBytes: stored.totalBytes ?? 0,
       contentType: stored.contentType || "application/pdf",
       etag: stored.etag,
@@ -471,6 +413,7 @@ async function fetchPdfChunk(
   options: {
     fetchImpl?: typeof fetch
     onRequest?: (request: PdfNetworkRequest) => void
+    initialLength?: number
   },
 ): Promise<PdfChunkPayload> {
   let response: Response
@@ -528,7 +471,11 @@ async function fetchPdfChunk(
       { status: response.status, retryable: true },
     )
   }
-  const bytes = await readRangeBody(response)
+  if (options.initialLength !== undefined && contentRange.total !== options.initialLength) {
+    await response.body?.cancel().catch(() => undefined)
+    throw pdfErrorForStatus(409, "", "")
+  }
+  const bytes = await readRangeBody(response, signal)
   const expected = range.end - range.start + 1
   if (bytes.byteLength !== expected) {
     throw new PdfLoadError(
@@ -542,7 +489,7 @@ async function fetchPdfChunk(
   cache.memory.set(
     resourceKeyId(key),
     bytes,
-    { mediaType: contentType, version: String(contentRange.total) },
+    { mediaType: contentType, version: String(contentRange.total), etag },
   )
   // 写缓存不阻塞返回 PDF 字节；慢 IndexedDB 或预算整理不应卡住首开。
   pdfChunkWriteBehind(cache.persistent).enqueue({
@@ -588,9 +535,16 @@ function validateContentType(response: Response): void {
 
 async function readRangeBody(
   response: Response,
+  signal: AbortSignal,
 ): Promise<Uint8Array> {
-  const buffer = await response.arrayBuffer()
-  return new Uint8Array(buffer)
+  try {
+    return new Uint8Array(await response.arrayBuffer())
+  } catch (error) {
+    if (signal.aborted) throw error
+    throw new PdfLoadError("network_error", "PDF 字节传输中断，请重试。", {
+      retryable: true, cause: error,
+    })
+  }
 }
 
 function checkSameOrigin(url: URL, currentHref: string): void {
@@ -638,18 +592,12 @@ export async function fetchInitialRange(
         fetchImpl: options.fetchImpl,
         onRequest: options.onRequest,
         priority: "critical",
-        revalidate: true,
+        initialLength: expectedBytes,
       },
     )
     return {
       data: chunk.bytes,
       totalBytes: chunk.totalBytes > 0 ? chunk.totalBytes : expectedBytes,
-      request: {
-        begin: 0,
-        end: chunk.end,
-        status: 206,
-        bytes: chunk.bytes.byteLength,
-      },
     }
   }
 
@@ -705,7 +653,7 @@ export async function fetchInitialRange(
         { status: 200, retryable: true },
       )
     }
-    const data = await readRangeBody(response)
+    const data = await readRangeBody(response, options.signal)
     const request: PdfNetworkRequest = {
       begin,
       end: data.byteLength - 1,
@@ -713,7 +661,7 @@ export async function fetchInitialRange(
       bytes: data.byteLength,
     }
     options.onRequest?.(request)
-    return { data, totalBytes: data.byteLength, request }
+    return { data, totalBytes: data.byteLength }
   }
 
   const contentRange = parseContentRange(response.headers.get("Content-Range"))
@@ -724,7 +672,7 @@ export async function fetchInitialRange(
       { status: response.status, retryable: true },
     )
   }
-  const data = await readRangeBody(response)
+  const data = await readRangeBody(response, options.signal)
   const expectedLength = contentRange.end - contentRange.begin + 1
   if (data.byteLength !== expectedLength) {
     throw new PdfLoadError(
@@ -740,7 +688,7 @@ export async function fetchInitialRange(
     bytes: data.byteLength,
   }
   options.onRequest?.(request)
-  return { data, totalBytes: contentRange.total, request }
+  return { data, totalBytes: contentRange.total }
 }
 
 interface TransportOptions {
@@ -751,6 +699,7 @@ interface TransportOptions {
   onRequest: (request: PdfNetworkRequest) => void
   onError: (error: unknown) => void
   cache?: ReaderCacheRuntime
+  rangePriority?: () => "critical" | "visible"
 }
 
 /**
@@ -765,12 +714,14 @@ export class HttpPdfRangeTransport extends PDFDataRangeTransport {
   readonly #onError: (error: unknown) => void
   readonly #cache: ReaderCacheRuntime | null
   readonly #length: number
-  readonly #controllers = new Set<AbortController>()
+  readonly #rangePriority: () => "critical" | "visible"
   readonly #pending = new Map<string, AbortController>()
   #aborted = false
 
   constructor(url: URL, options: TransportOptions) {
-    super(options.length, options.initialData)
+    // PDF.js transfers the initial buffer to its worker. The cache and its
+    // deferred writer still need the original bytes.
+    super(options.length, options.initialData.slice())
     this.#url = url
     this.#fetchImpl = options.fetchImpl ?? fetch
     this.#signal = options.signal
@@ -778,6 +729,7 @@ export class HttpPdfRangeTransport extends PDFDataRangeTransport {
     this.#onError = options.onError
     this.#cache = options.cache ?? null
     this.#length = options.length
+    this.#rangePriority = options.rangePriority ?? (() => "visible")
     this.#signal.addEventListener(
       "abort",
       () => {
@@ -788,7 +740,12 @@ export class HttpPdfRangeTransport extends PDFDataRangeTransport {
   }
 
   override requestDataRange(begin: number, end: number): void {
-    if (this.#aborted || end <= begin) {
+    if (this.#aborted) {
+      return
+    }
+    if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) ||
+        begin < 0 || end <= begin || end > this.#length) {
+      this.#onError(new PdfLoadError("invalid_content_range", "PDF 字节范围超出原件长度。"))
       return
     }
     const last = end - 1
@@ -798,10 +755,17 @@ export class HttpPdfRangeTransport extends PDFDataRangeTransport {
       return
     }
     const controller = new AbortController()
-    this.#controllers.add(controller)
     this.#pending.set(key, controller)
+    const priority = this.#rangePriority()
 
-    void this.#fetchRange(begin, last, controller.signal)
+    void this.#fetchRange(begin, last, controller.signal, priority)
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted && error instanceof PdfLoadError &&
+            (error.code === "network_error" || error.status >= 500)) {
+          return this.#fetchRange(begin, last, controller.signal, priority)
+        }
+        throw error
+      })
       .then((chunk) => {
         if (this.#aborted || controller.signal.aborted) {
           return
@@ -812,40 +776,14 @@ export class HttpPdfRangeTransport extends PDFDataRangeTransport {
         if (this.#aborted || controller.signal.aborted) {
           return
         }
+        // PDF.js 只接受完整范围。耗尽重试后由引擎提供重新打开入口。
         this.#onError(error)
-        // 解除 PDF.js range reader 的等待，让页面级错误可见，而不是悬挂。
-        this.onDataRange(begin, new Uint8Array(0))
       })
       .finally(() => {
-        this.#controllers.delete(controller)
         if (this.#pending.get(key) === controller) {
           this.#pending.delete(key)
         }
       })
-  }
-
-  /**
-   * 页切换时取消旧页面尚未完成的 Range 请求。
-   * 对每个取消的请求回空块解除 PDF.js range reader 等待；新页请求随后重新发起。
-   */
-  cancelPending(): number {
-    if (this.#aborted) {
-      return 0
-    }
-    let cancelled = 0
-    for (const [key, controller] of [...this.#pending]) {
-      const begin = Number(key.split("-")[0])
-      this.#pending.delete(key)
-      this.#controllers.delete(controller)
-      controller.abort()
-      cancelled += 1
-      try {
-        this.onDataRange(begin, new Uint8Array(0))
-      } catch {
-        // 文档可能已销毁。
-      }
-    }
-    return cancelled
   }
 
   override abort(): void {
@@ -853,10 +791,9 @@ export class HttpPdfRangeTransport extends PDFDataRangeTransport {
       return
     }
     this.#aborted = true
-    for (const controller of this.#controllers) {
+    for (const controller of this.#pending.values()) {
       controller.abort()
     }
-    this.#controllers.clear()
     this.#pending.clear()
   }
 
@@ -864,12 +801,13 @@ export class HttpPdfRangeTransport extends PDFDataRangeTransport {
     begin: number,
     end: number,
     signal: AbortSignal,
+    priority: "critical" | "visible",
   ): Promise<Uint8Array> {
     const cache = this.#cache
     if (cache !== null) {
       const ranges = pdfChunkRanges(begin, end + 1, this.#length)
       if (ranges.length === 0) {
-        return new Uint8Array(0)
+        throw new PdfLoadError("invalid_content_range", "PDF 字节范围超出已确认的原件长度。")
       }
       const chunks = await Promise.all(
         ranges.map((range) =>
@@ -877,7 +815,7 @@ export class HttpPdfRangeTransport extends PDFDataRangeTransport {
             signal,
             fetchImpl: this.#fetchImpl,
             onRequest: this.#onRequest,
-            priority: "visible",
+            priority,
           }),
         ),
       )
@@ -952,7 +890,7 @@ export class HttpPdfRangeTransport extends PDFDataRangeTransport {
         { status: response.status, retryable: true },
       )
     }
-    const data = await readRangeBody(response)
+    const data = await readRangeBody(response, signal)
     const expected = end - begin + 1
     if (data.byteLength !== expected) {
       throw new PdfLoadError(

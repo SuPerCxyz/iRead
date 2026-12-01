@@ -142,6 +142,10 @@ export class ManifestEpubBook implements FoliateBook {
     }))
   }
 
+  matchesManifest(manifest: EpubReaderManifest): boolean {
+    return this.manifest.bookId === manifest.bookId && this.manifest.fileVersion === manifest.fileVersion
+  }
+
   indexForPath(path: string): number {
     const exact = this.pathToIndex.get(path)
     if (exact !== undefined) {

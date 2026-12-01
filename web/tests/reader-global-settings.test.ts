@@ -56,6 +56,11 @@ const EXPECTED_FIELDS = {
 } as const
 
 describe("全局阅读默认字段矩阵", () => {
+  it("保留有效的自定义字体身份，包括文件暂时不可用时", () => {
+    expect(validateGlobalDraft({ reflow: { fontFamily: `custom:${"a".repeat(64)}` } })).toEqual({})
+    expect(validateGlobalDraft({ reflow: { fontFamily: "custom:../other.ttf" } })).toHaveProperty(["reflow.fontFamily"])
+  })
+
   it("EPUB/PDF/漫画只暴露各自格式字段，且不给 PDF/漫画混入文字字段", () => {
     expect(GLOBAL_READER_FORMATS.map((item) => item.id)).toEqual([
       "epub",

@@ -7,7 +7,6 @@ import {
   bookAuthorsFor,
   bookSubtitleFor,
   detailFactRows,
-  readingLinkFor,
 } from "../src/features/library/components/book-info"
 import type { BookDetail, BookSummary } from "../src/features/library/types"
 
@@ -24,8 +23,11 @@ const CANONICAL_ORDER = [
   "publisher",
   "language",
   "publishedAt",
+  "isbn",
+  "series",
+  "seriesIndex",
+  "completion",
   "fileName",
-  "identifier",
 ]
 
 function summary(overrides: Partial<BookSummary> = {}): BookSummary {
@@ -37,6 +39,7 @@ function summary(overrides: Partial<BookSummary> = {}): BookSummary {
     format: "epub",
     byteSize: 1536,
     status: "ready",
+    favorite: false,
     cover: null,
     progress: null,
     readingCapabilities: {
@@ -64,6 +67,8 @@ function detail(overrides: Partial<BookDetail> = {}): BookDetail {
       publishedAt: "2026-01-02",
       identifier: "urn:uuid:book-1",
       authors: ["元数据作者"],
+      series: "测试系列",
+      seriesIndex: 2.5,
       pageCount: 128,
       coverResourceId: null,
       indexVersion: 1,
@@ -76,22 +81,25 @@ function detail(overrides: Partial<BookDetail> = {}): BookDetail {
 }
 
 describe("书籍信息 canonical 顺序", () => {
-  it("identity 为 1-7，facts 为 8-14，合并后与 canonical 完全一致", () => {
+  it("保留 identity 与详情字段的统一顺序", () => {
     expect(BOOK_IDENTITY_ORDER).toEqual(CANONICAL_ORDER.slice(0, 7))
     expect(BOOK_FACT_ORDER).toEqual(CANONICAL_ORDER.slice(7))
     expect(BOOK_INFO_ORDER).toEqual(CANONICAL_ORDER)
-    expect(BOOK_INFO_ORDER).toHaveLength(14)
+    expect(BOOK_INFO_ORDER).toHaveLength(17)
   })
 
-  it("facts 内部顺序为文件大小、页数、出版社、语言、出版时间、文件名、标识", () => {
+  it("出版时间后显示系列与序号，然后显示文件名", () => {
     expect(BOOK_FACT_ORDER).toEqual([
       "fileSize",
       "pageCount",
       "publisher",
       "language",
       "publishedAt",
+      "isbn",
+      "series",
+      "seriesIndex",
+      "completion",
       "fileName",
-      "identifier",
     ])
   })
 })
@@ -112,17 +120,18 @@ describe("书籍信息 helper", () => {
     ).toEqual(["元数据作者"])
   })
 
-  it("详情 facts 按 canonical 顺序生成且不重复格式", () => {
+  it("详情 facts 按 canonical 顺序生成，省略格式与标识", () => {
     const rows = detailFactRows(detail())
-    expect(rows.map((row) => row.key)).toEqual(BOOK_FACT_ORDER)
+    expect(rows.map((row) => row.key)).toEqual(BOOK_FACT_ORDER.filter((key) => key !== "isbn" && key !== "completion"))
     expect(rows.map((row) => row.label)).toEqual([
       "文件大小",
       "页数",
       "出版社",
       "语言",
       "出版时间",
+      "系列",
+      "系列序号",
       "文件名",
-      "标识",
     ])
     expect(rows.map((row) => row.value)).toEqual([
       "1.5 KB",
@@ -130,13 +139,11 @@ describe("书籍信息 helper", () => {
       "测试出版社",
       "zh-CN",
       "2026-01-02",
+      "测试系列",
+      "2.5",
       "测试图书.epub",
-      "urn:uuid:book-1",
     ])
-    expect(rows.filter((row) => row.wide).map((row) => row.key)).toEqual([
-      "fileName",
-      "identifier",
-    ])
+    expect(rows.filter((row) => row.wide).map((row) => row.key)).toEqual(["fileName"])
     expect(rows.some((row) => row.label === "格式")).toBe(false)
   })
 
@@ -145,44 +152,16 @@ describe("书籍信息 helper", () => {
     expect(rows.map((row) => row.key)).toEqual(["fileSize", "fileName"])
     expect(rows.map((row) => row.label)).toEqual(["文件大小", "文件名"])
   })
-})
 
-describe("readingLinkFor 点击目标", () => {
-  it("可读且无进度：封面开始阅读，信息进入详情", () => {
-    const links = readingLinkFor(summary())
-    expect(links.coverTarget).toBe("/read/book-1")
-    expect(links.infoTarget).toBe("/books/book-1")
-    expect(links.labels.cover).toBe("开始阅读《测试图书》")
-    expect(links.labels.info).toBe("查看《测试图书》详情")
-  })
-
-  it("可读且有进度：封面继续阅读", () => {
-    const links = readingLinkFor(
-      summary({
-        progress: {
-          progressPercent: 42,
-          updatedAt: "2026-11-10T00:00:00Z",
-        },
-      }),
-    )
-    expect(links.coverTarget).toBe("/read/book-1")
-    expect(links.labels.cover).toBe("继续阅读《测试图书》")
-  })
-
-  it("不可读：封面与信息都回详情", () => {
-    const links = readingLinkFor(
-      summary({
-        status: "indexing",
-        readingCapabilities: {
-          canRead: false,
-          unavailableReason: "not_ready",
-          features: [],
-        },
-      }),
-    )
-    expect(links.coverTarget).toBe("/books/book-1")
-    expect(links.infoTarget).toBe("/books/book-1")
-    expect(links.labels.cover).toBe("查看《测试图书》详情")
-    expect(links.labels.info).toBe("查看《测试图书》详情")
+  it("显示经校验的 ISBN 和可辨识的旧完成依据", () => {
+    const book = detail()
+    if (!book.metadata) throw new Error("图书夹具缺少元数据")
+    book.metadata.identifier = "urn:isbn:978-0-306-40615-7"
+    book.readingActivity = { totalSeconds: 25, lastCompletion: { at: "2025-10-10T09:00:00Z", source: "legacy" } }
+    const rows = detailFactRows(book)
+    expect(rows.find((row) => row.key === "isbn")?.value).toBe("9780306406157")
+    expect(rows.find((row) => row.key === "completion")?.value).toContain("旧进度时间")
+    book.metadata.identifier = "9780306406151"
+    expect(detailFactRows(book).some((row) => row.key === "isbn")).toBe(false)
   })
 })

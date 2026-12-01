@@ -80,15 +80,8 @@ func NewCacheHandlers(options CacheOptions) (*CacheHandlers, error) {
 }
 
 type cacheUsageDTO struct {
-	DerivedBytes int64          `json:"derivedBytes"`
-	Entries      int64          `json:"entries"`
-	ByKind       cacheByKindDTO `json:"byKind"`
-	Task         *taskDTO       `json:"task"`
-}
-
-type cacheByKindDTO struct {
-	Covers jobs.CacheKindUsage `json:"covers"`
-	Comic  jobs.CacheKindUsage `json:"comic"`
+	jobs.CacheUsage
+	Task *taskDTO `json:"task"`
 }
 
 type cacheClearRequest struct {
@@ -178,13 +171,8 @@ func (h *CacheHandlers) handleUsage(w http.ResponseWriter, r *http.Request) {
 		taskValue = &dto
 	}
 	writeJSON(w, http.StatusOK, dataEnvelope{Data: cacheUsageDTO{
-		DerivedBytes: usage.DerivedBytes,
-		Entries:      usage.Entries,
-		ByKind: cacheByKindDTO{
-			Covers: usage.ByKind[jobs.CacheKindCovers],
-			Comic:  usage.ByKind[jobs.CacheKindComic],
-		},
-		Task: taskValue,
+		CacheUsage: usage,
+		Task:       taskValue,
 	}})
 }
 

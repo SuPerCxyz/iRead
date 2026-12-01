@@ -16,6 +16,7 @@ export interface AuthStatus extends BaseAuthStatus {
    * 只有服务端明确返回 true 才跳过登录/初始化界面。
    */
   devNoAuth?: boolean
+  oidcEnabled?: boolean
 }
 
 export const AUTH_STATUS_ENDPOINT = "/api/v1/auth/status"
@@ -37,6 +38,7 @@ function remember(status: BaseAuthStatus, data: unknown): AuthStatus {
     ...status,
     setupTokenRequired: readSetupTokenRequired(data),
     devNoAuth: readDevNoAuth(data),
+    oidcEnabled: isRecord(data) && data.oidcEnabled === true,
   }
 }
 
@@ -81,6 +83,22 @@ export async function loginAdmin(password: string): Promise<AuthStatus> {
     auth: false,
   })
   return remember(parseAuthResult(data), data)
+}
+
+export async function startOIDCLogin(returnTo: string): Promise<string> {
+  const data = await apiRequest<unknown>("/api/v1/auth/oidc/start", {
+    method: "POST",
+    body: { returnTo },
+    auth: false,
+  })
+  if (!isRecord(data) || typeof data.authorizationUrl !== "string") {
+    throw new Error("OIDC 授权地址缺失")
+  }
+  const url = new URL(data.authorizationUrl)
+  if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) {
+    throw new Error("OIDC 授权地址无效")
+  }
+  return url.href
 }
 
 export async function logoutAdmin(): Promise<void> {

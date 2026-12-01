@@ -26,13 +26,8 @@ var (
 	pdfAuthorPattern  = regexp.MustCompile(`/Author`)
 )
 
-func extractPDF(ctx context.Context, filePath, displayTitle string, report phaseReporter, coverMode PDFCoverMode, logger *slog.Logger) (extraction, error) {
-	if err := statBookFile(filePath); err != nil {
-		return extraction{}, err
-	}
-	// formats.Validate 已实现 PDF xref/trailer/页数解析；这里复用它，避免在
-	// worker 中维护第二套 PDF 结构解析器。
-	validated, err := formats.Validate(ctx, filePath, "pdf")
+func extractPDF(ctx context.Context, file *os.File, displayTitle string, report phaseReporter, coverMode PDFCoverMode, logger *slog.Logger) (extraction, error) {
+	validated, err := formats.ValidateFile(ctx, file, formats.FormatPDF)
 	if err != nil {
 		if errors.Is(err, formats.ErrTempFileUnavailable) {
 			return extraction{}, fileUnavailable(err)
@@ -61,7 +56,7 @@ func extractPDF(ctx context.Context, filePath, displayTitle string, report phase
 			result.Authors = append(result.Authors, trimmed)
 		}
 	}
-	infoTitle, infoAuthor := extractPDFInfo(filePath)
+	infoTitle, infoAuthor := extractPDFInfo(file)
 	if result.Title == nil {
 		if infoTitle != "" {
 			value := infoTitle
@@ -93,7 +88,7 @@ func extractPDF(ctx context.Context, filePath, displayTitle string, report phase
 	}
 	// 封面是可选派生资源：渲染失败/超时/工具缺失只记录告警，不阻断索引，
 	// 也不把 extraction_status 降为 partial（元数据与页数仍然完整）。
-	cover, coverErr := renderPDFCover(ctx, filePath, coverMode)
+	cover, coverErr := renderPDFCover(ctx, file, coverMode)
 	if coverErr != nil {
 		if logger != nil {
 			logger.Warn("PDF 封面渲染失败，跳过封面", "error", coverErr)
@@ -104,12 +99,7 @@ func extractPDF(ctx context.Context, filePath, displayTitle string, report phase
 	return result, nil
 }
 
-func extractPDFInfo(filePath string) (title, author string) {
-	file, err := os.Open(filePath)
-	if err != nil {
-		return "", ""
-	}
-	defer file.Close()
+func extractPDFInfo(file *os.File) (title, author string) {
 	info, err := file.Stat()
 	if err != nil || info.Size() <= 0 {
 		return "", ""

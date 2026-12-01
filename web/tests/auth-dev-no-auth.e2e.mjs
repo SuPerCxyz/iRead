@@ -357,10 +357,14 @@ async function main() {
       .locator(".iread-sidebar-admin")
       .getByText(DEV_MARKER, { exact: true })
       .waitFor()
-    await dev.page
-      .locator(".iread-topbar")
-      .getByText(DEV_MARKER, { exact: true })
-      .waitFor()
+    assert.equal(
+      await dev.page
+        .locator(".iread-topbar")
+        .getByText(DEV_MARKER, { exact: true })
+        .count(),
+      0,
+      "顶栏不得显示开发模式标识",
+    )
 
     // 开发模式仍允许打开上传入口，不因缺少登录会话被拦截。
     await dev.page.locator(".iread-topbar__upload").click()

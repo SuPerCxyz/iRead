@@ -167,6 +167,24 @@ export function isInteractiveTarget(target: EventTarget | null): boolean {
 }
 
 /**
+ * 焦点落在工具栏按钮/链接上时，方向键和翻屏键仍应滚动正文。
+ * 输入框、下拉框、滑块、开关、标签页与可编辑区保留自己的按键语义；
+ * 正文 iframe 内的链接也不算工具栏按钮，保留原生行为。
+ */
+export function isToolbarButtonTarget(target: EventTarget | null): boolean {
+  const element = readerTargetElement(target)
+  if (element === null) return false
+  const ownerView = element.ownerDocument?.defaultView
+  if (ownerView?.frameElement != null) {
+    return false
+  }
+  if (element.closest("input, textarea, select, [contenteditable]") !== null) {
+    return false
+  }
+  return element.closest("button, a[href], [role='button']") !== null
+}
+
+/**
  * 上下方向键/翻屏键的滚动方向：向下为 1，向上为 -1，非滚动键为 0。
  * Shift+方向键属于键盘扩选，Shift+Space 才是“上一页”。
  */

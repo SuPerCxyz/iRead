@@ -60,7 +60,6 @@ func newTestEnv(t *testing.T, providers []string, client *http.Client) *testEnv 
 		Providers:  providers,
 		Auto:       true,
 		HTTPClient: client,
-		Now:        func() time.Time { return clock },
 	})
 	if err != nil {
 		_ = database.Close()
@@ -167,6 +166,73 @@ func TestRefreshFillsOnlyMissingFields(t *testing.T) {
 	}
 	if displayTitle != "本地显示名" {
 		t.Fatalf("display_title 被覆盖: %q", displayTitle)
+	}
+}
+
+func TestConcurrentRefreshReportsOnlyCommittedFieldsAndConsistentTitle(t *testing.T) {
+	arrived := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var callCount atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := "候选一"
+		if callCount.Add(1) == 2 {
+			name = "候选二"
+		}
+		arrived <- struct{}{}
+		select {
+		case <-release:
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []map[string]string{{"title": name, "subtitle": "在线副标题"}}})
+		case <-r.Context().Done():
+		}
+	}))
+	defer upstream.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	env := newTestEnv(t, nil, upstream.Client())
+	env.mustCreateProvider(t, "race", upstream.URL, "", "", true)
+	bookID := env.insertBook("文件名", "", "", nil)
+	type outcome struct {
+		result RefreshResult
+		err    *Error
+	}
+	outcomes := make(chan outcome, 2)
+	for range 2 {
+		go func() {
+			result, apiErr := env.service.Refresh(ctx, bookID, false)
+			outcomes <- outcome{result, apiErr}
+		}()
+	}
+	for range 2 {
+		select {
+		case <-arrived:
+		case <-ctx.Done():
+			t.Fatal("并发刷新未进入提供方")
+		}
+	}
+	if _, apiErr := env.service.UpdateManualMetadata(ctx, bookID, map[string]json.RawMessage{"subtitle": json.RawMessage(`"手动副标题"`)}); apiErr != nil {
+		t.Fatal(apiErr)
+	}
+	close(release)
+	titleReports, displayReports := 0, 0
+	for range 2 {
+		result := <-outcomes
+		if result.err != nil || contains(result.result.Filled, "subtitle") {
+			t.Fatalf("刷新误报手动副标题: %+v, %v", result.result, result.err)
+		}
+		if contains(result.result.Filled, "title") {
+			titleReports++
+		}
+		if contains(result.result.Filled, "displayTitle") {
+			displayReports++
+		}
+	}
+	if titleReports != 1 || displayReports != 1 {
+		t.Fatalf("补全计数 title=%d displayTitle=%d", titleReports, displayReports)
+	}
+	stored, err := env.store.GetMetadataSnapshot(ctx, bookID)
+	if err != nil || stored.Title == nil || *stored.Title != stored.DisplayTitle ||
+		stored.Subtitle == nil || *stored.Subtitle != "手动副标题" {
+		t.Fatalf("元数据和显示名不一致: %+v, %v", stored, err)
 	}
 }
 
@@ -321,6 +387,87 @@ func TestRefreshAppliesCoverAndKeepsSource(t *testing.T) {
 	}
 }
 
+func TestApplyReplaceCoverOffersCandidateAndReplacesExisting(t *testing.T) {
+	imageData := makePNG(t, 800, 1200)
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search":
+			json.NewEncoder(w).Encode(map[string]any{
+				"results": []any{map[string]any{
+					"title":    "Replacement Cover",
+					"coverUrl": server.URL + "/cover.png",
+				}},
+			})
+		case "/cover.png":
+			w.Header().Set("Content-Type", "image/png")
+			w.Write(imageData)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	env := newTestEnv(t, nil, server.Client())
+	env.mustCreateProvider(t, "covermock", server.URL, "", "", true)
+	bookID := env.insertBook("Replacement Cover", "", "", nil)
+	if _, err := env.db.Exec(`UPDATE book_metadata SET cover_resource_id = 'cover:1', cover_source = 'old' WHERE book_id = ?`, bookID); err != nil {
+		t.Fatal(err)
+	}
+
+	refresh, apiErr := env.service.Refresh(context.Background(), bookID, true)
+	if apiErr != nil {
+		t.Fatalf("Refresh() = %+v", apiErr)
+	}
+	if refresh.CoverFilled {
+		t.Fatalf("已有封面不得自动替换: %+v", refresh)
+	}
+	if refresh.CoverCandidate == nil || refresh.CoverCandidate.URL == "" {
+		t.Fatalf("应返回候选封面供确认: %+v", refresh)
+	}
+	var coverID string
+	if err := env.db.QueryRow(`SELECT cover_resource_id FROM book_metadata WHERE book_id = ?`, bookID).Scan(&coverID); err != nil {
+		t.Fatal(err)
+	}
+	if coverID != "cover:1" {
+		t.Fatalf("刷新后封面引用 = %q，期望保持 cover:1", coverID)
+	}
+
+	// 未显式确认时，即使带 coverUrl 也不能替换。
+	skipped, apiErr := env.service.Apply(context.Background(), bookID, ApplySelection{
+		Source: refresh.CoverCandidate.Source, CoverURL: refresh.CoverCandidate.URL,
+	})
+	if apiErr != nil {
+		t.Fatalf("Apply(skip) = %+v", apiErr)
+	}
+	if skipped.CoverFilled {
+		t.Fatalf("缺少 replaceCover 时不得替换封面: %+v", skipped)
+	}
+
+	applied, apiErr := env.service.Apply(context.Background(), bookID, ApplySelection{
+		Source: refresh.CoverCandidate.Source, CoverURL: refresh.CoverCandidate.URL, ReplaceCover: true,
+	})
+	if apiErr != nil {
+		t.Fatalf("Apply(replace) = %+v", apiErr)
+	}
+	if !applied.CoverFilled {
+		t.Fatalf("显式确认后应替换封面: %+v", applied)
+	}
+	var replacedID, source string
+	if err := env.db.QueryRow(`SELECT cover_resource_id, cover_source FROM book_metadata WHERE book_id = ?`, bookID).
+		Scan(&replacedID, &source); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(replacedID, "cover:1:") || source != "covermock" {
+		t.Fatalf("替换后封面引用 = %q source=%q", replacedID, source)
+	}
+	for _, variant := range []string{"grid", "detail"} {
+		path := filepath.Join(env.cacheDir, "covers", bookID, "1", variant+".jpg")
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("缺少替换后的 %s 封面: %v", variant, err)
+		}
+	}
+}
+
 func TestRefreshWithoutNetworkKeepsLocalMetadata(t *testing.T) {
 	// 指向一个已关闭端口，模拟无网/上游不可达。
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
@@ -351,8 +498,9 @@ func TestRefreshWithoutNetworkKeepsLocalMetadata(t *testing.T) {
 func TestProviderCRUDNeverReturnsAuthValue(t *testing.T) {
 	env := newTestEnv(t, nil, nil)
 	authValue := "super-secret-token"
+	authHeader := "Authorization"
 	provider, apiErr := env.service.CreateProvider(context.Background(), ProviderInput{
-		Name: "private", BaseURL: "https://example.com", AuthHeader: "Authorization",
+		Name: "private", BaseURL: "https://example.com", AuthHeader: &authHeader,
 		AuthValue: &authValue, Enabled: true, Priority: 10,
 	})
 	if apiErr != nil {
@@ -422,7 +570,7 @@ func TestFieldPriorityValidation(t *testing.T) {
 func (e *testEnv) mustCreateProvider(t *testing.T, name, baseURL, authHeader, authValue string, allowPrivate bool) {
 	t.Helper()
 	input := ProviderInput{
-		Name: name, BaseURL: baseURL, AuthHeader: authHeader, Enabled: true,
+		Name: name, BaseURL: baseURL, AuthHeader: &authHeader, Enabled: true,
 		Priority: 10, AllowPrivate: allowPrivate,
 	}
 	if authValue != "" {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { fetchBookListPage } from "../src/features/library/api"
 import { parseLibraryFilters } from "../src/features/library/filters"
+import { apiGet, subscribeUnauthorized } from "../src/lib/api"
 import {
   collectionDiff,
   normalizeCollectionName,
@@ -64,6 +65,21 @@ describe("book list shelf parameters", () => {
     expect(url.searchParams.has("scope")).toBe(false)
   })
 
+  it("combines the favorites shelf with search, sorting and paging", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => listResponse()))
+    const filters = parseLibraryFilters(
+      new URLSearchParams("shelf=favorites&format=epub&q=基地&sort=title&cursor=next"),
+    )
+    await fetchBookListPage(filters)
+    const query = lastRequestUrl().searchParams
+    expect(query.get("favorites")).toBe("true")
+    expect(query.get("q")).toBe("基地")
+    expect(query.get("sort")).toBe("title")
+    expect(query.get("format")).toBe("epub")
+    expect(query.get("cursor")).toBe("next")
+    expect(query.has("collection")).toBe(false)
+  })
+
   it("omits shelf parameters when no shelf is selected", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => listResponse()))
     await fetchBookListPage({ shelf: null, limit: 24 })
@@ -71,6 +87,7 @@ describe("book list shelf parameters", () => {
     expect(url.searchParams.has("scope")).toBe(false)
     expect(url.searchParams.has("collection")).toBe(false)
     expect(url.searchParams.has("series")).toBe(false)
+    expect(url.searchParams.has("favorites")).toBe(false)
   })
 
   it("drops the cursor when the shelf changes", () => {
@@ -86,6 +103,50 @@ describe("book list shelf parameters", () => {
     expect(shelfParamValue({ kind: "system", key: "unread" })).toBe(
       "system:unread",
     )
+  })
+})
+
+describe("book list transport", () => {
+  it("preserves cursor and total while ordinary API reads still return only data", async () => {
+    const envelope = { data: [], meta: { nextCursor: "next-page", total: 17 } }
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(envelope)))
+    await expect(fetchBookListPage({ cursor: "previous-page" })).resolves.toEqual({
+      books: [], nextCursor: "next-page", total: 17,
+    })
+    const [, init] = vi.mocked(fetch).mock.calls[0]
+    expect(init).toMatchObject({ credentials: "same-origin", method: "GET", headers: { Accept: "application/json" } })
+    expect(lastRequestUrl().searchParams.get("cursor")).toBe("previous-page")
+    await expect(apiGet("/api/example")).resolves.toEqual([])
+  })
+
+  it("uses the same unauthorized event and Retry-After as other API calls", async () => {
+    const notify = vi.fn()
+    const unsubscribe = subscribeUnauthorized(notify)
+    const get = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: { code: "unauthenticated" } }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ error: { code: "rate_limited" } }, {
+        status: 429, headers: { "Retry-After": "7", "X-Request-Id": "request-7" },
+      }))
+    vi.stubGlobal("fetch", get)
+    try {
+      await expect(fetchBookListPage()).rejects.toMatchObject({ status: 401 })
+      expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 401, code: "unauthenticated" }))
+      await expect(fetchBookListPage()).rejects.toMatchObject({ status: 429, retryAfterSeconds: 7, requestId: "request-7" })
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it("passes caller cancellation through without replacing AbortError", async () => {
+    const controller = new AbortController()
+    const reason = new DOMException("停止旧筛选请求", "AbortError")
+    vi.stubGlobal("fetch", vi.fn((_input, options: RequestInit) => new Promise((_, reject) => {
+      expect(options.signal).toBe(controller.signal)
+      options.signal?.addEventListener("abort", () => reject(options.signal?.reason), { once: true })
+    })))
+    const request = fetchBookListPage({ cursor: "stale-page" }, controller.signal)
+    controller.abort(reason)
+    await expect(request).rejects.toBe(reason)
   })
 })
 

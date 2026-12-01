@@ -10,7 +10,7 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
 
-import { normalizePathname } from "@/lib/path"
+import { METADATA_SOURCES_PATH, normalizePathname } from "@/lib/path"
 
 interface Crumb {
   label: string
@@ -36,8 +36,16 @@ function buildCrumbs(pathname: string): Crumb[] {
     ]
   }
 
+  if (path === "/excerpts") {
+    return [{ label: "首页", to: "/" }, { label: "书摘" }]
+  }
+
   if (path === "/settings") {
     return [{ label: "首页", to: "/" }, { label: "设置" }]
+  }
+
+  if (path === METADATA_SOURCES_PATH) {
+    return [{ label: "首页", to: "/" }, { label: "设置", to: "/settings" }, { label: "元数据来源" }]
   }
 
   return [{ label: "首页", to: "/" }, { label: "页面不存在" }]

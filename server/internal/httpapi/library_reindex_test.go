@@ -574,6 +574,10 @@ func TestBookReindexRebuildsStaleEPUBManifest(t *testing.T) {
 	if storedVersion != 1 {
 		t.Fatalf("首次持久化 manifest indexVersion = %d", storedVersion)
 	}
+	rename := patchBookTitle(env, bookID, "EPUB 100% 完成")
+	if rename.Code != http.StatusOK {
+		t.Fatalf("EPUB 改名 status = %d，body=%s", rename.Code, rename.Body)
+	}
 
 	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -602,8 +606,15 @@ func TestBookReindexRebuildsStaleEPUBManifest(t *testing.T) {
 		t.Fatalf("重索引后 manifest status = %d，body=%s", second.Code, second.Body.String())
 	}
 	secondManifest := decodeLibraryData[epub.Manifest](t, second)
-	if secondManifest.IndexVersion != 2 {
-		t.Fatalf("重索引后 manifest indexVersion = %d，期望 2", secondManifest.IndexVersion)
+	if secondManifest.IndexVersion != 2 || secondManifest.FileVersion != firstManifest.FileVersion ||
+		len(secondManifest.FormatData.Spine) == 0 {
+		t.Fatalf("EPUB 重建 manifest = %+v", secondManifest)
+	}
+	resourceURL := "/api/v1/books/" + bookID + "/versions/" + secondManifest.FileVersion +
+		"/resources/" + secondManifest.FormatData.Spine[0].ResourceID
+	resource := env.request(http.MethodGet, resourceURL, nil, "")
+	if resource.Code != http.StatusOK || !strings.Contains(resource.Body.String(), "Chapter 1") {
+		t.Fatalf("改名后 EPUB 正文 status = %d，body=%s", resource.Code, resource.Body)
 	}
 	var storedJSON string
 	if err := env.db.QueryRow(`SELECT index_version, manifest_json FROM book_manifests WHERE book_id = ?`, bookID).

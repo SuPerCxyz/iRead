@@ -26,18 +26,30 @@ import (
 
 // 允许的图书格式。
 const (
-	FormatEPUB = "epub"
-	FormatPDF  = "pdf"
-	FormatCBZ  = "cbz"
-	FormatCBR  = "cbr"
+	FormatEPUB     = "epub"
+	FormatPDF      = "pdf"
+	FormatCBZ      = "cbz"
+	FormatCBR      = "cbr"
+	FormatMarkdown = "md"
+	FormatTXT      = "txt"
+	FormatDOCX     = "docx"
+	FormatDOC      = "doc"
+	FormatRTF      = "rtf"
+	FormatODT      = "odt"
 )
 
 // 服务端嗅探后写入 book_files.media_type 的值，不信任客户端声明。
 const (
-	MediaTypeEPUB = "application/epub+zip"
-	MediaTypePDF  = "application/pdf"
-	MediaTypeCBZ  = "application/vnd.comicbook+zip"
-	MediaTypeCBR  = "application/vnd.comicbook-rar"
+	MediaTypeEPUB     = "application/epub+zip"
+	MediaTypePDF      = "application/pdf"
+	MediaTypeCBZ      = "application/vnd.comicbook+zip"
+	MediaTypeCBR      = "application/vnd.comicbook-rar"
+	MediaTypeMarkdown = "text/markdown"
+	MediaTypeTXT      = "text/plain"
+	MediaTypeDOCX     = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	MediaTypeDOC      = "application/msword"
+	MediaTypeRTF      = "application/rtf"
+	MediaTypeODT      = "application/vnd.oasis.opendocument.text"
 )
 
 // 校验拒绝时使用的唯一错误码。
@@ -64,9 +76,10 @@ const (
 
 // 可保存但当前不可读的原因。
 const (
-	UnsupportedDRMProtected = "drm_protected"
-	UnsupportedPDFEncrypted = "pdf_encrypted"
-	UnsupportedCBRDeferred  = "cbr_parser_deferred"
+	UnsupportedDRMProtected     = "drm_protected"
+	UnsupportedPDFEncrypted     = "pdf_encrypted"
+	UnsupportedCBRDeferred      = "cbr_parser_deferred"
+	UnsupportedDocumentTextSize = "document_preview_too_large"
 )
 
 // 校验预算，与阶段2共享决策一致。
@@ -163,11 +176,30 @@ func IsRejection(err error) bool {
 //
 // 函数不会修改文件内容、路径或时间戳，也不会把整个文件读入内存。
 func Validate(ctx context.Context, tempPath, ext string) (Result, error) {
+	return validate(ctx, ext, func(ctx context.Context, format string) (Result, error) {
+		file, err := os.Open(tempPath)
+		if err != nil {
+			return Result{}, ErrTempFileUnavailable
+		}
+		defer file.Close()
+		return validateOpenFile(ctx, file, format)
+	})
+}
+
+// ValidateFile applies the same checks to an already opened original. The caller
+// owns the file and its seek position is preserved.
+func ValidateFile(ctx context.Context, file *os.File, ext string) (Result, error) {
+	return validate(ctx, ext, func(ctx context.Context, format string) (Result, error) {
+		return validateOpenFile(ctx, file, format)
+	})
+}
+
+func validate(ctx context.Context, ext string, inspect func(context.Context, string) (Result, error)) (Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	format, ok := normalizeExtension(ext)
+	format, ok := FormatForExtension(ext)
 	if !ok {
 		return rejection(ReasonExtensionNotAllowed, nil)
 	}
@@ -178,13 +210,10 @@ func Validate(ctx context.Context, tempPath, ext string) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return rejection(ReasonParserTimeout, err)
 	}
+	return inspect(ctx, format)
+}
 
-	f, err := os.Open(tempPath)
-	if err != nil {
-		return Result{}, ErrTempFileUnavailable
-	}
-	defer f.Close()
-
+func validateOpenFile(ctx context.Context, f *os.File, format string) (Result, error) {
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		return Result{}, ErrTempFileUnavailable
@@ -203,6 +232,10 @@ func Validate(ctx context.Context, tempPath, ext string) (Result, error) {
 			return rejection(ReasonParserTimeout, ctxErr)
 		}
 		return rejection(ReasonCorruptContainer, nil)
+	}
+
+	if IsDocument(format) {
+		return finishValidation(validateDocument(ctx, f, size, head, format))
 	}
 
 	kind := sniffFormat(head)
@@ -237,14 +270,46 @@ func finishValidation(result Result, err error) (Result, error) {
 	return result, err
 }
 
-func normalizeExtension(ext string) (string, bool) {
+// FormatForExtension 解析书库分类。两种 Markdown 后缀共用分类，调用方仍保留原扩展名。
+func FormatForExtension(ext string) (string, bool) {
 	ext = strings.ToLower(strings.TrimSpace(ext))
 	ext = strings.TrimPrefix(ext, ".")
 	switch ext {
-	case FormatEPUB, FormatPDF, FormatCBZ, FormatCBR:
+	case FormatEPUB, FormatPDF, FormatCBZ, FormatCBR, FormatMarkdown, FormatTXT,
+		FormatDOCX, FormatDOC, FormatRTF, FormatODT:
 		return ext, true
+	case "markdown":
+		return FormatMarkdown, true
 	default:
 		return "", false
+	}
+}
+
+// MediaType 返回实际原件类型，不用预览类型替代原件。
+func MediaType(format string) string {
+	switch format {
+	case FormatEPUB:
+		return MediaTypeEPUB
+	case FormatPDF:
+		return MediaTypePDF
+	case FormatCBZ:
+		return MediaTypeCBZ
+	case FormatCBR:
+		return MediaTypeCBR
+	case FormatMarkdown:
+		return MediaTypeMarkdown
+	case FormatTXT:
+		return MediaTypeTXT
+	case FormatDOCX:
+		return MediaTypeDOCX
+	case FormatDOC:
+		return MediaTypeDOC
+	case FormatRTF:
+		return MediaTypeRTF
+	case FormatODT:
+		return MediaTypeODT
+	default:
+		return "application/octet-stream"
 	}
 }
 

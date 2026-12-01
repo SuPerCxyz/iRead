@@ -500,18 +500,22 @@ func TestResolverCannotEscapeBooksDir(t *testing.T) {
 	digest := sha256.Sum256(secret)
 	fileVersion := hex.EncodeToString(digest[:])
 
-	for _, rel := range []string{
-		"../secret.pdf",
-		"book/../secret.pdf",
-		"book/../../secret.pdf",
-		secretPath,
-		"book/%2e%2e/%2e%2e/secret.pdf",
-		"book\\..\\secret.pdf",
+	for _, test := range []struct {
+		path   string
+		status int
+	}{
+		{"../secret.pdf", http.StatusNotFound},
+		{"book/../secret.pdf", http.StatusNotFound},
+		{"book/../../secret.pdf", http.StatusNotFound},
+		{secretPath, http.StatusNotFound},
+		// A registered filename with percent signs is never URL-decoded.
+		{"book/%2e%2e/%2e%2e/secret.pdf", http.StatusServiceUnavailable},
+		{"book\\..\\secret.pdf", http.StatusNotFound},
 	} {
-		t.Run(rel, func(t *testing.T) {
+		t.Run(test.path, func(t *testing.T) {
 			handler, err := pdf.NewHandler(pdf.Options{
 				Resolver: resolverFunc(func(context.Context, string) (pdf.Source, error) {
-					return pdf.Source{StorageRelPath: rel, ByteSize: int64(len(secret)), SHA256: fileVersion}, nil
+					return pdf.Source{StorageRelPath: test.path, ByteSize: int64(len(secret)), SHA256: fileVersion}, nil
 				}),
 				BooksDir: booksDir,
 				Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -523,14 +527,41 @@ func TestResolverCannotEscapeBooksDir(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, target, nil)
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, request)
-			if recorder.Code != http.StatusNotFound {
-				t.Fatalf("越界路径 status = %d，期望 404", recorder.Code)
+			if recorder.Code != test.status {
+				t.Fatalf("存储路径 status = %d，期望 %d", recorder.Code, test.status)
 			}
 			body := recorder.Body.String()
 			if strings.Contains(body, root) || strings.Contains(body, "secret") {
 				t.Fatalf("响应泄露越界路径: %s", body)
 			}
 		})
+	}
+}
+
+func TestLiteralPercentSequencesReadOriginal(t *testing.T) {
+	env := newTestEnv(t)
+	const name = "chapter%2F%2e%2e.pdf"
+	source := filepath.Join(env.booksDir, env.bookID, env.fileVersion+".pdf")
+	if err := os.Rename(source, filepath.Join(env.booksDir, env.bookID, name)); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := pdf.NewHandler(pdf.Options{
+		Resolver: resolverFunc(func(context.Context, string) (pdf.Source, error) {
+			return pdf.Source{
+				StorageRelPath: env.bookID + "/" + name,
+				ByteSize:       int64(len(env.content)),
+				SHA256:         env.fileVersion,
+			}, nil
+		}),
+		BooksDir: env.booksDir,
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := env.requestHandler(handler, http.MethodGet, env.contentURL())
+	if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), env.content) {
+		t.Fatalf("字面百分号路径返回 status=%d bytes=%d", response.Code, response.Body.Len())
 	}
 }
 

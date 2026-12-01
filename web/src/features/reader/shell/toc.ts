@@ -1,6 +1,10 @@
 import type { PdfOutlineEntry } from "../pdf"
+import { chapterFragment } from "../epub/sanitize"
+import type { PdfAnnotationRect } from "../reading-tools"
 import {
   progressPercentForPage,
+  type EpubCfiLocatorPayload,
+  type EpubReaderManifest,
   type ReaderLocation,
   type ReaderManifest,
   type ReaderTocItem,
@@ -18,13 +22,61 @@ export interface FlatPdfOutlineEntry {
   level: number
 }
 
+export function tocEntryId(parentId: string, index: number): string {
+  return parentId.length === 0 ? String(index) : `${parentId}.${index}`
+}
+
+export function tocNodeAt<T extends { children: T[] }>(items: readonly T[], path: readonly number[]): T | null {
+  let node: T | null = null
+  for (const index of path) {
+    const next = items[index]
+    if (next === undefined) return null
+    node = next
+    items = next.children
+  }
+  return node
+}
+
+export function pdfSectionTitles(items: PdfOutlineEntry[], rect: PdfAnnotationRect): string[] | undefined {
+  let page = 0
+  let top = Infinity
+  let matches: string[][] = []
+  const visit = (items: PdfOutlineEntry[], parents: string[]) => {
+    for (const item of items) {
+      const titles = [...parents, item.title]
+      const target = item.destination
+      if (target && target.page <= rect.page && (target.page < rect.page || target.top === undefined || target.top >= rect.top)) {
+        const coordinate = target.top ?? Infinity
+        if (target.page > page || target.page === page && coordinate < top) {
+          matches = [titles]
+          page = target.page
+          top = coordinate
+        } else if (target.page === page && coordinate === top) {
+          matches.push(titles)
+        }
+      }
+      visit(item.children, titles)
+    }
+  }
+  visit(items, [])
+  const common = matches[0]?.filter((_, index, first) => matches.every(path =>
+    first.slice(0, index + 1).every((title, i) => title === path[i]))) ?? []
+  return common.length ? common : undefined
+}
+
+export function tocAncestorIds(id: string | null): string[] {
+  if (id === null) return []
+  const parts = id.split(".")
+  return parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("."))
+}
+
 export function flattenPdfOutline(
   entries: PdfOutlineEntry[],
 ): FlatPdfOutlineEntry[] {
   const result: FlatPdfOutlineEntry[] = []
   const walk = (items: PdfOutlineEntry[], parentId: string, depth: number) => {
     items.forEach((entry, index) => {
-      const id = parentId.length === 0 ? String(index) : `${parentId}.${index}`
+      const id = tocEntryId(parentId, index)
       result.push({ id, entry, level: depth })
       if (entry.children.length > 0) {
         walk(entry.children, id, depth + 1)
@@ -35,11 +87,25 @@ export function flattenPdfOutline(
   return result
 }
 
+export function findCurrentPdfOutlineId(entries: FlatPdfOutlineEntry[], page: number | null): string | null {
+  if (page === null) return null
+  let current: FlatPdfOutlineEntry | null = null
+  let nearestPage = 0
+  for (const row of entries) {
+    const entryPage = row.entry.page
+    if (entryPage !== null && entryPage <= page && entryPage >= nearestPage) {
+      current = row
+      nearestPage = entryPage
+    }
+  }
+  return current?.id ?? null
+}
+
 export function flattenToc(toc: ReaderTocItem[]): FlatTocEntry[] {
   const result: FlatTocEntry[] = []
   const walk = (items: ReaderTocItem[], parentId: string, depth: number) => {
     items.forEach((item, index) => {
-      const id = parentId.length === 0 ? String(index) : `${parentId}.${index}`
+      const id = tocEntryId(parentId, index)
       result.push({ id, item, level: depth })
       if (item.children.length > 0) {
         walk(item.children, id, depth + 1)
@@ -69,8 +135,19 @@ function pdfPageFromHref(item: ReaderTocItem): number | null {
   return null
 }
 
+export function tocItemHasTarget(manifest: Pick<ReaderManifest, "format">, item: ReaderTocItem): boolean {
+  if (manifest.format === "pdf") return pdfPageFromHref(item) !== null
+  return manifest.format === "epub" && (item.resourceId.length > 0 || item.href.length > 0)
+}
+
 function normalizeHref(value: string): string {
   return value.replace(/^\.\//, "").split("#")[0] ?? value
+}
+
+export function epubTocHasTarget(manifest: EpubReaderManifest, entries: FlatTocEntry[]): boolean {
+  const ids = new Set(manifest.formatData.spine.map(section => section.resourceId))
+  const paths = new Set(manifest.formatData.spine.map(section => normalizeHref(section.href)))
+  return entries.some(({ item }) => item.resourceId ? ids.has(item.resourceId) : paths.has(normalizeHref(item.href)))
 }
 
 function epubResourceMatches(
@@ -87,10 +164,44 @@ function epubResourceMatches(
   return normalizeHref(item.href) === normalizeHref(href)
 }
 
+export function findEpubTocEntryInRange(
+  entries: FlatTocEntry[],
+  location: EpubCfiLocatorPayload,
+  doc: Document,
+  range: Range,
+): string | null {
+  type Anchor = { id: string; element: Element }
+  let firstComplete: Anchor | null = null
+  let firstVisible: Anchor | null = null
+  let closestBefore: Anchor | null = null
+  const precedes = (left: Element, right: Element) =>
+    (left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+
+  for (const entry of entries) {
+    if (!entry.item.fragment || !epubResourceMatches(entry.item, location.resourceId, location.href)) continue
+    const element = chapterFragment(doc, entry.item.fragment)
+    if (element === null || !doc.body.contains(element)) continue
+    const point = range.comparePoint(element, 0)
+    const anchor = { id: entry.id, element }
+    if (point < 0) {
+      if (closestBefore === null || precedes(closestBefore.element, element)) closestBefore = anchor
+    } else if (point === 0) {
+      if (firstVisible === null || precedes(element, firstVisible.element)) firstVisible = anchor
+      if (range.comparePoint(element, element.childNodes.length) === 0 &&
+        (firstComplete === null || precedes(element, firstComplete.element))) {
+        firstComplete = anchor
+      }
+    }
+  }
+
+  return (firstComplete ?? firstVisible ?? closestBefore)?.id ?? null
+}
+
 export function findCurrentTocEntry(
-  manifest: ReaderManifest | null,
+  manifest: Pick<ReaderManifest, "format"> | null,
   entries: FlatTocEntry[],
   location: ReaderLocation | null,
+  requireKnownEpubEntry = false,
 ): FlatTocEntry | null {
   if (manifest === null || location === null || entries.length === 0) {
     return null
@@ -128,25 +239,16 @@ export function findCurrentTocEntry(
       return null
     }
     const payload = location.locatorPayload
-    let match: FlatTocEntry | null = null
-    for (const entry of entries) {
-      if (epubResourceMatches(entry.item, payload.resourceId, payload.href)) {
-        match = entry
-        const anchorId =
-          location.locatorType === "epub-anchor"
-            ? location.locatorPayload.anchorId
-            : null
-        if (
-          anchorId !== null &&
-          anchorId.length > 0 &&
-          entry.item.fragment.length > 0 &&
-          entry.item.fragment === anchorId
-        ) {
-          return entry
-        }
-      }
+    const matches = entries.filter((entry) =>
+      epubResourceMatches(entry.item, payload.resourceId, payload.href),
+    )
+    const anchorId = location.locatorType === "epub-anchor" ? location.locatorPayload.anchorId : null
+    const exact = anchorId ? matches.find((entry) => entry.item.fragment === anchorId) : undefined
+    if (exact !== undefined) return exact
+    if (requireKnownEpubEntry && matches.length > 1) {
+      return matches.find((entry) => entry.item.fragment.length === 0) ?? null
     }
-    return match
+    return matches.at(-1) ?? null
   }
 
   return null
@@ -181,6 +283,7 @@ export function locationForTocEntry(
   }
 
   if (manifest.format === "epub") {
+    if (!tocItemHasTarget(manifest, item)) return null
     const spine = manifest.formatData.spine
     const spineIndex = spine.findIndex((entry) =>
       epubResourceMatches(item, entry.resourceId, entry.href),

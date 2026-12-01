@@ -21,7 +21,7 @@ function deferred<T>() {
 function mockDocument(
   overrides: Partial<Record<"getOutline" | "getDestination" | "getPageIndex", unknown>>,
 ): PDFDocumentProxy {
-  return overrides as unknown as PDFDocumentProxy
+  return { numPages: 10, ...overrides } as unknown as PDFDocumentProxy
 }
 
 afterEach(() => {
@@ -92,6 +92,24 @@ describe("PDF 内置目录解析", () => {
       url: "https://example.com/doc",
     })
     expect(countOutlineEntries(entries)).toBe(3)
+  })
+
+  it("保留同页、同标题章节各自的 PDF 点坐标，只有页号时不补造坐标", async () => {
+    const document = mockDocument({
+      getOutline: vi.fn(async () => [
+        { title: "重复", dest: [2, { name: "XYZ" }, 42, 700, null] },
+        { title: "重复", dest: "second" },
+        { title: "页首", dest: [2, { name: "Fit" }] },
+        { title: "外链", url: "https://example.com/" },
+      ]),
+      getDestination: vi.fn(async () => [{ num: 30, gen: 0 }, { name: "FitR" }, 18, 50, 90, 300]),
+      getPageIndex: vi.fn(async () => 2),
+    })
+    const [first, second, page, external] = await buildPdfOutline(document)
+    expect(first.destination).toEqual({ page: 3, left: 42, top: 700 })
+    expect(second.destination).toEqual({ page: 3, left: 18, top: 300 })
+    expect(page.destination).toEqual({ page: 3 })
+    expect(external.destination).toBeUndefined()
   })
 
   it("已取消的信号不会继续解析", async () => {

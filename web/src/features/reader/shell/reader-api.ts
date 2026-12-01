@@ -229,6 +229,8 @@ export interface SaveReaderProgressInput {
   locatorType: ReaderLocatorType
   locatorPayload: ReaderLocatorPayload
   progressPercent: number
+  restart?: true
+  restartRevision?: string
 }
 
 export async function putReaderProgress(
@@ -246,6 +248,8 @@ export async function putReaderProgress(
       locatorType: input.locatorType,
       locatorPayload: input.locatorPayload,
       progressPercent: input.progressPercent,
+      restart: input.restart,
+      restartRevision: input.restartRevision,
     },
     signal,
   )

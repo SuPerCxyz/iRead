@@ -15,6 +15,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"iread/server/internal/formats"
 )
 
 func testdata(t *testing.T, name string) []byte {
@@ -119,16 +121,16 @@ func manifestPageForName(t *testing.T, manifest Manifest, name string) Page {
 }
 
 func TestNaturalSortPageNumbers(t *testing.T) {
-	if !naturalLess("page1.jpg", "page2.jpg") {
+	if !formats.NaturalLess("page1.jpg", "page2.jpg") {
 		t.Fatal("page1 应排在 page2 前")
 	}
-	if !naturalLess("page2.jpg", "page10.jpg") {
+	if !formats.NaturalLess("page2.jpg", "page10.jpg") {
 		t.Fatal("page2 应排在 page10 前")
 	}
-	if !naturalLess("Chapter2/page10.jpg", "Chapter10/page1.jpg") {
+	if !formats.NaturalLess("Chapter2/page10.jpg", "Chapter10/page1.jpg") {
 		t.Fatal("章节号也应按数值排序")
 	}
-	if naturalLess("page02.jpg", "page2.jpg") {
+	if formats.NaturalLess("page02.jpg", "page2.jpg") {
 		t.Fatal("数值相同应使用稳定的原始字符串顺序")
 	}
 }
@@ -140,7 +142,7 @@ func TestBuildCBZManifestNaturalSort(t *testing.T) {
 		{name: "__MACOSX/._page1.jpg", data: []byte("metadata")},
 		{name: "page2.jpg", data: testdata(t, "page2.jpg")},
 		{name: "notes.txt", data: []byte("not a page")},
-		{name: "page1.jpg", data: testdata(t, "page1.jpg")},
+		{name: "./page1.jpg", data: testdata(t, "page1.jpg")},
 		{name: "dir/", mode: os.ModeDir | 0o755},
 	})
 	source := writeComicSource(t, booksDir, FormatCBZ, archive)
@@ -175,6 +177,17 @@ func TestBuildCBZManifestNaturalSort(t *testing.T) {
 	}
 	if *manifest.FormatData.Pages[2].Width != 3200 || *manifest.FormatData.Pages[2].Height != 1800 {
 		t.Fatalf("page10 尺寸错误: %+v", manifest.FormatData.Pages[2])
+	}
+
+	// A new reader rebuilds ZIP ordinals from the same persisted page identities.
+	reloaded, err := NewBuilder(booksDir, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reloaded.Close() })
+	original, err := reloaded.OpenOriginal(t.Context(), source, manifest.FormatData.Pages[0])
+	if err != nil || !bytes.Equal(original, testdata(t, "page1.jpg")) {
+		t.Fatalf("重建 entryIndex 后首图 = %d 字节, err=%v", len(original), err)
 	}
 }
 
@@ -213,6 +226,14 @@ func TestBuildCBZRejectsUnsafeArchives(t *testing.T) {
 			name:    "没有图片",
 			entries: []testZIPEntry{{name: "notes.txt", data: []byte("hello")}},
 			want:    ErrInvalidArchive,
+		},
+		{
+			name: "规范归档路径冲突",
+			entries: []testZIPEntry{
+				{name: "pages/page1.jpg", data: testdata(t, "page1.jpg")},
+				{name: "pages/./page1.jpg", data: testdata(t, "page2.jpg")},
+			},
+			want: ErrInvalidArchive,
 		},
 		{
 			name: "超像素",

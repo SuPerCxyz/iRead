@@ -34,9 +34,8 @@ type archiveInfo struct {
 	list  []*zip.File
 }
 
-// inspectZIP 在打开中央目录前先检查条目总数，再逐条校验路径、符号链接、
-// 加密标志与解压预算。返回的 zip.Reader 只读，不会改动原文件。
-func inspectZIP(ctx context.Context, f *os.File, size int64) (*archiveInfo, error) {
+// readZIPDirectory 在 ZIP 解析器分配内存前检查中央目录大小和条目数。
+func readZIPDirectory(ctx context.Context, f *os.File, size int64) (*zip.Reader, error) {
 	if err := checkZIPEntryCount(ctx, f, size); err != nil {
 		return nil, err
 	}
@@ -46,17 +45,27 @@ func inspectZIP(ctx context.Context, f *os.File, size int64) (*archiveInfo, erro
 
 	zr, err := zip.NewReader(ctxReaderAt{ctx: ctx, r: f}, size)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, timeoutErr(ctx)
+		}
 		return nil, &ValidationError{Reason: ReasonCorruptContainer}
 	}
 	if len(zr.File) > MaxArchiveEntries {
 		return nil, &ValidationError{Reason: ReasonArchiveEntryLimit}
 	}
+	return zr, nil
+}
 
+// inspectZIP 额外校验所有条目的路径、类型和解压预算。
+func inspectZIP(ctx context.Context, f *os.File, size int64) (*archiveInfo, error) {
+	zr, err := readZIPDirectory(ctx, f, size)
+	if err != nil {
+		return nil, err
+	}
 	info := &archiveInfo{
 		files: make(map[string]*zip.File, len(zr.File)),
 		list:  make([]*zip.File, 0, len(zr.File)),
 	}
-	seen := make(map[string]struct{}, len(zr.File))
 	var total uint64
 
 	for _, zf := range zr.File {
@@ -66,46 +75,43 @@ func inspectZIP(ctx context.Context, f *os.File, size int64) (*archiveInfo, erro
 		if reason := validateArchivePath(zf.Name); reason != "" {
 			return nil, &ValidationError{Reason: reason}
 		}
-		if _, exists := seen[zf.Name]; exists {
-			return nil, &ValidationError{Reason: ReasonCorruptContainer}
-		}
-		seen[zf.Name] = struct{}{}
-
-		if zf.Flags&zipFlagEncrypted != 0 {
-			return nil, &ValidationError{Reason: ReasonEncryptedArchive}
-		}
-
-		mode := zf.Mode()
-		if mode&os.ModeSymlink != 0 {
-			return nil, &ValidationError{Reason: ReasonArchiveSymlink}
-		}
-		if mode.IsDir() {
-			info.files[zf.Name] = zf
-			info.list = append(info.list, zf)
-			continue
-		}
-		if !mode.IsRegular() {
+		if _, exists := info.files[zf.Name]; exists {
 			return nil, &ValidationError{Reason: ReasonCorruptContainer}
 		}
 
-		if zf.UncompressedSize64 > uint64(MaxEntryUncompressed) {
-			return nil, &ValidationError{Reason: ReasonArchiveUncompressed}
-		}
-		if math.MaxUint64-total < zf.UncompressedSize64 {
-			return nil, &ValidationError{Reason: ReasonArchiveUncompressed}
-		}
-		total += zf.UncompressedSize64
-		if total > uint64(MaxTotalUncompressed) {
-			return nil, &ValidationError{Reason: ReasonArchiveUncompressed}
-		}
-		if compressionRatioExceeded(zf.UncompressedSize64, zf.CompressedSize64) {
-			return nil, &ValidationError{Reason: ReasonArchiveCompressionRatio}
+		total, err = checkZIPEntry(zf, total)
+		if err != nil {
+			return nil, err
 		}
 
 		info.files[zf.Name] = zf
 		info.list = append(info.list, zf)
 	}
 	return info, nil
+}
+
+func checkZIPEntry(entry *zip.File, total uint64) (uint64, error) {
+	if entry.Flags&zipFlagEncrypted != 0 {
+		return 0, &ValidationError{Reason: ReasonEncryptedArchive}
+	}
+	mode := entry.Mode()
+	if mode&os.ModeSymlink != 0 {
+		return 0, &ValidationError{Reason: ReasonArchiveSymlink}
+	}
+	if mode.IsDir() {
+		return total, nil
+	}
+	if !mode.IsRegular() {
+		return 0, &ValidationError{Reason: ReasonCorruptContainer}
+	}
+	size := entry.UncompressedSize64
+	if size > uint64(MaxEntryUncompressed) || math.MaxUint64-total < size || total+size > uint64(MaxTotalUncompressed) {
+		return 0, &ValidationError{Reason: ReasonArchiveUncompressed}
+	}
+	if compressionRatioExceeded(size, entry.CompressedSize64) {
+		return 0, &ValidationError{Reason: ReasonArchiveCompressionRatio}
+	}
+	return total + size, nil
 }
 
 // checkZIPEntryCount 用 EOCD/ZIP64 的声明条目数在 zip.NewReader 分配前拦截超大目录。

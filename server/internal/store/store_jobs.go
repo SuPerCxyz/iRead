@@ -113,6 +113,7 @@ type BookTOCEntry struct {
 type BookIndexData struct {
 	Title            *string
 	Subtitle         *string
+	Description      *string
 	Language         *string
 	Publisher        *string
 	PublishedAt      *string
@@ -698,23 +699,32 @@ func (s *Store) FinalizeBookIndexTask(ctx context.Context, taskID string, data B
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO book_metadata (
-			book_id, title, subtitle, language, publisher, published_at, identifier,
+			book_id, title, subtitle, description, language, publisher, published_at, identifier,
 			authors_json, series, series_index, page_count, toc_json, cover_resource_id, index_version,
 			extraction_status, extracted_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(book_id) DO UPDATE SET
-			-- 重索引时提取结果优先，但提取不到的可选字段保留既有值：这些值
-			-- 可能来自在线元数据补全或用户 apply，不能被一次重索引清空。
+			-- 手动值（含清空）优先。其他字段保留原有的提取与补全规则。
 			title = COALESCE(excluded.title, book_metadata.title),
-			subtitle = COALESCE(excluded.subtitle, book_metadata.subtitle),
-			language = COALESCE(excluded.language, book_metadata.language),
-			publisher = COALESCE(excluded.publisher, book_metadata.publisher),
-			published_at = COALESCE(excluded.published_at, book_metadata.published_at),
-			identifier = COALESCE(excluded.identifier, book_metadata.identifier),
+			subtitle = CASE WHEN EXISTS (SELECT 1 FROM book_manual_metadata_fields WHERE book_id = excluded.book_id AND field = 'subtitle')
+				THEN book_metadata.subtitle ELSE COALESCE(excluded.subtitle, book_metadata.subtitle) END,
+			description = CASE WHEN EXISTS (SELECT 1 FROM book_manual_metadata_fields WHERE book_id = excluded.book_id AND field = 'description')
+				THEN book_metadata.description ELSE COALESCE(excluded.description, book_metadata.description) END,
+			language = CASE WHEN EXISTS (SELECT 1 FROM book_manual_metadata_fields WHERE book_id = excluded.book_id AND field = 'language')
+				THEN book_metadata.language ELSE COALESCE(excluded.language, book_metadata.language) END,
+			publisher = CASE WHEN EXISTS (SELECT 1 FROM book_manual_metadata_fields WHERE book_id = excluded.book_id AND field = 'publisher')
+				THEN book_metadata.publisher ELSE COALESCE(excluded.publisher, book_metadata.publisher) END,
+			published_at = CASE WHEN EXISTS (SELECT 1 FROM book_manual_metadata_fields WHERE book_id = excluded.book_id AND field = 'publishedAt')
+				THEN book_metadata.published_at ELSE COALESCE(excluded.published_at, book_metadata.published_at) END,
+			identifier = CASE WHEN EXISTS (SELECT 1 FROM book_manual_metadata_fields WHERE book_id = excluded.book_id AND field = 'identifier')
+				THEN book_metadata.identifier ELSE COALESCE(excluded.identifier, book_metadata.identifier) END,
 			authors_json = CASE WHEN excluded.authors_json = '[]'
+				OR EXISTS (SELECT 1 FROM book_manual_metadata_fields WHERE book_id = excluded.book_id AND field = 'authors')
 				THEN book_metadata.authors_json ELSE excluded.authors_json END,
-			series = COALESCE(excluded.series, book_metadata.series),
-			series_index = COALESCE(excluded.series_index, book_metadata.series_index),
+			series = CASE WHEN EXISTS (SELECT 1 FROM book_manual_metadata_fields WHERE book_id = excluded.book_id AND field = 'series')
+				THEN book_metadata.series ELSE COALESCE(excluded.series, book_metadata.series) END,
+			series_index = CASE WHEN EXISTS (SELECT 1 FROM book_manual_metadata_fields WHERE book_id = excluded.book_id AND field = 'seriesIndex')
+				THEN book_metadata.series_index ELSE COALESCE(excluded.series_index, book_metadata.series_index) END,
 			page_count = excluded.page_count,
 			toc_json = excluded.toc_json,
 			cover_resource_id = excluded.cover_resource_id,
@@ -722,7 +732,7 @@ func (s *Store) FinalizeBookIndexTask(ctx context.Context, taskID string, data B
 			extraction_status = excluded.extraction_status,
 			extracted_at = excluded.extracted_at,
 			updated_at = excluded.updated_at`,
-		*task.BookID, nullableStringValue(data.Title), nullableStringValue(data.Subtitle),
+		*task.BookID, nullableStringValue(data.Title), nullableStringValue(data.Subtitle), nullableStringValue(data.Description),
 		nullableStringValue(data.Language), nullableStringValue(data.Publisher),
 		nullableStringValue(data.PublishedAt), nullableStringValue(data.Identifier),
 		string(authorsJSON), nullableStringValue(data.Series), nullableFloatValue(data.SeriesIndex),

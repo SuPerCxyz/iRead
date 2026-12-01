@@ -11,7 +11,10 @@ import (
 	"math"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
+
+	"iread/server/internal/reader/fonts"
 )
 
 // SchemaVersion 是阅读器设置 schema 版本。
@@ -272,8 +275,13 @@ func validateField(group, name string, value any) error {
 func validateReflowField(name string, value any, path string) error {
 	switch name {
 	case "theme":
-		return enumString(value, path, "inherit-app", "paper", "white", "gray", "midnight")
+		return enumString(value, path, "inherit-app", "paper", "white", "gray", "midnight", "rice", "sage", "ink")
 	case "fontFamily":
+		if family, ok := value.(string); ok {
+			if id, custom := strings.CutPrefix(family, "custom:"); custom && fonts.ValidID(id) {
+				return nil
+			}
+		}
 		return enumString(value, path, "publisher", "system-sans", "serif", "chinese-system")
 	case "publisherFont":
 		return boolValue(value, path)

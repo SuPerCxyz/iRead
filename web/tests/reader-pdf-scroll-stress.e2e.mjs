@@ -1,44 +1,34 @@
 #!/usr/bin/env node
 
 /**
- * PDF 连续滚动压力测试（真实 80MB / 857 页 JPX 样本）。
- *
- * 默认连接开发无密码预览：
- *   BASE_URL=http://192.168.100.170:8081
- * 也可指向本地 Vite：
- *   BASE_URL=http://127.0.0.1:5199
+ * PDF 连续滚动压力测试。准备独立本机开发实例，上传获授权测试文件。
  *
  * 用法：
- *   node tests/reader-pdf-scroll-stress.e2e.mjs
+ *   BASE_URL=http://127.0.0.1:5199 PDF_BOOK_ID=<样本ID> PDF_PAGE_COUNT=<页数> \
  *   STRESS_LABEL=after STRESS_ASSERT=1 node tests/reader-pdf-scroll-stress.e2e.mjs
  *
- * 输出：/tmp/opencode/iread-pdf-scroll-stress-<label>.json 与截图目录。
+ * 输出位于 STRESS_OUT_DIR，未指定时创建独立临时目录。
  */
 
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 
 import { chromium } from "playwright"
 
-const BASE_URL = (process.env.BASE_URL ?? "http://192.168.100.170:8081").replace(
-  /\/$/,
-  "",
-)
-const BOOK_ID =
-  process.env.PDF_BOOK_ID ?? "0f84b2c301c02032aa4d6694da378bc7"
+const BOOK_ID = process.env.PDF_BOOK_ID
+const PAGE_COUNT = Number(process.env.PDF_PAGE_COUNT)
+assert.ok(process.env.BASE_URL && BOOK_ID && Number.isSafeInteger(PAGE_COUNT) && PAGE_COUNT > 0,
+  "请显式设置隔离实例的 BASE_URL、样本 PDF_BOOK_ID 和 PDF_PAGE_COUNT。")
+const BASE_URL = process.env.BASE_URL.replace(/\/$/, "")
 const LABEL = process.env.STRESS_LABEL ?? "current"
 const SHOULD_ASSERT = process.env.STRESS_ASSERT === "1"
 const CHROME_PATH = process.env.CHROME_PATH ?? ""
-const LOCAL_CHROME =
-  "/home/superc/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome"
-const EXECUTABLE_PATH =
-  CHROME_PATH ||
-  (existsSync(LOCAL_CHROME) ? LOCAL_CHROME : chromium.executablePath())
+const EXECUTABLE_PATH = CHROME_PATH || chromium.executablePath()
 const OUT_DIR =
-  process.env.STRESS_OUT_DIR ?? path.join("/tmp/opencode", `iread-pdf-stress-${LABEL}`)
+  process.env.STRESS_OUT_DIR ?? mkdtempSync(path.join(tmpdir(), "iread-pdf-stress-"))
 const SCREENSHOT_DIR = path.join(OUT_DIR, "shots")
-const PAGE_COUNT = Number(process.env.PDF_PAGE_COUNT ?? "857")
 const EXPECTED_LAYOUT = process.env.PDF_LAYOUT ?? "continuous"
 const DPR = Number(process.env.STRESS_DPR ?? "1")
 
@@ -57,27 +47,26 @@ const MONITOR_SCRIPT = String.raw`
   const viewport = document.querySelector('.iread-pdf__viewport')
   const pagesHost = document.querySelector('.iread-pdf__pages')
   if (!viewport || !pagesHost) return 'no pdf viewport'
-  const pages = [...pagesHost.querySelectorAll('.iread-pdf__page')]
-  const pageNumbers = pages.map((el) => Number(el.dataset.pdfPage))
   let layout = []
-  let coordinateBias = 0
+  let pagesChanged = false
   let lastLayoutAt = 0
   const rebuildLayout = () => {
+    const pages = [...pagesHost.querySelectorAll('.iread-pdf__page')]
     const viewportRect = viewport.getBoundingClientRect()
     const first = pages[0]
-    coordinateBias = first
+    const coordinateBias = first
       ? first.getBoundingClientRect().top -
         viewportRect.top +
         viewport.scrollTop -
         first.offsetTop
       : 0
-    layout = pages.map((el, index) => ({
+    layout = pages.map((el) => ({
       el,
-      page: pageNumbers[index],
       top: el.offsetTop + coordinateBias,
       height: el.offsetHeight,
     }))
     lastLayoutAt = performance.now()
+    pagesChanged = false
   }
   rebuildLayout()
   const monitor = {
@@ -92,8 +81,11 @@ const MONITOR_SCRIPT = String.raw`
     canvasDurations: [],
     stateEvents: [],
     maxRenderingInOneFrame: 0,
+    maxMountedPages: 0,
     raf: 0,
   }
+  const pageObserver = new MutationObserver(() => { pagesChanged = true })
+  pageObserver.observe(pagesHost, { childList: true })
   const isPainted = (el) => {
     const canvas = el.querySelector('canvas')
     const canvasReady =
@@ -114,7 +106,8 @@ const MONITOR_SCRIPT = String.raw`
   const sample = () => {
     if (!monitor.active) return
     const now = performance.now()
-    if (now - lastLayoutAt > 500) rebuildLayout()
+    if (pagesChanged || now - lastLayoutAt > 500) rebuildLayout()
+    monitor.maxMountedPages = Math.max(monitor.maxMountedPages, layout.length)
     const scrollTop = viewport.scrollTop
     const viewportHeight = viewport.clientHeight
     let low = 0
@@ -180,6 +173,7 @@ const MONITOR_SCRIPT = String.raw`
   monitor.stop = () => {
     monitor.active = false
     cancelAnimationFrame(monitor.raf)
+    pageObserver.disconnect()
   }
   window.__pdfScrollStress = monitor
   return 'ok'
@@ -235,6 +229,7 @@ const SUMMARY_SCRIPT = String.raw`
     canvasReadyMedianMs: durations.length ? durations[Math.floor(durations.length / 2)] : null,
     canvasReadyMaxMs: durations.length ? durations[durations.length - 1] : null,
     maxRenderingInOneFrame: monitor.maxRenderingInOneFrame,
+    maxMountedPages: monitor.maxMountedPages,
     states,
     canvasCount,
     canvasPixels,
@@ -310,14 +305,16 @@ async function ensureFitWidth(page) {
 }
 
 async function scrollToPage(page, targetPage) {
-  await page.evaluate((target) => {
-    const viewport = document.querySelector(".iread-pdf__viewport")
-    const pages = [...document.querySelectorAll(".iread-pdf__page")]
-    const chosen = pages[Math.max(0, Math.min(target - 1, pages.length - 1))]
-    if (!viewport || !chosen) return
-    viewport.scrollTop = Math.max(0, chosen.offsetTop - 8)
-  }, targetPage)
-  await page.waitForTimeout(1_500)
+  let input = page.locator("#reader-jump-page")
+  if (!await input.isVisible()) {
+    await page.locator("[data-reader-more-trigger]").click()
+    input = page.locator("[data-reader-more-jump-input]")
+  }
+  await input.fill(String(targetPage))
+  await input.press("Enter")
+  await page.waitForFunction((target) =>
+    Number(document.querySelector(".iread-pdf")?.getAttribute("data-pdf-page")) === target &&
+    document.querySelector(`.iread-pdf__page[data-pdf-page="${target}"][data-canvas-ready="true"] canvas`), targetPage)
 }
 
 async function analyzeScreenshot(page, buffer) {
@@ -561,6 +558,16 @@ async function main() {
       await ensureFitWidth(page)
       await page.waitForTimeout(1_000)
 
+      const mountedAtOpen = await page.locator(".iread-pdf__page").count()
+      results[`${viewportSpec.name}MountedAtOpen`] = mountedAtOpen
+      if (SHOULD_ASSERT && EXPECTED_LAYOUT === "continuous" && PAGE_COUNT > 32) {
+        assert.ok(mountedAtOpen < 32, `打开了 ${mountedAtOpen} 个页面节点`)
+        const distantPage = Math.floor(PAGE_COUNT * .75)
+        assert.equal(await page.locator(`.iread-pdf__page[data-pdf-page="${distantPage}"]`).count(), 0)
+        await scrollToPage(page, distantPage)
+        assert.ok(await page.locator(".iread-pdf__page").count() < 32)
+      }
+
       const budgetPixels = viewportSpec.coarse ? 12_000_000 : 40_000_000
       const scenarios = viewportSpec.coarse
         ? [
@@ -598,6 +605,9 @@ async function main() {
   if (SHOULD_ASSERT) {
     const failures = []
     for (const scenario of results.scenarios) {
+      if (EXPECTED_LAYOUT === "continuous" && PAGE_COUNT > 32 && scenario.maxMountedPages >= 32) {
+        failures.push(`${scenario.name} 滚动峰值挂载 ${scenario.maxMountedPages} 页`)
+      }
       if (scenario.pps <= 20 && scenario.blankFrameRatio > 0.05) {
         failures.push(`${scenario.name} 纯白帧 ${scenario.blankFrameRatio} > 5%`)
       }

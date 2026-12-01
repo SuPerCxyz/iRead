@@ -1,52 +1,50 @@
 import {
   BookmarkPlus,
-  LayoutGrid,
+  Heart,
   Library,
-  List,
   Search,
-  SlidersHorizontal,
-  X,
 } from "lucide-react"
 import { useInfiniteQuery } from "@tanstack/react-query"
 import { useEffect, useRef, useState, useCallback } from "react"
-import { Link, useLocation, useSearchParams } from "react-router-dom"
+import { useLocation, useNavigationType, useSearchParams } from "react-router-dom"
 
+import { useIPhoneBottomNavigation } from "@/app/use-iphone-bottom-navigation"
 import { PageEmpty } from "@/components/app/page-empty"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { ItemGroup } from "@/components/ui/item"
+import { useSidebar } from "@/components/ui/sidebar"
 import { useAuth } from "@/features/auth/context"
-import { BOOKS_PAGE_SIZE, fetchBookListPage } from "@/features/library/api"
+import { fetchBookListPage } from "@/features/library/api"
+import { useBookActionFeedback } from "@/features/library/components/book-action-feedback"
+import { BookActionNotices } from "@/features/library/components/book-action-notices"
 import { BookCard } from "@/features/library/components/book-card"
 import { BookGridSkeleton } from "@/features/library/components/book-grid-skeleton"
 import { BookListItem } from "@/features/library/components/book-list-item"
-import { LibraryFilterDrawer } from "@/features/library/components/library-filter-drawer"
-import { LibraryFilterFields } from "@/features/library/components/library-filter-fields"
+import { LibraryResults } from "@/features/library/components/library-results"
+import { LibraryToolbar } from "@/features/library/components/library-toolbar"
 import { QueryError } from "@/features/library/components/query-error"
+import { BOOK_FORMAT_NAMES } from "@/features/library/formats"
+import { useLibraryReturnAnchor, type LibraryDetailOrigin } from "@/features/library/detail-navigation"
 import {
-  activeFilterCount,
   buildLibrarySearchParams,
-  hasActiveFilters,
   hasNarrowingFilters,
-  libraryFilterSummary,
   parseLibraryFilters,
   type LibraryFilters,
 } from "@/features/library/filters"
 import { useLoginOnAuthError } from "@/features/library/hooks"
-import { libraryQueryKeys } from "@/features/library/query-keys"
+import { isLibraryFilterChange, libraryQueryKeys } from "@/features/library/query-keys"
 import { useLibraryViewSettings } from "@/features/library/settings/use-library-view-settings"
+import { AddToShelfDialog } from "@/features/library/shelves/add-to-shelf-dialog"
 import { useShelves } from "@/features/library/shelves/hooks"
+import { ShelfShortcuts } from "@/features/library/shelves/shelf-shortcuts"
 import {
   shelfCount,
+  shelfParamValue,
   shelfTitle,
   type LibraryShelf,
 } from "@/features/library/shelves/shelf"
-import {
-  ShelfMobileBar,
-  ShelfSidebar,
-} from "@/features/library/shelves/shelf-sidebar"
 import type { BookSummary } from "@/features/library/types"
 import { useUploads } from "@/features/uploads/context"
+import { useInstalledPwa } from "@/pwa/install-mode"
 
 const SEARCH_DEBOUNCE_MS = 350
 
@@ -64,26 +62,17 @@ function collectBooks(pages: Array<{ books: BookSummary[] }>): BookSummary[] {
   return books
 }
 
-function shelfSignature(shelf: LibraryShelf | null): string {
-  if (shelf === null) {
-    return ""
-  }
-  switch (shelf.kind) {
-    case "system":
-      return `system:${shelf.key}`
-    case "collection":
-      return `collection:${shelf.collectionId}`
-    case "series":
-      return `series:${shelf.name}`
-  }
-  return ""
-}
-
 export function LibraryPage() {
   const { phase } = useAuth()
   const location = useLocation()
+  const navigationType = useNavigationType()
+  const historyKey = navigationType === "POP" ? location.key : null
   const [searchParams, setSearchParams] = useSearchParams()
   const { openUpload } = useUploads()
+  const { isMobile } = useSidebar()
+  const installed = useInstalledPwa()
+  const compact = isMobile || installed
+  const bottomNavigationOnly = useIPhoneBottomNavigation()
   const view = useLibraryViewSettings()
   const filters = parseLibraryFilters(searchParams)
   const shelvesQuery = useShelves()
@@ -95,9 +84,13 @@ export function LibraryPage() {
   }, [filters])
 
   const [searchText, setSearchText] = useState(filters.q)
+  const [searchOpen, setSearchOpen] = useState(() => navigationType === "PUSH" && location.state?.focusLibrarySearch === true)
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const [drawerOpen, setDrawerOpen] = useState(false)
-  const [shelfNotice, setShelfNotice] = useState<string | null>(null)
+  const paginationRef = useRef<HTMLDivElement>(null)
+  const feedback = useBookActionFeedback()
+  const [shelfBook, setShelfBook] = useState<(Pick<BookSummary, "bookId" | "title"> & {
+    restoreFocus: (event: Event) => void
+  }) | null>(null)
 
   const commitFilters = useCallback(
     (next: LibraryFilters) => {
@@ -112,7 +105,6 @@ export function LibraryPage() {
 
   const selectShelf = useCallback(
     (next: LibraryShelf | null) => {
-      setShelfNotice(null)
       commitFilters({ ...filtersRef.current, shelf: next, cursor: null })
     },
     [commitFilters],
@@ -133,12 +125,12 @@ export function LibraryPage() {
   }, [commitFilters, filters.q, searchText])
 
   useEffect(() => {
-    if (document.activeElement !== searchInputRef.current) {
+    if (historyKey !== null || document.activeElement !== searchInputRef.current) {
       setSearchText(filters.q)
     }
-  }, [filters.q])
+  }, [filters.q, historyKey])
 
-  // 选中的收藏被删除后回到全部图书，避免停在已不存在的书架。
+  // 选中的手动书架被删除后回到全部图书。
   useEffect(() => {
     if (
       shelves === undefined ||
@@ -160,37 +152,31 @@ export function LibraryPage() {
     filters.format ?? "",
     filters.readingState ?? "",
     filters.sort,
-    shelfSignature(currentShelf),
+    currentShelf === null ? "" : shelfParamValue(currentShelf),
   ].join("\u0000")
   const previousFilterSignature = useRef(filterSignature)
   useEffect(() => {
     if (previousFilterSignature.current !== filterSignature) {
       previousFilterSignature.current = filterSignature
-      window.scrollTo({ top: 0 })
+      if (historyKey === null) window.scrollTo({ top: 0 })
     }
-  }, [filterSignature])
+  }, [filterSignature, historyKey])
 
+  const queryKey = libraryQueryKeys.books(filters)
   const query = useInfiniteQuery({
-    queryKey: libraryQueryKeys.books({
-      q: filters.q,
-      format: filters.format,
-      readingState: filters.readingState,
-      sort: filters.sort,
-      shelf: filters.shelf,
-      cursor: filters.cursor,
-      limit: filters.limit ?? BOOKS_PAGE_SIZE,
-    }),
+    queryKey,
     queryFn: ({ pageParam, signal }) =>
       fetchBookListPage(
         {
           ...filters,
-          limit: filters.limit ?? BOOKS_PAGE_SIZE,
           cursor: pageParam,
         },
         signal,
       ),
     initialPageParam: filters.cursor,
     getNextPageParam: (lastPage) => lastPage.nextCursor,
+    placeholderData: (previous, previousQuery) =>
+      previousQuery && isLibraryFilterChange(previousQuery.queryKey, queryKey) ? previous : undefined,
     enabled: phase === "authenticated",
   })
 
@@ -199,11 +185,30 @@ export function LibraryPage() {
   const books = collectBooks(query.data?.pages ?? [])
   const total = query.data?.pages[0]?.total ?? null
   const from = `${location.pathname}${location.search}`
-  const activeCount = activeFilterCount(filters)
-  const summary = libraryFilterSummary(filters)
+  const pagesLoaded = query.data?.pages.length ?? 0
+  const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, isPlaceholderData: filtering } = query
+  const loadNextPage = useCallback(
+    () => fetchNextPage({ cancelRefetch: false }),
+    [fetchNextPage],
+  )
+  useEffect(() => {
+    const end = paginationRef.current
+    if (end === null || !hasNextPage || filtering || isFetching || isFetchNextPageError) return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) void loadNextPage()
+    }, { rootMargin: "0px 0px 320px" })
+    observer.observe(end)
+    return () => observer.disconnect()
+  }, [from, hasNextPage, filtering, isFetching, isFetchNextPageError, loadNextPage])
+
+  const libraryDetail: LibraryDetailOrigin = {
+    pages: pagesLoaded,
+    sequence: { books: books.map(({ bookId, title }) => ({ bookId, title })), total, nextCursor: query.data?.pages.at(-1)?.nextCursor ?? null },
+  }
+  useLibraryReturnAnchor(from, filtering ? 0 : pagesLoaded, { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage: loadNextPage })
   const narrowFilters = hasNarrowingFilters(filters)
   const hasQueryFilters = narrowFilters || filters.sort !== "recent-added"
-  const isEmpty = !query.isPending && !query.isError && books.length === 0
+  const isEmpty = query.data !== undefined && books.length === 0
   const shelfTitleText =
     currentShelf === null ? null : shelfTitle(currentShelf, shelves)
   const shelfCountValue =
@@ -212,9 +217,21 @@ export function LibraryPage() {
     isEmpty && currentShelf === null && !hasQueryFilters
   const showEmptyShelf = isEmpty && currentShelf !== null && !hasQueryFilters
   const showFilteredEmpty = isEmpty && hasQueryFilters
-  const showClearFilters = hasActiveFilters(filters)
-  const summaryLabel =
-    hasQueryFilters || (currentShelf === null && narrowFilters) ? "匹配" : "共"
+
+  const searchAllBooks = () => {
+    setSearchOpen(true)
+    setSearchParams(
+      buildLibrarySearchParams({
+        ...filtersRef.current,
+        q: searchText,
+        shelf: null,
+        format: null,
+        readingState: null,
+        cursor: null,
+      }),
+    )
+    searchInputRef.current?.focus()
+  }
 
   const clearFilters = () => {
     setSearchText("")
@@ -233,7 +250,31 @@ export function LibraryPage() {
     )
   }
 
-  return (
+  const toolbar = (
+    <LibraryToolbar
+      compact={compact}
+      searchOpen={searchOpen}
+      onSearchOpenChange={setSearchOpen}
+      shelfTitle={shelfTitleText}
+      count={total ?? (narrowFilters ? null : shelfCountValue)}
+      filtering={filtering}
+      searchText={searchText}
+      searchInputRef={searchInputRef}
+      onSearchChange={setSearchText}
+      onClearSearch={() => {
+        setSearchText("")
+        commitFilters({ ...filtersRef.current, q: "", cursor: null })
+      }}
+      filters={filters}
+      onFiltersChange={patchFilters}
+      onClearFilters={clearFilters}
+      viewMode={view.value.viewMode}
+      onViewChange={(viewMode) => view.update({ viewMode })}
+      onReturnToLibrary={currentShelf === null ? undefined : () => selectShelf(null)}
+    />
+  )
+
+  const page = (
     <div
       className="iread-page iread-library"
       data-view-mode={view.value.viewMode}
@@ -244,192 +285,22 @@ export function LibraryPage() {
       data-card-gap={view.value.cardGap}
       data-shelf-kind={currentShelf?.kind ?? "all"}
     >
-      <h1 className="iread-sr-only" data-route-heading tabIndex={-1}>
-        书库
-      </h1>
-
       <div className="iread-page__content iread-library__content">
-        <ShelfMobileBar shelf={currentShelf} onSelectShelf={selectShelf} />
+        {compact ? <>
+          <h1 className="iread-sr-only" data-route-heading tabIndex={-1}>{shelfTitleText ?? "书库"}</h1>
+          <ShelfShortcuts query={shelvesQuery} current={currentShelf} scopeTitle={shelfTitleText} showManagement={bottomNavigationOnly}
+            onSelectShelf={selectShelf} />
+        </> : toolbar}
 
-        <div className="iread-library__toolbar">
-          <div className="iread-library__search">
-            <Search aria-hidden="true" className="iread-library__search-icon" />
-            <Input
-              ref={searchInputRef}
-              type="search"
-              value={searchText}
-              placeholder="搜索书名、作者或文件名"
-              aria-label="搜索图书"
-              className="iread-library__search-input"
-              onChange={(event) => {
-                setSearchText(event.target.value)
-              }}
-            />
-            {searchText.length > 0 ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="iread-library__search-clear"
-                aria-label="清除搜索"
-                onClick={() => {
-                  setSearchText("")
-                  commitFilters({ ...filtersRef.current, q: "", cursor: null })
-                  searchInputRef.current?.focus()
-                }}
-              >
-                <X aria-hidden="true" />
-              </Button>
-            ) : null}
-          </div>
-
-          <div className="iread-library__filters-desktop">
-            <LibraryFilterFields
-              value={filters}
-              onChange={patchFilters}
-              idPrefix="library"
-            />
-          </div>
-
-          <Button
-            type="button"
-            variant="outline"
-            className="iread-library__filter-trigger"
-            onClick={() => {
-              setDrawerOpen(true)
-            }}
-          >
-            <SlidersHorizontal aria-hidden="true" />
-            筛选与视图
-            {activeCount > 0 ? `（${activeCount}）` : ""}
-          </Button>
-
-          <div className="iread-library__toolbar-end">
-            <div
-              className="iread-library__view-toggle"
-              role="group"
-              aria-label="书库视图"
-            >
-              <Button
-                type="button"
-                size="icon-sm"
-                variant={view.value.viewMode === "grid" ? "secondary" : "ghost"}
-                aria-label="网格视图"
-                aria-pressed={view.value.viewMode === "grid"}
-                onClick={() => {
-                  view.update({ viewMode: "grid" })
-                }}
-              >
-                <LayoutGrid aria-hidden="true" />
-              </Button>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant={view.value.viewMode === "list" ? "secondary" : "ghost"}
-                aria-label="列表视图"
-                aria-pressed={view.value.viewMode === "list"}
-                onClick={() => {
-                  view.update({ viewMode: "list" })
-                }}
-              >
-                <List aria-hidden="true" />
-              </Button>
-            </div>
-
-            <Button
-              asChild
-              variant="ghost"
-              size="sm"
-              className="iread-library__settings-button"
-            >
-              <Link to="/settings?group=bookshelf">视图设置</Link>
-            </Button>
-            {total !== null ? (
-              <p className="iread-library__summary">
-                {summaryLabel} {total} 本图书
-              </p>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="iread-library__layout">
-          <ShelfSidebar shelf={currentShelf} onSelectShelf={selectShelf} />
-
-          <div className="iread-library__main">
-            {currentShelf !== null ? (
-              <header className="iread-library__shelf-header">
-                <div className="iread-library__shelf-heading">
-                  <p className="iread-library__eyebrow">
-                    {currentShelf.kind === "collection"
-                      ? "收藏"
-                      : currentShelf.kind === "series"
-                        ? "系列"
-                        : "智能范围"}
-                  </p>
-                  <h2 className="iread-library__shelf-title">
-                    {shelfTitleText}
-                  </h2>
-                  <p className="iread-library__shelf-meta" data-shelf-meta>
-                    {total !== null
-                      ? `${total} 本图书`
-                      : shelfCountValue !== null
-                        ? `${shelfCountValue} 本图书`
-                        : "正在统计"}
-                    {hasQueryFilters ? "（已按当前筛选）" : ""}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    selectShelf(null)
-                  }}
-                >
-                  返回全部图书
-                </Button>
-              </header>
-            ) : null}
-
-            {showClearFilters ? (
-              <div
-                className="iread-library__active-filters"
-                aria-label="当前筛选"
-              >
-                <div className="iread-library__active-filter-list">
-                  {summary.map((item) => (
-                    <span
-                      className="iread-library__active-filter"
-                      key={item.key}
-                      title={item.label}
-                    >
-                      {item.label}
-                    </span>
-                  ))}
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={clearFilters}
-                >
-                  清除筛选
-                </Button>
-              </div>
-            ) : null}
-
-            {shelfNotice !== null ? (
-              <p className="iread-library__notice" role="status">
-                {shelfNotice}
-              </p>
-            ) : null}
-
+        <p className="iread-sr-only" role="status">{filtering ? "正在更新筛选结果" : ""}</p>
+        <div className="iread-library__layout" aria-busy={filtering || undefined}>
+          <div className="iread-library__main" inert={filtering}>
             {query.isPending ? (
               <BookGridSkeleton
                 count={view.value.viewMode === "list" ? 5 : 12}
                 label="正在加载书库"
               />
-            ) : query.isError && books.length === 0 ? (
+            ) : query.isError && query.data === undefined ? (
               <QueryError
                 title="无法加载书库"
                 error={query.error}
@@ -441,13 +312,15 @@ export function LibraryPage() {
               <PageEmpty
                 icon={Library}
                 title="书库还没有图书"
-                description="上传 EPUB、PDF、CBZ 或 CBR 后，图书会显示在这里。"
-                actions={[
-                  {
-                    label: "上传图书",
-                    onClick: openUpload,
-                  },
-                ]}
+                description={`上传 ${BOOK_FORMAT_NAMES} 后，图书会显示在这里。`}
+                actions={compact ? undefined : [{ label: "上传图书", onClick: openUpload }]}
+              />
+            ) : showEmptyShelf && currentShelf?.kind === "favorites" ? (
+              <PageEmpty
+                icon={Heart}
+                title="还没有收藏图书"
+                description="可从图书卡片、列表或详情收藏整本书。"
+                actions={[{ label: "浏览全部图书", onClick: () => selectShelf(null) }]}
               />
             ) : showEmptyShelf ? (
               <PageEmpty
@@ -455,13 +328,13 @@ export function LibraryPage() {
                 title="这个书架还没有书"
                 description={
                   currentShelf?.kind === "collection"
-                    ? "可以在图书卡片的「加入书架」里把书放进这个收藏，或上传新图书。"
+                    ? "可以在图书的「更多」菜单里把书加入这个书架，也可以上传新图书。"
                     : currentShelf?.kind === "series"
                       ? "这个系列下暂时没有可显示的图书，可以浏览全部图书继续查找。"
                       : "当前范围内没有图书，可以浏览全部图书继续查找。"
                 }
                 actions={[
-                  { label: "上传图书", onClick: openUpload },
+                  ...(compact ? [] : [{ label: "上传图书", onClick: openUpload }]),
                   {
                     label: "浏览全部图书",
                     onClick: () => {
@@ -475,8 +348,11 @@ export function LibraryPage() {
               <PageEmpty
                 icon={Search}
                 title="没有匹配的图书"
-                description="当前搜索或筛选条件下没有结果，可以清除筛选后查看全部图书。"
+                description="当前搜索或筛选条件下没有结果。"
                 actions={[
+                  ...(currentShelf !== null && filters.q !== "" ? [
+                    { label: "搜全部图书", onClick: searchAllBooks },
+                  ] : []),
                   {
                     label: "清除筛选",
                     onClick: clearFilters,
@@ -486,20 +362,7 @@ export function LibraryPage() {
               />
             ) : (
               <>
-                {query.isError ? (
-                  <QueryError
-                    title="刷新书库失败"
-                    error={query.error}
-                    onRetry={() => {
-                      void query.refetch()
-                    }}
-                  />
-                ) : null}
-
-                <div
-                  className="iread-library__results"
-                  aria-busy={query.isFetchingNextPage}
-                >
+                <LibraryResults books={books} viewKey={`${from}|${view.value.viewMode}`} loadingMore={query.isFetchingNextPage}>
                   {view.value.viewMode === "grid" ? (
                     <div className="iread-book-grid">
                       {books.map((book) => (
@@ -513,8 +376,9 @@ export function LibraryPage() {
                           showSubtitle={view.value.showSubtitle}
                           coverRatio={view.value.coverRatio}
                           showActions
-                          showShelfAction
-                          onShelfSaved={setShelfNotice}
+                          libraryDetail={libraryDetail}
+                          onAddToShelf={(restoreFocus) => setShelfBook({ bookId: book.bookId, title: book.title, restoreFocus })}
+                          onFeedback={(result) => feedback.report(book, result)}
                         />
                       ))}
                     </div>
@@ -537,47 +401,58 @@ export function LibraryPage() {
                           showSubtitle={view.value.showSubtitle}
                           coverRatio={view.value.coverRatio}
                           showActions
-                          showShelfAction
-                          onShelfSaved={setShelfNotice}
+                          libraryDetail={libraryDetail}
+                          onAddToShelf={(restoreFocus) => setShelfBook({ bookId: book.bookId, title: book.title, restoreFocus })}
+                          onFeedback={(result) => feedback.report(book, result)}
                         />
                       ))}
                     </ItemGroup>
                   )}
-                </div>
+                </LibraryResults>
 
-                <div className="iread-library__pagination">
-                  <p className="iread-library__loaded" aria-live="polite">
+                {isFetchNextPageError ? (
+                  <QueryError
+                    title="无法继续加载图书"
+                    error={query.error}
+                    onRetry={() => { void loadNextPage() }}
+                  />
+                ) : null}
+                <div className="iread-library__pagination" ref={paginationRef}>
+                  {!compact || hasNextPage || query.isFetchingNextPage ? <p className="iread-library__loaded" aria-live="polite">
                     已显示 {books.length} 本
-                    {total !== null ? ` / 共 ${total} 本` : ""}
-                  </p>
-                  {query.hasNextPage ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={query.isFetchingNextPage}
-                      onClick={() => {
-                        void query.fetchNextPage()
-                      }}
-                    >
-                      {query.isFetchingNextPage ? "正在加载" : "加载更多"}
-                    </Button>
-                  ) : null}
+                    {total !== null && !compact ? ` / 共 ${total} 本` : ""}
+                    {query.isFetchingNextPage ? " · 正在加载" : ""}
+                  </p> : null}
                 </div>
               </>
             )}
           </div>
         </div>
 
-        <LibraryFilterDrawer
-          open={drawerOpen}
-          onOpenChange={setDrawerOpen}
-          filters={filters}
-          onApply={(next) => {
-            commitFilters(next)
-          }}
-          onClear={clearFilters}
-        />
+        {shelfBook !== null ? (
+          <AddToShelfDialog
+            bookId={shelfBook.bookId}
+            title={shelfBook.title}
+            restoreFocus={shelfBook.restoreFocus}
+            open
+            onOpenChange={(open) => {
+              if (!open) {
+                setShelfBook(null)
+              }
+            }}
+            onSaved={(message) => feedback.report(shelfBook, { action: "shelf", message })}
+          />
+        ) : null}
       </div>
+      <BookActionNotices notices={feedback.notices} dismiss={feedback.dismiss} updateError={query.isRefetchError ? {
+        title: "刷新书库失败",
+        error: query.error,
+        updatedAt: query.errorUpdatedAt,
+        retrying: query.isFetching,
+        retry: () => void query.refetch(),
+      } : undefined} />
     </div>
   )
+
+  return compact ? <>{toolbar}{page}</> : page
 }

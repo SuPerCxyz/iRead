@@ -124,6 +124,7 @@ type Service struct {
 	booksDir   string
 	stagingDir string
 	coverRoot  string
+	cacheDir   string
 	logger     *slog.Logger
 	now        func() time.Time
 	validator  Validator
@@ -172,9 +173,9 @@ func NewService(cfg Config) (*Service, error) {
 	if concurrency <= 0 {
 		concurrency = DefaultMaxConcurrentWrites
 	}
-	coverRoot := ""
+	var coverRoot, cacheDir string
 	if strings.TrimSpace(cfg.CacheDir) != "" {
-		cacheDir, err := filepath.Abs(cfg.CacheDir)
+		cacheDir, err = filepath.Abs(cfg.CacheDir)
 		if err != nil {
 			return nil, fmt.Errorf("library: cache 目录无法解析: %w", err)
 		}
@@ -185,6 +186,7 @@ func NewService(cfg Config) (*Service, error) {
 		booksDir:   booksDir,
 		stagingDir: stagingDir,
 		coverRoot:  coverRoot,
+		cacheDir:   cacheDir,
 		logger:     logger,
 		now:        now,
 		validator:  validator,
@@ -257,27 +259,13 @@ func fileExtension(fileName string) string {
 }
 
 func allowedExtension(ext string) bool {
-	switch ext {
-	case formats.FormatEPUB, formats.FormatPDF, formats.FormatCBZ, formats.FormatCBR:
-		return true
-	default:
-		return false
-	}
+	_, allowed := formats.FormatForExtension(ext)
+	return allowed
 }
 
 func mediaTypeForExtension(ext string) string {
-	switch ext {
-	case formats.FormatEPUB:
-		return formats.MediaTypeEPUB
-	case formats.FormatPDF:
-		return formats.MediaTypePDF
-	case formats.FormatCBZ:
-		return formats.MediaTypeCBZ
-	case formats.FormatCBR:
-		return formats.MediaTypeCBR
-	default:
-		return "application/octet-stream"
-	}
+	format, _ := formats.FormatForExtension(ext)
+	return formats.MediaType(format)
 }
 
 func truncateRunes(value string, limit int) string {
@@ -338,7 +326,7 @@ func (s *Service) CreateUploadIntent(ctx context.Context, clientUploadID, fileNa
 	ext := fileExtension(fileName)
 	if !allowedExtension(ext) {
 		return store.UploadIntent{}, false, newReasonError(415, "unsupported_media_type",
-			"仅支持 EPUB、PDF、CBZ、CBR 文件", "extension_not_allowed")
+			"仅支持 EPUB、PDF、CBZ、CBR、Markdown、TXT、DOCX、DOC、RTF、ODT 文件", "extension_not_allowed")
 	}
 	if byteSize <= 0 {
 		return store.UploadIntent{}, false, newError(400, "invalid_request", "byteSize 必须大于 0")
@@ -490,13 +478,12 @@ func validateDeclaredContentType(contentType, ext string) *Error {
 		"application/x-zip-compressed", "*/*":
 		return nil
 	}
-	allowed := map[string]string{
-		formats.FormatEPUB: formats.MediaTypeEPUB,
-		formats.FormatPDF:  formats.MediaTypePDF,
-		formats.FormatCBZ:  formats.MediaTypeCBZ,
-		formats.FormatCBR:  formats.MediaTypeCBR,
+	if mediaTypeForExtension(ext) == mediaType {
+		return nil
 	}
-	if allowed[ext] == mediaType {
+	format, _ := formats.FormatForExtension(ext)
+	if (format == formats.FormatMarkdown && mediaType == formats.MediaTypeTXT) ||
+		(format == formats.FormatRTF && mediaType == "text/rtf") {
 		return nil
 	}
 	if ext == formats.FormatCBR && (mediaType == "application/vnd.rar" ||
@@ -657,7 +644,8 @@ func (s *Service) UploadContent(ctx context.Context, input UploadContentInput) (
 		_ = os.Remove(tempPath)
 		return store.UploadIntent{}, s.failValidation(ctx, intent, written, result, validationErr)
 	}
-	if result.Format != "" && result.Format != ext {
+	format, _ := formats.FormatForExtension(ext)
+	if result.Format != "" && result.Format != format {
 		_ = os.Remove(tempPath)
 		return store.UploadIntent{}, s.failValidation(ctx, intent, written,
 			formats.Result{ErrorCode: formats.ErrorCodeInvalidFile, ErrorReason: formats.ReasonCorruptContainer},
@@ -712,7 +700,7 @@ func (s *Service) UploadContent(ctx context.Context, input UploadContentInput) (
 		BookID:           bookID,
 		TaskID:           taskID,
 		DisplayTitle:     displayTitleFor(intent.FileName, result.Title, result.Authors),
-		Format:           ext,
+		Format:           format,
 		MediaType:        mediaType,
 		OriginalFileName: intent.FileName,
 		Extension:        ext,
@@ -811,7 +799,7 @@ func (s *Service) failValidation(ctx context.Context, intent store.UploadIntent,
 		if reason == formats.ReasonExtensionNotAllowed {
 			status = 415
 			code = "unsupported_media_type"
-			message = "仅支持 EPUB、PDF、CBZ、CBR 文件"
+			message = "仅支持 EPUB、PDF、CBZ、CBR、Markdown、TXT、DOCX、DOC、RTF、ODT 文件"
 			reason = ""
 		}
 	case errors.Is(err, context.DeadlineExceeded):

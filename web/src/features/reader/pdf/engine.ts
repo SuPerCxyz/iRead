@@ -1,3 +1,4 @@
+import { copyReaderText } from "../clipboard"
 import "./pdfjs-compat"
 import {
   AnnotationLayer,
@@ -11,13 +12,14 @@ import type {
   PDFDocumentLoadingTask,
   PDFDocumentProxy,
   PDFPageProxy,
-  PageViewport,
   RenderTask,
 } from "pdfjs-dist"
 import { findPdfPageMatches, PDF_SEARCH_LIMIT as SEARCH_LIMIT, type PdfSearchMatch } from "./search-model"
 export type { PdfSearchMatch } from "./search-model"
 import workerSrc from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url"
 import workerCompatSrc from "./pdf.worker.compat.mjs?url&no-inline"
+
+import type { PdfAnnotationRect, ReaderAnnotation, ReaderSelection, ReadingCoverageSample } from "../reading-tools"
 
 import type { BookFormat } from "@/features/library/types"
 
@@ -81,6 +83,7 @@ import {
   buildPdfOutline,
   withPdfOutlineDeadline,
   type PdfOutlineEntry,
+  type PdfChapterTarget,
 } from "./outline"
 import { PdfOpenWatchdog } from "./open-watchdog"
 
@@ -108,9 +111,6 @@ const MOBILE_RENDER_CONCURRENCY = 1
 const DESKTOP_RENDER_CONCURRENCY = 2
 /** 停止滚动后等待多久再安排空闲预取。 */
 const IDLE_PREFETCH_DELAY_MS = 150
-/** 空闲预取在常规窗口之外额外向前看的页数。 */
-const IDLE_PREFETCH_EXTRA_MOBILE = 3
-const IDLE_PREFETCH_EXTRA_DESKTOP = 6
 const DEFAULT_PAGE_WIDTH = 612
 const DEFAULT_PAGE_HEIGHT = 792
 const NOTICE_TIMEOUT_MS = 4_000
@@ -137,13 +137,15 @@ export type PdfReaderResult =
   | { ok: true }
   | { ok: false; reason: string; retryable: boolean }
 
+type PdfNavigationPoint = PdfChapterTarget & { centered: boolean }
+
 export interface PdfReaderEngineOptions {
   onBack?: () => void
   fetchImpl?: typeof fetch
   timeoutMs?: number
   /** 打开结果变化；Shell 用它在重试成功后清除残留提示并刷新页数。 */
   onOpenStateChange?: (
-    state: "ready" | "error",
+    state: "loading" | "ready" | "error",
     detail: { pageCount: number },
   ) => void
   /** Shell 每本书创建的会话缓存运行时；省略时引擎直连网络。 */
@@ -156,6 +158,7 @@ export interface PdfMountOptions {
    * 设置接口，避免先 fit-width 再恢复造成闪烁与页码回退。
    */
   initialView?: Partial<PdfViewSettings> | undefined
+  initialAnchor?: PdfAnchor | undefined
 }
 
 interface DisplaySize {
@@ -221,36 +224,6 @@ function isAbortError(error: unknown): boolean {
     return error.name === "AbortError"
   }
   return error instanceof Error && error.name === "AbortError"
-}
-
-/** 优先 Clipboard API；远程桌面/非 HTTPS 环境下回退到隐藏 textarea。 */
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard !== undefined && typeof navigator.clipboard.writeText === "function") {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    // 权限被策略拒绝时继续走 execCommand 回退。
-  }
-  try {
-    const area = document.createElement("textarea")
-    area.value = text
-    area.setAttribute("readonly", "true")
-    area.style.position = "fixed"
-    area.style.top = "0"
-    area.style.left = "0"
-    area.style.width = "1px"
-    area.style.height = "1px"
-    area.style.opacity = "0"
-    document.body.append(area)
-    area.select()
-    const copied = document.execCommand("copy")
-    area.remove()
-    return copied
-  } catch {
-    return false
-  }
 }
 
 function isRenderingCancelled(error: unknown): boolean {
@@ -366,10 +339,14 @@ export class PdfReaderEngine {
   #transport: HttpPdfRangeTransport | null = null
   #pageCount = 0
   #currentPage = 1
+  #backward = false
+  #lastWindowPage = 0
+  #initialAnchor: PdfAnchor | undefined
   #navigationEpoch = 0
   #mountId = 0
   #mountSignal: AbortSignal | null = null
   #readyPromise: Promise<void> = Promise.resolve()
+  #openReady = false
   #lastError: PdfLoadError | null = null
   #resizeObserver: ResizeObserver | null = null
   #resizeFrame: number | null = null
@@ -378,6 +355,7 @@ export class PdfReaderEngine {
   #searchController: AbortController | null = null
   #searchSeq = 0
   #searchMatches: PdfSearchMatch[] = []
+  #readingAnnotations: ReaderAnnotation[] = []
   #activeSearchIndex = -1
   #searchNavigationEpoch: number | null = null
   #outlinePromise: Promise<PdfOutlineEntry[]> | null = null
@@ -386,19 +364,23 @@ export class PdfReaderEngine {
   #sourceUrl: URL | null = null
   #pageCache = new Map<number, PDFPageProxy>()
   #pageElements = new Map<number, HTMLElement>()
+  #failedPages = new Set<number>()
   #pageMetrics = new Map<number, PdfPageMetrics>()
   #displaySizes = new Map<number, DisplaySize>()
   #layoutOffsets: { start: number; size: number }[] = []
+  #continuousViewportWidth = 0
   #rendered = new Map<number, RenderedPage>()
   #renderPromises = new Map<number, RenderPromiseEntry>()
   #renderTokens = new Map<number, number>()
   #renderTokenSeq = 0
   #renderUseSeq = 0
   #renderQueue: Array<{ pageNumber: number; priority: RenderPriority }> = []
+  #thumbnailQueue: Promise<void> = Promise.resolve()
   #activeRenders = new Map<
     number,
     { priority: RenderPriority; token: number }
   >()
+  #cancelledRenderTokens = new Set<number>()
   #renderWindow = new Set<number>()
   #visiblePages: number[] = []
   #canvasBudget = new CanvasPixelBudget(DESKTOP_CANVAS_PIXEL_BUDGET)
@@ -410,7 +392,7 @@ export class PdfReaderEngine {
   #userScrollSettleTimer: number | null = null
   #userScrollAnchor: PdfAnchor | null = null
   #deferResizeForScroll = false
-  #viewChangeInFlight = false
+  #layoutNavigationEpoch: number | null = null
   #idlePrefetchTimer: number | null = null
   #idlePrefetchHandle: number | null = null
   #lastEmittedKey = ""
@@ -460,6 +442,7 @@ export class PdfReaderEngine {
     this.#host = host
     this.#manifest = manifest
     this.#mountSignal = signal
+    this.#openReady = false
     this.#lastError = null
     this.#stats = {
       requestCount: 0,
@@ -475,6 +458,9 @@ export class PdfReaderEngine {
     this.#userRotation = 0
     this.#currentPage = 1
     this.#pageCount = 0
+    this.#initialAnchor = options.initialAnchor
+    this.#backward = false
+    this.#lastWindowPage = 0
     this.#buildDom(host)
 
     this.#readyPromise = this.#openDocument(contentHref, mountId, signal).catch(
@@ -482,7 +468,7 @@ export class PdfReaderEngine {
         if (mountId !== this.#mountId || signal.aborted || isAbortError(error)) {
           return
         }
-        this.#showFatalError(toPdfLoadError(error))
+        if (!this.#lastError) this.#showFatalError(toPdfLoadError(error))
       },
     )
     await this.#readyPromise
@@ -492,6 +478,7 @@ export class PdfReaderEngine {
     this.#mountId += 1
     this.#navigationEpoch += 1
     this.#clearPinchPreview()
+    this.#openReady = false
     this.#readyPromise = Promise.resolve()
     this.#cancelFrame()
     this.#cancelIdlePrefetch()
@@ -512,12 +499,14 @@ export class PdfReaderEngine {
     this.#pageMetrics.clear()
     this.#displaySizes.clear()
     this.#pageElements.clear()
+    this.#failedPages.clear()
     this.#layoutOffsets = []
+    this.#continuousViewportWidth = 0
     this.#layoutOffsetsDirty = false
     this.#lastUserScrollAt = Number.NEGATIVE_INFINITY
     this.#userScrollAnchor = null
     this.#pendingLayoutAnchor = null
-    this.#viewChangeInFlight = false
+    this.#layoutNavigationEpoch = null
     this.#visiblePages = []
     this.#canvasBudgetCoarse = null
     this.#mountedLayout = null
@@ -591,7 +580,11 @@ export class PdfReaderEngine {
     return this.navigateTo(location)
   }
 
-  async navigateTo(location: ReaderLocation): Promise<PdfReaderResult> {
+  navigateTo(location: ReaderLocation): Promise<PdfReaderResult> {
+    return this.#navigateTo(location)
+  }
+
+  async #navigateTo(location: ReaderLocation, point?: PdfNavigationPoint): Promise<PdfReaderResult> {
     const epoch = ++this.#navigationEpoch
     if (location.locatorType !== "pdf-page") {
       return {
@@ -614,11 +607,12 @@ export class PdfReaderEngine {
     const payload: PdfPageLocatorPayload = (
       location as Extract<ReaderLocation, { locatorType: "pdf-page" }>
     ).locatorPayload
-    const page = Math.floor(payload.page)
+    const requestedPage = point?.page ?? payload.page
+    const page = Math.floor(requestedPage)
     if (!Number.isSafeInteger(page) || page < 1 || page > this.#pageCount) {
       return {
         ok: false,
-        reason: `页码 ${payload.page} 超出当前 PDF 的 1–${this.#pageCount} 页范围。`,
+        reason: `页码 ${requestedPage} 超出当前 PDF 的 1–${this.#pageCount} 页范围。`,
         retryable: false,
       }
     }
@@ -636,13 +630,27 @@ export class PdfReaderEngine {
     if (epoch !== this.#navigationEpoch) {
       return { ok: false, reason: "阅读位置已被更新的目标取代。", retryable: false }
     }
-    this.#currentPage = page
-    if (viewChanged) {
-      await this.#reflow({ page, pageOffset: offset }, epoch)
-    } else {
-      await this.#goToPage(page, offset, false, epoch)
+    try {
+      await this.#preserveLayoutNavigation(epoch, async () => {
+        // 带坐标的目标必须先知道真实页尺寸。普通页首跳转继续使用估算。
+        if (point) await this.#ensurePageMetrics(page)
+        if (epoch !== this.#navigationEpoch || this.#mountSignal?.aborted) return
+        this.#currentPage = page
+        if (viewChanged) await this.#reflow({ page, pageOffset: offset }, epoch)
+        else await this.#goToPage(page, offset, false, epoch)
+        if (point && epoch === this.#navigationEpoch && !this.#mountSignal?.aborted && !this.#alignPdfPoint(page, point)) {
+          const reason = point.centered ? "无法定位到 PDF 标注原文。" : "无法定位到 PDF 目录目标。"
+          throw new PdfLoadError("navigation_failed", reason, { retryable: true })
+        }
+      })
+    } catch (error) {
+      // 重开会销毁旧 Worker，同时拒绝还在等待 getPage 的导航。
+      if (epoch === this.#navigationEpoch && !this.#mountSignal?.aborted) {
+        const failure = toPdfLoadError(error, true)
+        return { ok: false, reason: failure.message, retryable: failure.retryable }
+      }
     }
-    if (epoch !== this.#navigationEpoch) {
+    if (epoch !== this.#navigationEpoch || this.#mountSignal?.aborted) {
       return { ok: false, reason: "阅读位置已被更新的目标取代。", retryable: false }
     }
     return { ok: true }
@@ -707,6 +715,81 @@ export class PdfReaderEngine {
 
   getPageCount(): number {
     return this.#pageCount
+  }
+
+  /**
+   * 为页面预览面板渲染低分辨率缩略图。渲染串行排队，避免与正文页争夺
+   * PDF worker/内存；signal 取消时立即终止当前任务。
+   */
+  async renderThumbnail(
+    pageNumber: number,
+    canvas: HTMLCanvasElement,
+    maxWidth: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const job = this.#thumbnailQueue.then(() =>
+      this.#doRenderThumbnail(pageNumber, canvas, maxWidth, signal),
+    )
+    this.#thumbnailQueue = job.catch(() => undefined)
+    return job
+  }
+
+  async #doRenderThumbnail(
+    pageNumber: number,
+    canvas: HTMLCanvasElement,
+    maxWidth: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (
+      signal?.aborted ||
+      this.#pdf === null ||
+      !Number.isSafeInteger(pageNumber) ||
+      pageNumber < 1 ||
+      pageNumber > this.#pageCount
+    ) {
+      return
+    }
+    const page = await this.#getPage(pageNumber)
+    if (signal?.aborted) {
+      return
+    }
+    const base = page.getViewport({ scale: 1, rotation: page.rotate })
+    const width = Math.min(360, Math.max(96, Math.round(maxWidth)))
+    const scale = width / Math.max(1, base.width)
+    const viewport = page.getViewport({ scale, rotation: page.rotate })
+    canvas.width = Math.max(1, Math.round(viewport.width))
+    canvas.height = Math.max(1, Math.round(viewport.height))
+    const context = canvas.getContext("2d", { alpha: false })
+    if (context === null) {
+      return
+    }
+    context.save()
+    context.fillStyle = "white"
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    context.restore()
+    const task = page.render({
+      canvas,
+      canvasContext: context,
+      viewport,
+      background: "white",
+    })
+    const cancel = () => {
+      try {
+        task.cancel()
+      } catch {
+        // 已完成的渲染无法取消。
+      }
+    }
+    signal?.addEventListener("abort", cancel, { once: true })
+    try {
+      await task.promise
+    } catch (error) {
+      if (!isAbortError(error) && !isRenderingCancelled(error)) {
+        throw error
+      }
+    } finally {
+      signal?.removeEventListener("abort", cancel)
+    }
   }
 
   getView(): PdfViewSettings {
@@ -901,6 +984,142 @@ export class PdfReaderEngine {
     )
   }
 
+  getSelection(): ReaderSelection | null {
+    const selection = document.getSelection()
+    if (!selection?.rangeCount || selection.isCollapsed || !this.#pages) return null
+    const range = selection.getRangeAt(0)
+    const layerFor = (node: Node) => (node instanceof Element ? node : node.parentElement)?.closest(".textLayer")
+    const first = layerFor(range.startContainer)
+    const last = layerFor(range.endContainer)
+    if (!first || !last || !this.#pages.contains(first) || !this.#pages.contains(last)) return null
+    const bounds = range.getClientRects()[0]
+    const quote = selection.toString()
+    if (!bounds || !quote.trim()) return null
+    const rects: PdfAnnotationRect[] = []
+    let location: ReaderLocation | null = null
+    for (const [page, element] of this.#pageElements) {
+      const layer = element.querySelector(".textLayer")
+      const record = this.#rendered.get(page)
+      if (!record?.canvasReady || !layer?.isConnected || !range.intersectsNode(layer)) continue
+      const local = range.cloneRange()
+      if (layer !== first) local.setStart(layer, 0)
+      if (layer !== last) local.setEnd(layer, layer.childNodes.length)
+      const metrics = this.#metricsFor(page)
+      const viewport = record.page.getViewport({ scale: this.#scaleFor(metrics), rotation: metrics.totalRotation })
+      const layout = layer.getBoundingClientRect()
+      if (!layout.width || !layout.height) continue
+      const scaleX = viewport.width / layout.width
+      const scaleY = viewport.height / layout.height
+      const round = (n: number) => Math.round(n * 1000) / 1000
+      for (const rect of local.getClientRects()) {
+        const left = Math.max(rect.left, layout.left)
+        const right = Math.min(rect.right, layout.right)
+        const top = Math.max(rect.top, layout.top)
+        const bottom = Math.min(rect.bottom, layout.bottom)
+        if (right <= left || bottom <= top || (right - left >= layout.width && bottom - top >= layout.height)) continue
+        const [x1, y1] = viewport.convertToPdfPoint((left - layout.left) * scaleX, (top - layout.top) * scaleY)
+        const [x2, y2] = viewport.convertToPdfPoint((right - layout.left) * scaleX, (bottom - layout.top) * scaleY)
+        rects.push({ page, left: round(Math.min(x1, x2)), bottom: round(Math.min(y1, y2)), right: round(Math.max(x1, x2)), top: round(Math.max(y1, y2)) })
+        if (layer === first && !location) {
+          location = pdfLocation(page, (top - layout.top) / layout.height, this.#pageCount, null)
+        }
+      }
+    }
+    if (!location || !rects.length) return null
+    rects.sort((a, b) => a.page - b.page || b.top - a.top || a.left - b.left || b.bottom - a.bottom || a.right - b.right)
+    const unique = rects.filter((rect, index) => {
+      const previous = rects[index - 1]
+      return !previous || rect.page !== previous.page || rect.left !== previous.left ||
+        rect.top !== previous.top || rect.right !== previous.right || rect.bottom !== previous.bottom
+    })
+    return { location, rects: unique, quote, left: bounds.left, top: bounds.top }
+  }
+
+  navigateToAnnotation(item: ReaderAnnotation): Promise<PdfReaderResult> {
+    const target = item.location
+    if (target.locatorType !== "pdf-page") return this.navigateTo(target)
+    const page = target.locatorPayload.page
+    const area = item.rects.find(rect => rect.page === page)
+    if (!area) return this.navigateTo(target)
+    return this.#navigateTo(pdfLocation(page, 0, this.#pageCount, null), {
+      page,
+      left: (area.left + area.right) / 2,
+      top: (area.top + area.bottom) / 2,
+      centered: true,
+    })
+  }
+
+  navigateToChapter(target: PdfChapterTarget): Promise<PdfReaderResult> {
+    const { page, left, top } = target
+    const point = left === undefined && top === undefined ? undefined : { page, left, top, centered: false }
+    return this.#navigateTo(pdfLocation(page, 0, this.#pageCount, null), point)
+  }
+
+  #alignPdfPoint(page: number, point: PdfNavigationPoint): boolean {
+    const viewport = this.#viewport
+    const element = this.#pageElements.get(page)
+    const proxy = this.#pageCache.get(page)
+    if (!viewport || !element || !proxy) return false
+
+    const metrics = this.#metricsFor(page)
+    const layout = proxy.getViewport({ scale: 1, rotation: metrics.totalRotation })
+    const [x, y] = layout.convertToViewportPoint(point.left ?? proxy.view[0], point.top ?? proxy.view[3])
+    const frame = viewport.getBoundingClientRect()
+    const bounds = element.getBoundingClientRect()
+    if (!(layout.width > 0 && layout.height > 0 && bounds.width > 0 && bounds.height > 0) ||
+      !Number.isFinite(x) || !Number.isFinite(y)) return false
+    viewport.scrollLeft += bounds.left - frame.left + x * bounds.width / layout.width - (point.centered ? frame.width / 2 : 0)
+    viewport.scrollTop += bounds.top - frame.top + y * bounds.height / layout.height - (point.centered ? frame.height / 2 : 0)
+    this.#refreshVisible()
+    this.#emitLocation()
+    return true
+  }
+
+  setReadingAnnotations(items: ReaderAnnotation[]): void {
+    this.#readingAnnotations = items
+    for (const page of this.#rendered.keys()) this.#paintReadingAnnotations(page)
+  }
+
+  #paintReadingAnnotations(page: number): void {
+    const element = this.#pageElements.get(page)
+    const record = this.#rendered.get(page)
+    const svg = element?.querySelector("svg.iread-pdf__reading-marks")
+    if (!svg || !record?.canvasReady) return
+    svg.replaceChildren()
+    const metrics = this.#metricsFor(page)
+    const viewport = record.page.getViewport({ scale: this.#scaleFor(metrics), rotation: metrics.totalRotation })
+    svg.setAttribute("viewBox", `0 0 ${viewport.width} ${viewport.height}`)
+    for (const item of this.#readingAnnotations) {
+      if (!item.available || !item.highlighted || this.#manifest?.fileVersion !== item.fileVersion) continue
+      for (const area of item.rects) {
+        if (area.page !== page) continue
+        const [left, top] = viewport.convertToViewportPoint(area.left, area.bottom)
+        const [right, bottom] = viewport.convertToViewportPoint(area.right, area.top)
+        const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect")
+        rect.setAttribute("x", String(Math.min(left, right)))
+        rect.setAttribute("y", String(Math.min(top, bottom)))
+        rect.setAttribute("width", String(Math.abs(right - left)))
+        rect.setAttribute("height", String(Math.abs(top - bottom)))
+        rect.setAttribute("data-iread-highlight", "")
+        svg.append(rect)
+      }
+    }
+  }
+
+  getReadingCoverageSample(): ReadingCoverageSample | null {
+    if (!this.#openReady || !this.#viewport || this.#pageCount < 1 || this.#pinchActive) return null
+    const viewport = this.#viewport.getBoundingClientRect()
+    const ranges: ReadingCoverageSample["ranges"] = []
+    for (const page of this.#visiblePages) {
+      const element = this.#pageElements.get(page)
+      if (!element?.isConnected || !this.#rendered.get(page)?.canvasReady) continue
+      const rect = element.getBoundingClientRect()
+      if (rect.right > viewport.left && rect.left < viewport.right &&
+        rect.bottom > viewport.top && rect.top < viewport.bottom) ranges.push([page, page])
+    }
+    return ranges.length ? { total: this.#pageCount, ranges } : null
+  }
+
   async setLayout(layoutMode: PdfLayoutMode): Promise<void> {
     if (!PDF_LAYOUT_MODES.includes(layoutMode)) {
       return
@@ -954,16 +1173,7 @@ export class PdfReaderEngine {
     if (layoutChanged) {
       this.#currentPage = anchor.page
     }
-    this.#viewChangeInFlight = true
-    try {
-      await this.#reflow(anchor, epoch)
-    } finally {
-      this.#viewChangeInFlight = false
-      if (this.#deferResizeForScroll) {
-        this.#deferResizeForScroll = false
-        this.#scheduleResize()
-      }
-    }
+    await this.#preserveLayoutNavigation(epoch, () => this.#reflow(anchor, epoch))
   }
 
   async rotate(degrees = 90): Promise<void> {
@@ -986,14 +1196,20 @@ export class PdfReaderEngine {
       })
     }
     this.#userRotation = nextRotation
-    this.#viewChangeInFlight = true
+    await this.#preserveLayoutNavigation(epoch, () => this.#reflow(anchor, epoch))
+  }
+
+  async #preserveLayoutNavigation(epoch: number, navigate: () => Promise<void>): Promise<void> {
+    this.#layoutNavigationEpoch = epoch
     try {
-      await this.#reflow(anchor, epoch)
+      await navigate()
     } finally {
-      this.#viewChangeInFlight = false
-      if (this.#deferResizeForScroll) {
-        this.#deferResizeForScroll = false
-        this.#scheduleResize()
+      if (this.#layoutNavigationEpoch === epoch) {
+        this.#layoutNavigationEpoch = null
+        if (this.#deferResizeForScroll) {
+          this.#deferResizeForScroll = false
+          this.#scheduleResize()
+        }
       }
     }
   }
@@ -1237,7 +1453,7 @@ export class PdfReaderEngine {
         mode: PDFJS_ENGINE_MODE,
       })
       copy.disabled = true
-      void copyTextToClipboard(text).then((copied) => {
+      void copyReaderText(text).then((copied) => {
         copy.textContent = copied ? "已复制诊断信息" : "复制失败"
         copy.dataset.copyState = copied ? "copied" : "failed"
         window.setTimeout(() => {
@@ -1289,6 +1505,7 @@ export class PdfReaderEngine {
     if (manifest === null || manifest.format !== "pdf") {
       return
     }
+    this.#options.onOpenStateChange?.("loading", { pageCount: 0 })
     this.#setLoadingText("正在按需读取 PDF…")
     const initial = await fetchInitialRange(
       contentHref,
@@ -1316,11 +1533,19 @@ export class PdfReaderEngine {
       fetchImpl: this.#options.fetchImpl,
       signal,
       cache: this.#cache ?? undefined,
+      rangePriority: () => this.#hasForegroundRender() ? "critical" : "visible",
       onRequest: (request) => {
         this.#recordRequest(request)
       },
       onError: (error: unknown) => {
-        this.#showFatalError(toPdfLoadError(error), true)
+        if (mountId !== this.#mountId || signal.aborted) return
+        const failure = toPdfLoadError(error)
+        if (this.#openReady) {
+          this.#offerRangeRecovery(failure.message)
+        } else {
+          this.#showFatalError(failure)
+          destroyLoadingTask(this.#loadingTask)
+        }
       },
     })
     this.#transport = transport
@@ -1398,13 +1623,15 @@ export class PdfReaderEngine {
     }
     this.#pdf = pdf
     this.#pageCount = pdf.numPages
-    this.#currentPage = 1
+    const saved = this.#initialAnchor
+    const anchor = saved && Number.isSafeInteger(saved.page) && saved.page >= 1 && saved.page <= pdf.numPages
+      ? { page: saved.page, pageOffset: clamp(saved.pageOffset, 0, 1) }
+      : { page: 1, pageOffset: 0 }
+    this.#currentPage = anchor.page
     this.#outlinePromise = null
     this.#outlineAbort?.abort()
     this.#outlineAbort = null
-    // 先量第 1 页，未测量页直接沿用同一 scale=1 尺寸。这样连续布局
-    // 首帧的占位高度与真实 DOM 一致，不会用 612×792 累计出数千像素误差。
-    await this.#ensurePageMetrics(1)
+    await this.#ensurePageMetrics(anchor.page)
     if (mountId !== this.#mountId || signal.aborted) {
       return
     }
@@ -1414,17 +1641,16 @@ export class PdfReaderEngine {
       this.#root.dataset.pdfState = "ready"
       this.#root.dataset.pdfPageCount = String(this.#pageCount)
     }
-    this.#options.onOpenStateChange?.("ready", {
-      pageCount: this.#pageCount,
-    })
     this.#updateIndicator()
     this.#updateZoomIndicator()
     this.#rebuildLayoutDom()
     this.#updateAllPageSizes()
     this.#computeLayoutOffsets()
-    this.#scrollToAnchor({ page: 1, pageOffset: 0 })
+    this.#scrollToAnchor(anchor)
     this.#refreshVisible()
     this.#emitLocation()
+    this.#openReady = true
+    this.#options.onOpenStateChange?.("ready", { pageCount: this.#pageCount })
   }
 
   #recordRequest(request: PdfNetworkRequest): void {
@@ -1468,7 +1694,8 @@ export class PdfReaderEngine {
     this.#setLoadingText("")
   }
 
-  #showFatalError(error: PdfLoadError, keepContent = false): void {
+  #showFatalError(error: PdfLoadError): void {
+    this.#openReady = false
     this.#lastError = error
     this.#options.onOpenStateChange?.("error", {
       pageCount: this.#pageCount,
@@ -1499,7 +1726,7 @@ export class PdfReaderEngine {
       sanitizePdfErrorMessage(rawError),
     )
     if (this.#errorTitle !== null) {
-      this.#errorTitle.textContent = pdfLoadErrorTitle(error.code, keepContent)
+      this.#errorTitle.textContent = pdfLoadErrorTitle(error.code)
     }
     if (this.#errorMessage !== null) {
       this.#errorMessage.textContent = error.message
@@ -1519,7 +1746,7 @@ export class PdfReaderEngine {
     this.#setLoadingText("")
   }
 
-  async #retryMount(): Promise<void> {
+  async #retryMount(initialAnchor = this.#initialAnchor): Promise<void> {
     const host = this.#host
     const manifest = this.#manifest
     if (host === null || manifest === null) {
@@ -1530,7 +1757,7 @@ export class PdfReaderEngine {
       return
     }
     const initialView = { ...this.#view }
-    await this.mount(host, manifest, signal, { initialView })
+    await this.mount(host, manifest, signal, { initialView, initialAnchor })
   }
 
   #setLoadingText(text: string): void {
@@ -1571,8 +1798,12 @@ export class PdfReaderEngine {
     const textLayer = createElement("div", "textLayer")
     const annotationLayer = createElement("div", "annotationLayer")
     const fallback = createElement("div", "iread-pdf__page-error")
-    fallback.hidden = true
-    const fallbackText = createElement("p", "iread-pdf__page-error-text")
+    const failed = this.#failedPages.has(pageNumber)
+    fallback.hidden = !failed
+    const fallbackText = createElement(
+      "p", "iread-pdf__page-error-text",
+      `第 ${pageNumber} 页暂时无法显示；其余页面仍可继续阅读。`,
+    )
     const retry = createButton(
       "重试当前页",
       "重试",
@@ -1583,14 +1814,19 @@ export class PdfReaderEngine {
       void this.#renderPage(pageNumber, "visible")
     })
     fallback.append(fallbackText, retry)
+    const readingMarks = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+    readingMarks.setAttribute("class", "iread-pdf__reading-marks")
+    readingMarks.setAttribute("aria-hidden", "true")
     pageElement.append(
       canvasWrap,
+      readingMarks,
       placeholder,
       textLayer,
       annotationLayer,
       fallback,
     )
     this.#pageElements.set(pageNumber, pageElement)
+    if (failed) this.#setPageState(pageNumber, "error")
     return pageElement
   }
 
@@ -1642,15 +1878,27 @@ export class PdfReaderEngine {
       return
     }
     const metrics = this.#metricsFor(pageNumber)
-    const scale = this.#scaleFor(metrics)
-    const width = Math.max(1, metrics.width * scale)
-    const height = Math.max(1, metrics.height * scale)
-    element.style.cssText = `--scale-factor:${scale};--total-scale-factor:${scale};width:${width}px;height:${height}px;`
+    this.#displaySizes.set(pageNumber, this.#displaySizeFor(metrics))
+    this.#writePageGeometry(pageNumber, element)
+  }
+
+  #writePageGeometry(page: number, element: HTMLElement): void {
+    const size = this.#displaySizes.get(page)
+    if (!size) return
+    const { width, height, scale } = size
+    let style = `--scale-factor:${scale};--total-scale-factor:${scale};width:${width}px;height:${height}px;`
+    const offset = this.#view.layoutMode === "continuous" ? this.#layoutOffsets[page - 1] : undefined
+    if (offset) {
+      const top = offset.start - this.#layoutOffsets[0].start
+      const left = Math.max(0, (this.#continuousViewportWidth - width) / 2)
+      style += `top:${top}px;left:${left}px;`
+    }
+    element.style.cssText = style
     element.dataset.scale = scale.toFixed(4)
-    this.#displaySizes.set(pageNumber, { width, height, scale })
   }
 
   #updateAllPageSizes(): void {
+    if (this.#view.layoutMode === "continuous") return
     for (let pageNumber = 1; pageNumber <= this.#pageCount; pageNumber += 1) {
       if (this.#pageElements.has(pageNumber)) {
         this.#updatePageElementSize(pageNumber)
@@ -1670,14 +1918,9 @@ export class PdfReaderEngine {
     if (cached !== undefined) {
       return cached
     }
-    // 第 1 页在打开时必定已测量；其他页尚未测量时先按同一尺寸占位。
-    // 混合尺寸页真实尺寸到达后再更新 offsets，并保留当前锚点。
-    if (pageNumber !== 1) {
-      const firstPage = this.#pageMetrics.get(1)
-      if (firstPage !== undefined) {
-        return firstPage
-      }
-    }
+    // 未量过的页沿用首个已知页面的尺寸，续读可直接从目标页测量。
+    const sample = this.#pageMetrics.values().next().value
+    if (sample !== undefined) return sample
     const totalRotation = normalizeRotation(this.#userRotation)
     const swapped = totalRotation % 180 !== 0
     return {
@@ -1688,11 +1931,16 @@ export class PdfReaderEngine {
     }
   }
 
-  #scaleFor(metrics: PdfPageMetrics): number {
-    const size = this.#viewportContentSize()
+  #displaySizeFor(metrics: PdfPageMetrics, viewportSize?: { width: number; height: number }): DisplaySize {
+    const scale = this.#scaleFor(metrics, viewportSize)
+    return { width: Math.max(1, metrics.width * scale), height: Math.max(1, metrics.height * scale), scale }
+  }
+
+  #scaleFor(metrics: PdfPageMetrics, viewportSize?: { width: number; height: number }): number {
     if (this.#view.zoomMode === "manual") {
       return normalizeScale(this.#view.manualScale)
     }
+    const size = viewportSize ?? this.#viewportContentSize()
     const widthScale = size.width / Math.max(1, metrics.width)
     if (this.#view.zoomMode === "fit-width") {
       return clamp(widthScale, 0.05, 8)
@@ -1731,9 +1979,23 @@ export class PdfReaderEngine {
       return
     }
     pages.dataset.layout = this.#view.layoutMode
+    if (this.#view.layoutMode === "continuous") {
+      if (this.#mountedLayout !== "continuous") {
+        // 从横向/单页切换时仅复用活动页。连续布局的坐标不依赖这些节点。
+        for (const [page, element] of this.#pageElements) {
+          if (page !== this.#currentPage && !this.#renderWindow.has(page)) this.#removeContinuousPage(page, element)
+        }
+        this.#mountedLayout = "continuous"
+      }
+      return
+    }
+    if (this.#mountedLayout === "continuous") {
+      pages.style.width = ""
+      pages.style.height = ""
+    }
     if (this.#view.layoutMode === "single") {
       const target = this.#pageElement(this.#currentPage)
-      if (pages.firstElementChild !== target) {
+      if (pages.childElementCount !== 1 || pages.firstElementChild !== target) {
         pages.replaceChildren(target)
       }
       this.#mountedLayout = "single"
@@ -1757,6 +2019,10 @@ export class PdfReaderEngine {
     if (this.#view.layoutMode === "single") {
       return
     }
+    if (this.#view.layoutMode === "continuous") {
+      this.#computeContinuousOffsets()
+      return
+    }
     const gap = PDF_GAP_PIXELS[this.#view.gap]
     const horizontal = this.#view.layoutMode === "horizontal"
     const pages = this.#pages
@@ -1772,6 +2038,57 @@ export class PdfReaderEngine {
       const dimension = horizontal ? width : height
       this.#layoutOffsets.push({ start: cursor, size: dimension })
       cursor += dimension + gap
+    }
+  }
+
+  #computeContinuousOffsets(): void {
+    const pages = this.#pages
+    if (!pages) return
+    const viewportSize = this.#viewportContentSize()
+    const origin = pages.offsetTop
+    const gap = PDF_GAP_PIXELS[this.#view.gap]
+    // 一次测量覆盖全书。未读取页共用同一估算；已量页面每次按新缩放更新。
+    const estimate = this.#displaySizeFor(this.#metricsFor(0), viewportSize)
+    let cursor = origin
+    let width = viewportSize.width
+    for (let page = 1; page <= this.#pageCount; page++) {
+      const metrics = this.#pageMetrics.get(page)
+      const size = metrics ? this.#displaySizeFor(metrics, viewportSize) : estimate
+      this.#displaySizes.set(page, size)
+      this.#layoutOffsets.push({ start: cursor, size: size.height })
+      cursor += size.height + gap
+      width = Math.max(width, size.width)
+    }
+    pages.style.height = `${Math.max(1, cursor - origin - gap)}px`
+    pages.style.width = `${width}px`
+    this.#continuousViewportWidth = viewportSize.width
+    for (const [page, element] of this.#pageElements) this.#writePageGeometry(page, element)
+  }
+
+  #removeContinuousPage(page: number, element: HTMLElement): void {
+    if (element.dataset.state === "error") this.#failedPages.add(page)
+    if (element.contains(document.activeElement)) this.#viewport?.focus({ preventScroll: true })
+    this.#cancelPageRender(page)
+    this.#renderTokens.delete(page)
+    element.remove()
+    this.#pageElements.delete(page)
+  }
+
+  #syncContinuousPages(window: PdfRenderWindow): void {
+    const pages = this.#pages
+    if (!pages) return
+    for (const [page, element] of this.#pageElements) {
+      if (!this.#renderWindow.has(page)) this.#removeContinuousPage(page, element)
+    }
+    let sibling = pages.firstElementChild
+    for (const page of window.retain) {
+      const element = this.#pageElement(page)
+      if (element === sibling) {
+        sibling = sibling.nextElementSibling
+      } else {
+        this.#writePageGeometry(page, element)
+        pages.insertBefore(element, sibling)
+      }
     }
   }
 
@@ -1904,6 +2221,12 @@ export class PdfReaderEngine {
       : DESKTOP_RENDER_CONCURRENCY
   }
 
+  #hasForegroundRender(): boolean {
+    return !this.#openReady ||
+      !this.#visiblePages.includes(this.#currentPage) ||
+      this.#visiblePages.some((page) => !this.#shouldKeepRendered(page))
+  }
+
   #applyCanvasBudgetTier(coarse: boolean): void {
     if (this.#canvasBudgetCoarse === coarse) {
       return
@@ -1937,7 +2260,7 @@ export class PdfReaderEngine {
     const target = scroll + 1
     let low = 0
     let high = this.#layoutOffsets.length - 1
-    let result = 0
+    let result = high
     while (low <= high) {
       const middle = Math.floor((low + high) / 2)
       const offset = this.#layoutOffsets[middle]
@@ -2013,24 +2336,27 @@ export class PdfReaderEngine {
     if (epoch !== this.#navigationEpoch) {
       return
     }
-    if (pageNumber !== this.#currentPage) {
-      // 旧页尚未完成的 Range 不再需要；新页请求会在下面重新发起。
-      this.#transport?.cancelPending()
-    }
     this.#currentPage = pageNumber
+    this.#pendingLayoutAnchor = null
+    this.#userScrollAnchor = null
+    this.#cancelIdlePrefetch()
+    this.#cancelUnfinishedRenders(new Set([pageNumber]))
     if (reflow) {
       await this.#reflow({ page: pageNumber, pageOffset }, epoch)
       return
     }
-    await this.#ensurePageMetrics(pageNumber)
-    if (epoch !== this.#navigationEpoch) {
-      return
+    // A jump to the top can use the layout estimate immediately. Let the
+    // bounded render queue request its page instead of starting another
+    // getPage for every intermediate jump.
+    if (pageOffset > 0) {
+      await this.#ensurePageMetrics(pageNumber)
+      if (epoch !== this.#navigationEpoch) return
     }
     if (this.#view.layoutMode === "single") {
       this.#rebuildLayoutDom()
       this.#updatePageElementSize(pageNumber)
     } else {
-      this.#updatePageElementSize(pageNumber)
+      if (this.#view.layoutMode === "horizontal") this.#updatePageElementSize(pageNumber)
       this.#computeLayoutOffsets()
     }
     this.#scrollToAnchor({ page: pageNumber, pageOffset })
@@ -2068,6 +2394,9 @@ export class PdfReaderEngine {
       })
     }
     const page = await pdf.getPage(pageNumber)
+    if (pdf !== this.#pdf) {
+      throw new DOMException("PDF 已关闭。", "AbortError")
+    }
     this.#pageCache.set(pageNumber, page)
     return page
   }
@@ -2078,9 +2407,6 @@ export class PdfReaderEngine {
   ): Promise<void> {
     if (this.#pdf === null) {
       return
-    }
-    if (anchor.page !== this.#currentPage) {
-      this.#transport?.cancelPending()
     }
     // 不在重排开始时丢弃所有已渲染页：滚动/缩放期间保留现有 canvas，
     // 仅由 #refreshVisible 按新 scaleKey 替换失效页，避免整屏闪烁。
@@ -2113,9 +2439,8 @@ export class PdfReaderEngine {
         this.#scheduleUserScrollSettle()
         return
       }
-      if (this.#viewChangeInFlight) {
-        // 布局/缩放切换尚未完成时，resize 不能按新布局读取旧 scrollLeft，
-        // 否则横向页会误判成第 1 页；等切换完成后再重排。
+      if (this.#layoutNavigationEpoch === this.#navigationEpoch) {
+        // 显式位置或布局正在更新。完成后再从实际落点计算 resize 锚点。
         this.#deferResizeForScroll = true
         return
       }
@@ -2163,7 +2488,7 @@ export class PdfReaderEngine {
     this.#pendingLayoutAnchor = null
     this.#deferResizeForScroll = false
     this.#layoutOffsetsDirty = false
-    this.#viewChangeInFlight = false
+    this.#layoutNavigationEpoch = null
   }
 
   #cancelIdlePrefetch(): void {
@@ -2180,7 +2505,7 @@ export class PdfReaderEngine {
     }
   }
 
-  /** 滚动停止 150ms 后，用浏览器空闲时间再向前预取一批更远的页。 */
+  /** 滚动停止 150ms 后，用空闲时间补齐同一有界窗口内的候选页。 */
   #scheduleIdlePrefetch(): void {
     this.#cancelIdlePrefetch()
     if (this.#pdf === null || this.#pageCount < 1) {
@@ -2215,6 +2540,9 @@ export class PdfReaderEngine {
     if (
       this.#pdf === null ||
       this.#pageCount < 1 ||
+      this.#isUserScrolling() ||
+      this.#cancelledRenderTokens.size > 0 ||
+      !this.#visiblePages.every((page) => this.#rendered.get(page)?.canvasReady) ||
       this.#renderQueue.length > 0 ||
       this.#activeRenders.size >= this.#renderConcurrency()
     ) {
@@ -2223,16 +2551,13 @@ export class PdfReaderEngine {
     const coarse = this.#coarsePointer()
     const base =
       this.#view.layoutMode === "single"
-        ? { before: 1, after: 1 }
+        ? { before: 1, after: coarse ? 3 : 5 }
         : pdfPrefetchWindowFor(coarse)
-    const extra = coarse
-      ? IDLE_PREFETCH_EXTRA_MOBILE
-      : IDLE_PREFETCH_EXTRA_DESKTOP
     const visible =
       this.#visiblePages.length > 0 ? this.#visiblePages : [this.#currentPage]
     const window = computePdfRenderWindow(
-      { visible, pageCount: this.#pageCount, coarse },
-      { before: base.before, after: base.after + extra },
+      { visible, pageCount: this.#pageCount, coarse, backward: this.#backward },
+      base,
     )
     let projectedPixels = this.#canvasBudget.totalPixels
     const targets: number[] = []
@@ -2287,42 +2612,45 @@ export class PdfReaderEngine {
         for (let pageNumber = first; pageNumber <= last; pageNumber += 1) {
           visible.push(pageNumber)
         }
-        this.#currentPage =
-          this.#view.layoutMode === "horizontal" ? this.#pageFromScroll() : first
+        this.#currentPage = this.#pageFromScroll()
       } else {
         visible = [page]
       }
     }
+    const lead = visible[0]
+    if (this.#lastWindowPage && lead !== this.#lastWindowPage) {
+      this.#backward = lead < this.#lastWindowPage
+    }
+    this.#lastWindowPage = lead
     this.#visiblePages = visible
 
     const prefetch =
       this.#view.layoutMode === "single"
-        ? { before: 1, after: 1 }
+        ? { before: 1, after: coarse ? 3 : 5 }
         : pdfPrefetchWindowFor(coarse)
     const window = computePdfRenderWindow(
-      { visible, pageCount: this.#pageCount, coarse },
+      { visible, pageCount: this.#pageCount, coarse, backward: this.#backward },
       prefetch,
     )
     this.#applyRenderWindow(window)
     this.#updateIndicator()
+    if (this.#view.layoutMode === "continuous") this.#updateZoomIndicator()
   }
 
   #applyRenderWindow(window: PdfRenderWindow): void {
     this.#renderWindow = new Set(window.retain)
+    if (this.#view.layoutMode === "continuous") this.#syncContinuousPages(window)
     const desired = this.#renderWindow
+    const visible = new Set(window.visible)
+    const deferPrefetch = this.#isUserScrolling() || this.#hasForegroundRender()
+    this.#cancelUnfinishedRenders(deferPrefetch ? visible : desired)
 
-    this.#renderQueue = this.#renderQueue.filter((entry) =>
-      desired.has(entry.pageNumber),
-    )
-    for (const [pageNumber] of this.#activeRenders) {
-      if (!desired.has(pageNumber) && !this.#shouldKeepRendered(pageNumber)) {
-        this.#cancelPageRender(pageNumber)
-      }
-    }
-    for (const pageNumber of [...this.#renderPromises.keys()]) {
-      if (!desired.has(pageNumber) && !this.#shouldKeepRendered(pageNumber)) {
-        this.#cancelPageRender(pageNumber)
-      }
+    const order = [...window.visible, ...window.prefetch]
+    this.#renderQueue = this.#renderQueue
+      .filter((entry) => desired.has(entry.pageNumber))
+      .sort((a, b) => order.indexOf(a.pageNumber) - order.indexOf(b.pageNumber))
+    for (const entry of this.#renderQueue) {
+      entry.priority = window.visible.includes(entry.pageNumber) ? "visible" : "prefetch"
     }
 
     // 先让窗口内页面成为“最近使用”，再按预算淘汰窗口外的旧页。
@@ -2357,45 +2685,24 @@ export class PdfReaderEngine {
       }
       void this.#renderPage(pageNumber, "visible")
     }
-    // 只把预算装得下的最近 prefetch 页送进队列；更远页保持 idle，
-    // 避免每帧“渲染→淘汰→再渲染”的空转。
-    let projectedPixels = this.#canvasBudget.totalPixels
-    for (const pageNumber of window.visible) {
-      if (this.#pageElements.get(pageNumber)?.dataset.state === "error") {
-        continue
+    // 可见页先出图。按距离为邻页预留像素，允许回收远离窗口的旧页。
+    if (!deferPrefetch) {
+      const protectedPages = new Set(window.visible)
+      let reservePixels = 0
+      for (const [rank, pageNumber] of window.prefetch.entries()) {
+        if (this.#pageElements.get(pageNumber)?.dataset.state === "error") continue
+        protectedPages.add(pageNumber)
+        const ready = this.#rendered.get(pageNumber)
+        if (ready?.scaleKey === this.#renderKey(pageNumber) && ready.canvasReady) continue
+        const estimated = this.#estimatedCanvasPixels(pageNumber)
+        const needed = reservePixels + Math.max(0, estimated - this.#canvasBudget.pixelsFor(pageNumber))
+        if (needed > this.#canvasBudget.maxPixels) break
+        // 仅为即将翻到的邻页主动腾空间，更远的页只用剩余预算。
+        if (rank < 3) this.#makeCanvasRoom(protectedPages, needed)
+        if (this.#canvasBudget.totalPixels + needed > this.#canvasBudget.maxPixels) break
+        reservePixels = needed
+        void this.#renderPage(pageNumber, "prefetch")
       }
-      const rendered = this.#rendered.get(pageNumber)
-      if (
-        rendered?.scaleKey === this.#renderKey(pageNumber) ||
-        this.#renderPromises.has(pageNumber)
-      ) {
-        continue
-      }
-      projectedPixels += this.#estimatedCanvasPixels(pageNumber)
-    }
-    for (const pageNumber of window.prefetch) {
-      if (this.#pageElements.get(pageNumber)?.dataset.state === "error") {
-        continue
-      }
-      const rendered = this.#rendered.get(pageNumber)
-      if (rendered?.scaleKey === this.#renderKey(pageNumber)) {
-        continue
-      }
-      if (
-        this.#renderPromises.has(pageNumber) ||
-        this.#activeRenders.has(pageNumber)
-      ) {
-        continue
-      }
-      const estimated = this.#estimatedCanvasPixels(pageNumber)
-      if (
-        projectedPixels + estimated >
-        this.#canvasBudget.maxPixels
-      ) {
-        continue
-      }
-      projectedPixels += estimated
-      void this.#renderPage(pageNumber, "prefetch")
     }
     this.#pumpRenderQueue()
     this.#scheduleIdlePrefetch()
@@ -2419,12 +2726,7 @@ export class PdfReaderEngine {
     const scale = this.#scaleFor(metrics)
     const width = Math.max(1, metrics.width * scale)
     const height = Math.max(1, metrics.height * scale)
-    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
-    const pixels = width * height * dpr * dpr
-    const outputScale =
-      pixels <= MAX_CANVAS_PIXELS
-        ? dpr
-        : clamp(Math.sqrt(MAX_CANVAS_PIXELS / (width * height)), 0.1, dpr)
+    const outputScale = this.#outputScale(width, height)
     return (
       Math.max(1, Math.floor(width * outputScale)) *
       Math.max(1, Math.floor(height * outputScale))
@@ -2441,7 +2743,20 @@ export class PdfReaderEngine {
     )
   }
 
+  #cancelUnfinishedRenders(keep: ReadonlySet<number>): void {
+    for (const pageNumber of [...this.#renderPromises.keys()]) {
+      if (!keep.has(pageNumber) && !this.#shouldKeepRendered(pageNumber)) {
+        this.#cancelPageRender(pageNumber)
+      }
+    }
+  }
+
   #cancelPageRender(pageNumber: number): void {
+    const active = this.#activeRenders.get(pageNumber)
+    if (active !== undefined) {
+      this.#activeRenders.delete(pageNumber)
+      this.#cancelledRenderTokens.add(active.token)
+    }
     this.#renderTokens.set(pageNumber, ++this.#renderTokenSeq)
     const pending = this.#renderPromises.get(pageNumber)
     if (pending !== undefined) {
@@ -2453,7 +2768,7 @@ export class PdfReaderEngine {
     )
     if (this.#rendered.has(pageNumber)) {
       this.#disposeRendered(pageNumber)
-    } else if (!this.#activeRenders.has(pageNumber)) {
+    } else {
       this.#setPageState(pageNumber, "idle")
     }
   }
@@ -2488,7 +2803,8 @@ export class PdfReaderEngine {
   #renderKey(pageNumber: number): string {
     const metrics = this.#metricsFor(pageNumber)
     const scale = this.#scaleFor(metrics)
-    return `${scale.toFixed(4)}:${metrics.totalRotation}`
+    const outputScale = this.#outputScale(metrics.width * scale, metrics.height * scale)
+    return `${scale.toFixed(4)}:${metrics.totalRotation}:${outputScale.toFixed(4)}`
   }
 
   #renderCacheKey(pageNumber: number, scaleKey: string): string {
@@ -2622,6 +2938,13 @@ export class PdfReaderEngine {
   #pumpRenderQueue(): void {
     const concurrency = this.#renderConcurrency()
     while (this.#activeRenders.size < concurrency) {
+      // Leave one slot for a new visible page while PDF.js completes old Range
+      // requests. Keep abandoned getPage work bounded even during repeated jumps.
+      const abandoned = this.#cancelledRenderTokens.size
+      if (this.#activeRenders.size + abandoned >= concurrency + 1 ||
+          (abandoned > 0 && this.#renderQueue[0]?.priority === "prefetch")) {
+        return
+      }
       const entry = this.#renderQueue.shift()
       if (entry === undefined) {
         break
@@ -2665,9 +2988,12 @@ export class PdfReaderEngine {
     token: number,
     priority: RenderPriority,
   ): void {
+    const mountId = this.#mountId
     void this.#doRenderPage(pageNumber, token, priority)
       .catch(() => undefined)
       .finally(() => {
+        if (mountId !== this.#mountId) return
+        this.#cancelledRenderTokens.delete(token)
         const active = this.#activeRenders.get(pageNumber)
         if (active !== undefined && active.token === token) {
           this.#activeRenders.delete(pageNumber)
@@ -2693,17 +3019,15 @@ export class PdfReaderEngine {
     token: number,
     priority: RenderPriority,
   ): Promise<void> {
-    const pageElement = this.#pageElement(pageNumber)
+    if (!this.#renderWindow.has(pageNumber) || token !== this.#renderTokens.get(pageNumber)) return
+    const pageElement = this.#view.layoutMode === "continuous"
+      ? this.#pageElements.get(pageNumber)
+      : this.#pageElement(pageNumber)
+    if (!pageElement) return
     const fallback = pageElement.querySelector<HTMLElement>(
       ".iread-pdf__page-error",
     )
-    const fallbackText = pageElement.querySelector<HTMLElement>(
-      ".iread-pdf__page-error-text",
-    )
-    if (!this.#renderWindow.has(pageNumber)) {
-      this.#setPageState(pageNumber, "idle")
-      return
-    }
+    this.#failedPages.delete(pageNumber)
     const renderState =
       priority === "visible" || this.#visiblePages.includes(pageNumber)
         ? "rendering"
@@ -2715,7 +3039,7 @@ export class PdfReaderEngine {
     try {
       const page = await this.#getPage(pageNumber)
       if (token !== this.#renderTokens.get(pageNumber)) {
-        if (!this.#renderPromises.has(pageNumber)) {
+        if (this.#pageElements.get(pageNumber) === pageElement && !this.#renderPromises.has(pageNumber)) {
           this.#setPageState(pageNumber, "idle")
         }
         return
@@ -2735,10 +3059,9 @@ export class PdfReaderEngine {
       const baseViewport = page.getViewport({ scale: 1, rotation: totalRotation })
       metrics.width = baseViewport.width
       metrics.height = baseViewport.height
-      const previousMetrics = this.#pageMetrics.get(pageNumber)
+      const previousMetrics = this.#metricsFor(pageNumber)
       this.#pageMetrics.set(pageNumber, metrics)
       const sizeChanged =
-        previousMetrics === undefined ||
         previousMetrics.width !== metrics.width ||
         previousMetrics.height !== metrics.height ||
         previousMetrics.totalRotation !== metrics.totalRotation
@@ -2750,7 +3073,7 @@ export class PdfReaderEngine {
       const scale = this.#scaleFor(metrics)
       // 真实页面尺寸可能改变 fit-width 比例；用实际 scale 修正渲染键，
       // 否则下一次 refresh 会把同一页误判为新 scale 再渲染一次。
-      const effectiveKey = `${scale.toFixed(4)}:${totalRotation}`
+      const effectiveKey = this.#renderKey(pageNumber)
       const pendingEntry = this.#renderPromises.get(pageNumber)
       if (pendingEntry?.token === token) {
         pendingEntry.scaleKey = effectiveKey
@@ -2768,9 +3091,19 @@ export class PdfReaderEngine {
       if (canvas === null) {
         return
       }
-      const outputScale = this.#outputScale(viewport)
-      canvas.width = Math.max(1, Math.floor(viewport.width * outputScale))
-      canvas.height = Math.max(1, Math.floor(viewport.height * outputScale))
+      const outputScale = this.#outputScale(viewport.width, viewport.height)
+      const width = Math.max(1, Math.floor(viewport.width * outputScale))
+      const height = Math.max(1, Math.floor(viewport.height * outputScale))
+      const pixels = width * height
+      const visible = this.#visiblePages.includes(pageNumber)
+      if (visible) this.#makeCanvasRoom(new Set(this.#visiblePages), pixels)
+      if (this.#canvasBudget.totalPixels + pixels > this.#canvasBudget.maxPixels) {
+        this.#setPageState(pageNumber, "idle")
+        return
+      }
+      this.#canvasBudget.touch(pageNumber, pixels)
+      canvas.width = width
+      canvas.height = height
       const context = canvas.getContext("2d", { alpha: false })
       if (context === null) {
         throw new Error("无法创建 Canvas 2D 上下文。")
@@ -2806,7 +3139,7 @@ export class PdfReaderEngine {
       if (token !== this.#renderTokens.get(pageNumber)) {
         if (this.#rendered.get(pageNumber) === record) {
           this.#disposeRendered(pageNumber)
-        } else if (!this.#renderPromises.has(pageNumber)) {
+        } else if (this.#pageElements.get(pageNumber) === pageElement && !this.#renderPromises.has(pageNumber)) {
           this.#setPageState(pageNumber, "idle")
         }
         return
@@ -2814,7 +3147,9 @@ export class PdfReaderEngine {
       // 画布一画完就撤掉占位；文字层/注释层仍可能在继续。
       record.canvasReady = true
       this.#markCanvasReady(pageNumber)
+      this.#paintReadingAnnotations(pageNumber)
       this.#touchRendered(pageNumber, record)
+      if (this.#visiblePages.includes(pageNumber)) this.#refreshVisible()
 
       const textContainer = pageElement.querySelector<HTMLElement>(".textLayer")
       if (textContainer !== null) {
@@ -2923,7 +3258,7 @@ export class PdfReaderEngine {
       }
     } catch (error) {
       if (token !== this.#renderTokens.get(pageNumber)) {
-        if (!this.#renderPromises.has(pageNumber)) {
+        if (this.#pageElements.get(pageNumber) === pageElement && !this.#renderPromises.has(pageNumber)) {
           this.#setPageState(pageNumber, "idle")
         }
         return
@@ -2935,26 +3270,23 @@ export class PdfReaderEngine {
       }
       this.#disposeRendered(pageNumber)
       this.#setPageState(pageNumber, "error")
-      if (fallbackText !== null) {
-        fallbackText.textContent = `第 ${pageNumber} 页暂时无法显示；其余页面仍可继续阅读。`
-      }
       if (fallback !== null) {
         fallback.hidden = false
       }
     }
   }
 
-  #outputScale(viewport: PageViewport): number {
+  #outputScale(width: number, height: number): number {
     const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
-    const pixels = viewport.width * viewport.height * dpr * dpr
-    if (pixels <= MAX_CANVAS_PIXELS) {
-      return dpr
+    const perPage = Math.min(MAX_CANVAS_PIXELS,
+      this.#canvasBudget.maxPixels / Math.max(1, this.#visiblePages.length))
+    return Math.min(dpr, Math.sqrt(perPage / (width * height)))
+  }
+
+  #makeCanvasRoom(protectedPages: Set<number>, pixels: number): void {
+    for (const page of this.#canvasBudget.evict(protectedPages, pixels)) {
+      this.#cancelPageRender(page)
     }
-    return clamp(
-      Math.sqrt(MAX_CANVAS_PIXELS / (viewport.width * viewport.height)),
-      0.1,
-      dpr,
-    )
   }
 
   #touchRendered(pageNumber: number, record: RenderedPage): void {
@@ -2969,6 +3301,11 @@ export class PdfReaderEngine {
   #disposeRendered(pageNumber: number, skipRenderCache = false): void {
     const record = this.#rendered.get(pageNumber)
     if (record === undefined) {
+      if (this.#canvasBudget.has(pageNumber)) {
+        this.#canvasBudget.remove(pageNumber)
+        const canvas = this.#pageElements.get(pageNumber)?.querySelector("canvas")
+        if (canvas) { canvas.width = 0; canvas.height = 0 }
+      }
       return
     }
     this.#rendered.delete(pageNumber)
@@ -3044,6 +3381,7 @@ export class PdfReaderEngine {
     this.#renderPromises.clear()
     this.#renderQueue = []
     this.#activeRenders.clear()
+    this.#cancelledRenderTokens.clear()
     this.#renderWindow.clear()
     this.#visiblePages = []
     this.#canvasBudget.clear()
@@ -3240,8 +3578,27 @@ export class PdfReaderEngine {
     }
   }
 
+  #offerRangeRecovery(message: string): void {
+    const notice = this.#notice
+    if (!notice || notice.querySelector("button")) return
+    if (this.#noticeTimer !== null) {
+      window.clearTimeout(this.#noticeTimer)
+      this.#noticeTimer = null
+    }
+    const retry = createButton("从当前位置重新加载 PDF", "从当前位置重新加载", "iread-pdf__button")
+    retry.addEventListener("click", () => {
+      const displayed = this.#pages?.firstElementChild as HTMLElement | null
+      const page = Number(displayed?.dataset.pdfPage)
+      const anchor = this.#view.layoutMode === "single" && page >= 1
+        ? { page, pageOffset: this.#pageOffsetFor(page) }
+        : this.#captureAnchor()
+      void this.#retryMount(anchor)
+    }, { once: true })
+    notice.replaceChildren(document.createTextNode(message + " "), retry)
+  }
+
   #showNotice(message: string): void {
-    if (this.#notice === null) {
+    if (!this.#notice || this.#notice.querySelector("button")) {
       return
     }
     this.#notice.textContent = message

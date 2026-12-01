@@ -28,6 +28,11 @@ func setValidEnv(t *testing.T) string {
 	t.Setenv("IREAD_INDEX_WORKERS", "")
 	t.Setenv("IREAD_ENV", "")
 	t.Setenv("IREAD_DEV_NO_AUTH", "")
+	t.Setenv("IREAD_OIDC_ENABLED", "")
+	t.Setenv("IREAD_OIDC_ISSUER", "")
+	t.Setenv("IREAD_OIDC_CLIENT_ID", "")
+	t.Setenv("IREAD_OIDC_CLIENT_SECRET", "")
+	t.Setenv("IREAD_OIDC_SUBJECT", "")
 	return root
 }
 
@@ -124,6 +129,47 @@ func TestLoadReadsSetupToken(t *testing.T) {
 	}
 	if cfg.SetupToken != "setup-token-value" {
 		t.Fatalf("SetupToken = %q", cfg.SetupToken)
+	}
+}
+
+func TestLoadOIDCSettings(t *testing.T) {
+	for _, test := range []struct {
+		name, enabled, env, origin, issuer, subject string
+		devNoAuth, wantEnabled, wantError           bool
+	}{
+		{name: "default-off"},
+		{name: "https", enabled: "on", env: "production", origin: "https://read.example.invalid", issuer: "https://id.example.invalid/realm", subject: "subject", wantEnabled: true},
+		{name: "incomplete-keeps-password", enabled: "on", origin: "https://read.example.invalid", issuer: "https://id.example.invalid/realm", wantError: true},
+		{name: "invalid-switch-keeps-password", enabled: "invalid", wantError: true},
+		{name: "production-http-issuer", enabled: "on", env: "production", origin: "https://read.example.invalid", issuer: "http://127.0.0.1:18888", subject: "subject", wantError: true},
+		{name: "production-http-origin", enabled: "on", env: "production", origin: "http://127.0.0.1:18080", issuer: "https://id.example.invalid/realm", subject: "subject", wantError: true},
+		{name: "development-loopback", enabled: "on", origin: "http://127.0.0.1:18080", issuer: "http://[::1]:18888", subject: "subject", wantEnabled: true},
+		{name: "no-development-lan-http", enabled: "on", origin: "http://10.0.0.10:18080", issuer: "https://id.example.invalid/realm", subject: "subject", wantError: true},
+		{name: "development-no-auth", enabled: "on", devNoAuth: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setValidEnv(t)
+			t.Setenv("IREAD_ENV", test.env)
+			t.Setenv("IREAD_PUBLIC_ORIGIN", test.origin)
+			t.Setenv("IREAD_OIDC_ENABLED", test.enabled)
+			t.Setenv("IREAD_OIDC_ISSUER", test.issuer)
+			t.Setenv("IREAD_OIDC_CLIENT_ID", "client")
+			t.Setenv("IREAD_OIDC_CLIENT_SECRET", "synthetic-client-secret")
+			t.Setenv("IREAD_OIDC_SUBJECT", test.subject)
+			if test.devNoAuth {
+				t.Setenv("IREAD_DEV_NO_AUTH", "1")
+			}
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("OIDC 配置不能阻止启动: %v", err)
+			}
+			if (cfg.OIDC != nil) != test.wantEnabled || (cfg.OIDCConfigError != nil) != test.wantError {
+				t.Fatalf("OIDC 启用/错误状态与预期不符: enabled=%t, hasError=%t", cfg.OIDC != nil, cfg.OIDCConfigError != nil)
+			}
+			if cfg.OIDCConfigError != nil && strings.Contains(cfg.OIDCConfigError.Error(), "synthetic-client-secret") {
+				t.Fatal("配置错误泄露客户端密钥")
+			}
+		})
 	}
 }
 

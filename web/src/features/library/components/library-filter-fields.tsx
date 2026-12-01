@@ -20,8 +20,8 @@ import {
 import { BOOK_FORMATS } from "../types"
 
 interface LibraryFilterFieldsProps {
-  value: LibraryFilters
-  onChange: (patch: Partial<LibraryFilters>) => void
+  value: Pick<LibraryFilters, "format" | "readingState" | "sort">
+  onChange: (patch: Partial<Pick<LibraryFilters, "format" | "readingState" | "sort">>) => void
   idPrefix: string
 }
 
@@ -52,7 +52,7 @@ export function LibraryFilterFields({
           <SelectTrigger id={formatId} className="iread-select-trigger">
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="iread-library-filters__options">
             <SelectItem value="all">全部格式</SelectItem>
             {BOOK_FORMATS.map((format) => (
               <SelectItem key={format} value={format}>
@@ -79,7 +79,7 @@ export function LibraryFilterFields({
           <SelectTrigger id={stateId} className="iread-select-trigger">
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="iread-library-filters__options">
             <SelectItem value="all">全部状态</SelectItem>
             {LIBRARY_READING_STATES.map((state) => (
               <SelectItem key={state} value={state}>
@@ -101,7 +101,7 @@ export function LibraryFilterFields({
           <SelectTrigger id={sortId} className="iread-select-trigger">
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="iread-library-filters__options">
             {LIBRARY_SORTS.map((sort) => (
               <SelectItem key={sort} value={sort}>
                 {LIBRARY_SORT_LABELS[sort]}

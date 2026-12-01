@@ -207,6 +207,8 @@ class MemoryProgressStore implements ProgressPersistence {
     locator: ReaderLocation
     mutationId: string
     baseRevision?: string
+    restartRevision?: string
+    offline?: true
   }): Promise<SavedLocalProgress> {
     this.saveCalls += 1
     const existing = this.snapshots.get(input.bookId) ?? null
@@ -228,11 +230,11 @@ class MemoryProgressStore implements ProgressPersistence {
       source: "local",
       conflict: existing?.conflict ?? null,
     }
-    const mutation = mutationFrom(
-      snapshot,
-      input.mutationId,
-      snapshot.revision,
-    )
+    const mutation = {
+      ...mutationFrom(snapshot, input.mutationId, snapshot.revision),
+      restartRevision: input.restartRevision,
+      offline: input.offline,
+    }
     const current =
       this.outbox.get(input.bookId) ?? emptyOutbox(input.bookId)
     const nextOutbox =
@@ -590,6 +592,7 @@ async function waitFor(
 function createSync(options: {
   store?: MemoryProgressStore
   transport?: FakeTransport
+  localOnly?: boolean
   timers?: ReturnType<typeof timerHarness>
   channel?: ProgressChannel | null
   locks?: ProgressLockManager | null
@@ -611,6 +614,7 @@ function createSync(options: {
   const sync = new ReaderProgressSync({
     store,
     transport,
+    localOnly: options.localOnly,
     channel: options.channel ?? null,
     locks: options.locks ?? null,
     lifecycleTarget: options.lifecycleTarget ?? null,
@@ -631,6 +635,42 @@ afterEach(() => {
 })
 
 describe("ReaderProgressSync outbox", () => {
+  it("replays a formal offline mutation with its saved revision and read cycle after preview ends", async () => {
+    const { sync: offline, store, transport } = createSync({ localOnly: true })
+    const identity = { bookId: BOOK_ID, fileVersion: FILE_VERSION, format: FORMAT }
+    await offline.reconcile(BOOK_ID, { fallback: {
+      schemaVersion: 1, ...identity, ...location(12), revision: "17", restartRevision: "14",
+      savedAt: "2025-08-01T00:00:00Z", updatedAt: "2025-08-01T00:00:00Z",
+      mutationId: null, source: "server", conflict: null,
+    } })
+    await offline.record({ ...identity, locator: location(35) }, { mutationId: "offline-35", immediate: true })
+    expect(transport.fetchCalls).toBe(0)
+    expect(transport.putCalls).toHaveLength(0)
+    expect(store.outbox.get(BOOK_ID)?.pending).toMatchObject({
+      mutationId: "offline-35", baseRevision: "17", restartRevision: "14", offline: true,
+    })
+    offline.dispose()
+
+    const { sync: online, timers } = createSync({ store, transport })
+    await online.open({ recover: false })
+    await online.resume({ offlineOnly: true, skipBookId: BOOK_ID })
+    expect(transport.putCalls).toHaveLength(0)
+    transport.putImpl = async (input) => {
+      if (transport.putCalls.length === 1) throw new ApiError(403, "csrf_invalid", "令牌已轮换", "", {})
+      return serverProgress(input, "18")
+    }
+    await online.resume({ offlineOnly: true })
+    expect(transport.putCalls).toHaveLength(1)
+    expect(store.outbox.get(BOOK_ID)?.state).toBe("pending")
+    timers.runAll()
+    await waitFor(() => store.outbox.get(BOOK_ID)?.state === "idle")
+    expect(transport.putCalls).toHaveLength(2)
+    expect(transport.putCalls[1]).toEqual(transport.putCalls[0])
+    expect(transport.putCalls[1]).toMatchObject({ ...identity, clientMutationId: "offline-35",
+      baseRevision: "17", restartRevision: "14" })
+    online.dispose()
+  })
+
   it("writes locally before any PUT and throttles the flush", async () => {
     const { sync, store, transport, timers } = createSync()
     await sync.record(

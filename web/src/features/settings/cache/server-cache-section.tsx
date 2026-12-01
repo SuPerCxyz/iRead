@@ -249,7 +249,7 @@ export function ServerCacheSection() {
             服务端派生缓存
           </h2>
           <p className="iread-settings-note">
-            统计服务端缓存目录中的封面与漫画页派生文件；这些文件可按需重建。
+            查看封面、漫画页与文档预览占用的空间。
           </p>
         </div>
         <Button
@@ -327,12 +327,17 @@ export function ServerCacheSection() {
                 {formatEntries(usage.byKind.comic.entries)}
               </span>
             </div>
+            {usage.byKind.documents ? <div className="iread-cache-metric">
+              <span className="iread-cache-metric__label">文档预览</span>
+              <strong className="iread-cache-metric__value">{formatBytes(usage.byKind.documents.bytes)}</strong>
+              <span className="iread-cache-metric__hint">{formatEntries(usage.byKind.documents.entries)}</span>
+            </div> : null}
           </div>
 
           {empty ? (
             <div className="iread-cache-empty">
               <Database aria-hidden="true" />
-              <p>暂无服务端派生缓存；重新阅读时会按需重建封面与漫画页。</p>
+              <p>暂无服务端派生缓存。</p>
             </div>
           ) : null}
         </>
@@ -376,7 +381,7 @@ export function ServerCacheSection() {
               <AlertDescription>
                 <p>{describeCacheTaskCompletion(displayedTask)}</p>
                 <p>
-                  影响范围：封面缓存（covers）与漫画页缓存（comic）。已删除的条目不会回滚，其余条目可重试。
+                  可重试清理剩余的封面、漫画页和文档预览缓存。
                 </p>
                 <div className="iread-cache-actions">
                   <Button
@@ -404,7 +409,7 @@ export function ServerCacheSection() {
           <AlertDescription>
             <p>{actionError}</p>
             <p>
-              影响范围：封面缓存（covers）与漫画页缓存（comic）。原件、进度、偏好与书签不在清理范围内。
+              正在清理封面、漫画页和文档预览缓存。
             </p>
             <div className="iread-cache-actions">
               <Button
@@ -442,7 +447,7 @@ export function ServerCacheSection() {
       </div>
 
       <p className="iread-settings-note">
-        {CLEAR_SCOPE_NOTE}服务端只清理 covers/comic 派生目录，书库数据库与原件目录不参与。
+        {CLEAR_SCOPE_NOTE}
       </p>
 
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
@@ -451,7 +456,6 @@ export function ServerCacheSection() {
             <AlertDialogTitle>清理服务端阅读缓存？</AlertDialogTitle>
             <AlertDialogDescription>
               {CLEAR_SCOPE_NOTE}
-              清理范围仅限封面缓存（covers）与漫画页缓存（comic）；重新阅读时会按需重建，不会让图书无法打开。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -1,8 +1,12 @@
-import { useLayoutEffect, useMemo, useRef } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react"
 import { Outlet, useLocation, useNavigate } from "react-router-dom"
 
 import { safeReturnTo } from "@/lib/path"
+import { isOfflineNetworkError, supportsOfflineBooks } from "@/features/offline/access"
+import { OfflineGate } from "@/features/offline/offline-gate"
+import { isDownloadedLibrary, requestsOfflineBook } from "@/features/offline/routes"
 
+import { startOIDCLogin } from "./api"
 import { useAuth } from "./context"
 import {
   AuthErrorScreen,
@@ -16,10 +20,12 @@ function buildFallback(
   hash: string,
 ): string {
   const params = new URLSearchParams(search)
-  if (!params.has("returnTo")) {
+  const oidcFailed = params.get("oidc") === "failed"
+  if (!params.has("returnTo") && !oidcFailed) {
     return `${pathname}${search}${hash}`
   }
   params.delete("returnTo")
+  if (oidcFailed) params.delete("oidc")
   const nextSearch = params.toString()
   return `${pathname}${nextSearch.length > 0 ? `?${nextSearch}` : ""}${hash}`
 }
@@ -39,6 +45,7 @@ export function AuthGate() {
   const location = useLocation()
   const navigate = useNavigate()
   const redirectedRef = useRef<string | null>(null)
+  const verifiedOfflineRoute = useRef<string | null>(null)
 
   const currentTarget = `${location.pathname}${location.search}${location.hash}`
   const fallback = useMemo(
@@ -49,12 +56,21 @@ export function AuthGate() {
     () => new URLSearchParams(location.search).get("returnTo"),
     [location.search],
   )
+  const oidcCallbackFailed = new URLSearchParams(location.search).get("oidc") === "failed"
   const target = useMemo(
     () => safeReturnTo(returnTo, fallback),
     [fallback, returnTo],
   )
   // 开发无密码模式即使后端仍返回 authenticated=false，也直接放行。
   const authenticated = phase === "authenticated" || devNoAuth
+
+  useEffect(() => {
+    if (phase !== "authenticated" || devNoAuth || !supportsOfflineBooks() ||
+      verifiedOfflineRoute.current === location.key ||
+      !(isDownloadedLibrary(location.pathname, location.search) || requestsOfflineBook(location.search))) return
+    verifiedOfflineRoute.current = location.key
+    void refresh()
+  }, [devNoAuth, location, phase, refresh])
 
   useLayoutEffect(() => {
     if (!authenticated) {
@@ -76,6 +92,7 @@ export function AuthGate() {
   }
 
   if (phase === "error" && !authenticated) {
+    if (supportsOfflineBooks() && isOfflineNetworkError(error)) return <OfflineGate />
     return (
       <AuthErrorScreen
         error={error}
@@ -102,6 +119,10 @@ export function AuthGate() {
       setupTokenRequired={status?.setupTokenRequired === true}
       onSetup={setup}
       onLogin={login}
+      oidcCallbackFailed={oidcCallbackFailed}
+      onOIDC={status?.oidcEnabled === true ? async () => {
+        window.location.assign(await startOIDCLogin(target))
+      } : undefined}
     />
   )
 }

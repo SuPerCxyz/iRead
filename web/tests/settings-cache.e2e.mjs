@@ -573,9 +573,14 @@ async function main() {
     const buttonCount = await buttons.count()
     assert.ok(buttonCount >= 4, `缓存面板按钮应可见，实际 ${buttonCount}`)
     for (let index = 0; index < buttonCount; index += 1) {
-      const box = await buttons.nth(index).boundingBox()
+      const button = buttons.nth(index)
+      const box = await button.boundingBox()
       assert.ok(box !== null && box.width > 0, "按钮必须有可点击区域")
-      assert.ok(box.height >= 40, `按钮触控高度不足：${box.height}`)
+      assert.equal(
+        Math.round(box.height),
+        36,
+        "移动端页面操作按钮应统一为 36px 高",
+      )
     }
 
     logStep("会话失效 401：设置页回到登录")

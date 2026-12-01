@@ -54,3 +54,19 @@ func TestManagerIndexesCBZNaturalOrderAndFirstImageCover(t *testing.T) {
 	assertCoverDimensions(t, env.cache, bookID, 1, CoverVariantGrid, 200, 300)
 	assertCoverDimensions(t, env.cache, bookID, 1, CoverVariantDetail, 200, 300)
 }
+
+func TestManagerRejectsLegacyCBZWithAmbiguousNormalizedEntries(t *testing.T) {
+	env := newJobsEnv(t)
+	image := makePNG(t, pngOptions{width: 10, height: 10})
+	data := buildZIP(t, []zipEntry{
+		{name: "pages/page1.png", data: image, method: zip.Store},
+		{name: "pages/./page1.png", data: image, method: zip.Store},
+	})
+	bookID, taskID := env.insertBook("cbz", "Legacy comic", data)
+	hash := env.fileHash(bookID)
+	env.startManager(env.manager(1))
+	task := env.waitTask(taskID, store.TaskStateFailed)
+	if task.ErrorCode == nil || *task.ErrorCode != ErrorCodeInvalidFile || env.fileHash(bookID) != hash {
+		t.Fatalf("CBZ ambiguous task = %+v", task)
+	}
+}

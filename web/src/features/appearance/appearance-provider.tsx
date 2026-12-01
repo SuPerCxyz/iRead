@@ -203,8 +203,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
           setStatus("error")
         }
       } else if (error instanceof AppearanceNetworkError) {
-        setSaveError(null)
-        setStatus("pending")
+        const offline = !navigator.onLine
+        setSaveError(offline ? null : error.message)
+        setStatus(offline ? "pending" : "error")
       } else if (error instanceof AppearanceProtocolError) {
         setSaveError(error.message)
         setStatus("error")
@@ -417,6 +418,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   }, [persistMirror, query.data, setStatus, showValue])
 
   const refetchAppearance = query.refetch
+  const retryLoad = useCallback(() => {
+    void refetchAppearance()
+  }, [refetchAppearance])
 
   useEffect(() => {
     const handleOnline = () => {
@@ -476,6 +480,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       loadError,
       conflict,
       retry,
+      retryLoad,
       loadServerSettings,
       keepLocalAndResave,
     }),
@@ -488,6 +493,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       prefersDark,
       reset,
       retry,
+      retryLoad,
       saveError,
       status,
       statusText,

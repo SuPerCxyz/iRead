@@ -18,6 +18,8 @@ var (
 	ErrMetadataProviderNotFound = errors.New("store: metadata provider not found")
 	// ErrMetadataProviderNameTaken 表示 provider 名称重复。
 	ErrMetadataProviderNameTaken = errors.New("store: metadata provider name taken")
+	// ErrMetadataProviderAuthChangeRequired 表示旧认证值不能随连接变更保留。
+	ErrMetadataProviderAuthChangeRequired = errors.New("store: metadata provider requires explicit credential update")
 )
 
 // MetadataProvider 是用户自行添加的外部元数据源。AuthValue 含敏感信息，
@@ -83,7 +85,7 @@ func (s *Store) CreateMetadataProvider(ctx context.Context, p MetadataProviderPa
 			id, name, base_url, auth_header, auth_value, enabled, priority,
 			allow_private, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.Name, p.BaseURL, nullableStringValue(p.AuthHeader), nullableStringValue(p.AuthValue),
+		p.ID, p.Name, p.BaseURL, metadataCredentialValue(p.AuthHeader), metadataCredentialValue(p.AuthValue),
 		boolToInt(p.Enabled), p.Priority, boolToInt(p.AllowPrivate), now, now)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -94,30 +96,64 @@ func (s *Store) CreateMetadataProvider(ctx context.Context, p MetadataProviderPa
 	return s.MetadataProviderByID(ctx, p.ID)
 }
 
-// UpdateMetadataProvider 全量更新外部 provider；未知 ID 返回 ErrMetadataProviderNotFound。
+// UpdateMetadataProvider 更新外部 provider。认证值仅在同一连接内留用。
 func (s *Store) UpdateMetadataProvider(ctx context.Context, id string, p MetadataProviderParams) (MetadataProvider, error) {
-	now := dbTime(s.nowUTC())
-	result, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return MetadataProvider{}, fmt.Errorf("store: 开始更新元数据源失败: %w", err)
+	}
+	defer tx.Rollback()
+
+	current, err := scanMetadataProvider(tx.QueryRowContext(ctx, `SELECT `+metadataProviderColumns+` FROM metadata_providers WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return MetadataProvider{}, ErrMetadataProviderNotFound
+	}
+	if err != nil {
+		return MetadataProvider{}, fmt.Errorf("store: 读取待更新元数据源失败: %w", err)
+	}
+	if p.AuthValue == nil {
+		var currentHeader string
+		if current.AuthHeader != nil {
+			currentHeader = *current.AuthHeader
+		}
+		headerChanged := p.AuthHeader != nil && !strings.EqualFold(*p.AuthHeader, currentHeader)
+		if hasText(current.AuthValue) && (p.BaseURL != current.BaseURL || headerChanged) {
+			return MetadataProvider{}, ErrMetadataProviderAuthChangeRequired
+		}
+		p.AuthValue = current.AuthValue
+	}
+	if p.AuthHeader == nil {
+		p.AuthHeader = current.AuthHeader
+	}
+	now := s.nowUTC()
+	if !now.After(current.UpdatedAt) {
+		now = current.UpdatedAt.Add(time.Nanosecond)
+	}
+	provider, err := scanMetadataProvider(tx.QueryRowContext(ctx, `
 		UPDATE metadata_providers
 		SET name = ?, base_url = ?, auth_header = ?, auth_value = ?, enabled = ?,
 		    priority = ?, allow_private = ?, updated_at = ?
-		WHERE id = ?`,
-		p.Name, p.BaseURL, nullableStringValue(p.AuthHeader), nullableStringValue(p.AuthValue),
-		boolToInt(p.Enabled), p.Priority, boolToInt(p.AllowPrivate), now, id)
+		WHERE id = ?
+		RETURNING `+metadataProviderColumns,
+		p.Name, p.BaseURL, metadataCredentialValue(p.AuthHeader), metadataCredentialValue(p.AuthValue),
+		boolToInt(p.Enabled), p.Priority, boolToInt(p.AllowPrivate), dbTime(now), id))
 	if err != nil {
 		if isUniqueConstraint(err) {
 			return MetadataProvider{}, ErrMetadataProviderNameTaken
 		}
 		return MetadataProvider{}, fmt.Errorf("store: 更新元数据源失败: %w", err)
 	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return MetadataProvider{}, fmt.Errorf("store: 读取元数据源更新结果失败: %w", err)
+	if err := tx.Commit(); err != nil {
+		return MetadataProvider{}, fmt.Errorf("store: 提交元数据源更新失败: %w", err)
 	}
-	if affected != 1 {
-		return MetadataProvider{}, ErrMetadataProviderNotFound
+	return provider, nil
+}
+
+func metadataCredentialValue(value *string) any {
+	if !hasText(value) {
+		return nil
 	}
-	return s.MetadataProviderByID(ctx, id)
+	return *value
 }
 
 // DeleteMetadataProvider 删除外部 provider。
@@ -377,15 +413,15 @@ func (s *Store) FillableMetadataByBookID(ctx context.Context, bookID string) (Me
 	return fillable, nil
 }
 
-// FillBookMetadata 只在目标字段为空时写入候选值，并在 info 有值时记录来源。
-// 返回实际变更的字段数；0 表示没有任何覆盖，调用方不需要额外动作。
-func (s *Store) FillBookMetadata(ctx context.Context, bookID string, fields MetadataFields, info MetadataFillInfo) (int, error) {
+// FillBookMetadata 只在未被手动锁定的目标字段为空时写入候选值，并在 info 有值时记录来源。
+// 返回本事务实际补写的字段名称。
+func (s *Store) FillBookMetadata(ctx context.Context, bookID string, fields MetadataFields, info MetadataFillInfo) ([]string, error) {
 	if bookID == "" {
-		return 0, ErrBookNotFound
+		return nil, ErrBookNotFound
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("store: 开始元数据补写事务失败: %w", err)
+		return nil, fmt.Errorf("store: 开始元数据补写事务失败: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -408,10 +444,10 @@ func (s *Store) FillBookMetadata(ctx context.Context, bookID string, fields Meta
 		&existing.Language, &existing.Identifier, &existing.Series, &existing.SeriesIndex,
 		&existing.AuthorsJSON)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrBookNotFound
+		return nil, ErrBookNotFound
 	}
 	if err != nil {
-		return 0, fmt.Errorf("store: 读取现有元数据失败: %w", err)
+		return nil, fmt.Errorf("store: 读取现有元数据失败: %w", err)
 	}
 
 	updates := map[string]any{}
@@ -442,20 +478,25 @@ func (s *Store) FillBookMetadata(ctx context.Context, bookID string, fields Meta
 	if len(fields.Authors) > 0 {
 		currentAuthors, err := parseAuthors(existing.AuthorsJSON)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
-		if len(currentAuthors) == 0 {
-			authorsJSON, err := json.Marshal(normalizeMetadataAuthors(fields.Authors))
+		authors := normalizeMetadataAuthors(fields.Authors)
+		if len(currentAuthors) == 0 && len(authors) > 0 {
+			authorsJSON, err := json.Marshal(authors)
 			if err != nil {
-				return 0, fmt.Errorf("store: 序列化作者失败: %w", err)
+				return nil, fmt.Errorf("store: 序列化作者失败: %w", err)
 			}
 			updates["authors_json"] = string(authorsJSON)
 		}
 	}
+	filled, err := metadataFieldsToFill(ctx, tx, bookID, updates)
+	if err != nil {
+		return nil, err
+	}
 	if len(updates) == 0 {
 		// 即使没有字段变更，抓取时间也需要刷新，便于区分“未抓到”与“从未尝试”。
 		if info.MetadataSource == "" && info.CoverSource == "" && info.FetchedAt.IsZero() {
-			return 0, tx.Commit()
+			return nil, tx.Commit()
 		}
 	}
 	now := dbTime(s.nowUTC())
@@ -471,17 +512,17 @@ func (s *Store) FillBookMetadata(ctx context.Context, bookID string, fields Meta
 	updates["updated_at"] = now
 
 	if err := updateMetadataColumns(ctx, tx, bookID, updates); err != nil {
-		return 0, err
+		return nil, err
 	}
 	if len(updates) > 1 {
 		if _, err := tx.ExecContext(ctx, `UPDATE books SET updated_at = ? WHERE id = ?`, now, bookID); err != nil {
-			return 0, fmt.Errorf("store: 更新书籍时间失败: %w", err)
+			return nil, fmt.Errorf("store: 更新书籍时间失败: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("store: 提交元数据补写事务失败: %w", err)
+		return nil, fmt.Errorf("store: 提交元数据补写事务失败: %w", err)
 	}
-	return len(updates), nil
+	return filled, nil
 }
 
 // UpdateDisplayTitleIfNotUserSet 在用户未显式改名时更新显示书名；供索引阶段
@@ -501,7 +542,7 @@ func (s *Store) FillBookDisplayTitle(ctx context.Context, bookID, title string) 
 	now := dbTime(s.nowUTC())
 	result, err := s.db.ExecContext(ctx, `
 		UPDATE books SET display_title = ?, updated_at = ?
-		WHERE id = ? AND display_title_user_set = 0`, trimmed, now, bookID)
+		WHERE id = ? AND display_title_user_set = 0 AND display_title <> ?`, trimmed, now, bookID, trimmed)
 	if err != nil {
 		return false, fmt.Errorf("store: 更新显示书名失败: %w", err)
 	}
@@ -524,6 +565,26 @@ func (s *Store) SetBookCoverResource(ctx context.Context, bookID, resourceID, co
 		resourceID, coverSource, nullableTimeValue(fetchedAt), now, bookID)
 	if err != nil {
 		return false, fmt.Errorf("store: 写入封面引用失败: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store: 读取封面引用写入结果失败: %w", err)
+	}
+	return affected == 1, nil
+}
+
+// ReplaceBookCoverResource 显式替换已有封面；resourceID 带唯一后缀，供 DTO
+// 生成新的封面地址以绕过浏览器缓存。返回是否写入成功。
+func (s *Store) ReplaceBookCoverResource(ctx context.Context, bookID, resourceID, coverSource string, fetchedAt time.Time) (bool, error) {
+	now := dbTime(s.nowUTC())
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE book_metadata
+		SET cover_resource_id = ?, cover_source = ?, metadata_fetched_at = COALESCE(?, metadata_fetched_at),
+		    updated_at = ?
+		WHERE book_id = ?`,
+		resourceID, coverSource, nullableTimeValue(fetchedAt), now, bookID)
+	if err != nil {
+		return false, fmt.Errorf("store: 替换封面引用失败: %w", err)
 	}
 	affected, err := result.RowsAffected()
 	if err != nil {
@@ -607,7 +668,7 @@ func updateMetadataColumns(ctx context.Context, tx *sql.Tx, bookID string, updat
 	assignments := make([]string, 0, len(updates))
 	args := make([]any, 0, len(updates)+1)
 	order := []string{
-		"title", "subtitle", "publisher", "published_at", "language", "identifier",
+		"title", "subtitle", "description", "publisher", "published_at", "language", "identifier",
 		"series", "series_index", "authors_json", "metadata_source", "cover_source",
 		"metadata_fetched_at", "updated_at",
 	}

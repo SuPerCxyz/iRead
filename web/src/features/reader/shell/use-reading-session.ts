@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useRef } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 
 import { AuthContext } from "@/features/auth/context"
+import { libraryQueryKeys } from "@/features/library/query-keys"
 import type { ReaderLocation } from "../types"
 import { readerProfileFromViewport } from "../settings/reader-profile"
 
@@ -21,6 +22,7 @@ export interface UseReadingSessionOptions {
   bookId: string
   enabled: boolean
   location: ReaderLocation | null
+  preview?: boolean
 }
 
 export interface UseReadingSessionResult {
@@ -40,6 +42,7 @@ export function useReadingSession({
   bookId,
   enabled,
   location,
+  preview,
 }: UseReadingSessionOptions): UseReadingSessionResult {
   const auth = useContext(AuthContext)
   const queryClient = useQueryClient()
@@ -58,6 +61,7 @@ export function useReadingSession({
 
   // 每本书一个计时器；切书时先结算上一本再重建。
   useEffect(() => {
+    if (preview) return
     const tracker = new ReadingSessionTracker({
       bookId,
       profile: currentProfile,
@@ -71,6 +75,7 @@ export function useReadingSession({
           void queryClient.invalidateQueries({
             queryKey: readingQueryKeys.statsRoot,
           })
+          void queryClient.invalidateQueries({ queryKey: libraryQueryKeys.book(bookId) })
         }
       },
     })
@@ -81,7 +86,7 @@ export function useReadingSession({
       }
       void tracker.dispose()
     }
-  }, [bookId, queryClient])
+  }, [bookId, preview, queryClient])
 
   useEffect(() => {
     if (!enabled) {

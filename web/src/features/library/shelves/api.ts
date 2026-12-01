@@ -119,16 +119,3 @@ export async function fetchBookCollections(
   )
   return parseBookCollections(data)
 }
-
-export async function putBookCollections(
-  bookId: string,
-  collectionIds: string[],
-  signal?: AbortSignal,
-): Promise<Collection[]> {
-  const data = await apiPut<unknown>(
-    `${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}/collections`,
-    { collectionIds },
-    signal,
-  )
-  return parseBookCollections(data)
-}

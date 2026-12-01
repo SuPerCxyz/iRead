@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"iread/server/internal/bookfiles"
 )
 
 var (
@@ -195,22 +197,8 @@ func (a *openedArchive) Close() error {
 
 // openArchive 在 books 根目录内安全打开原件，建立规范化条目索引。
 func (b *Builder) openArchive(storageRelPath string) (*openedArchive, error) {
-	rel, err := safeStorageRelPath(storageRelPath)
+	file, info, err := bookfiles.Open(b.booksDir, storageRelPath)
 	if err != nil {
-		return nil, ErrStorageUnavailable
-	}
-	root, err := os.OpenRoot(b.booksDir)
-	if err != nil {
-		return nil, ErrStorageUnavailable
-	}
-	file, err := root.Open(filepath.FromSlash(rel))
-	_ = root.Close()
-	if err != nil {
-		return nil, ErrStorageUnavailable
-	}
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		_ = file.Close()
 		return nil, ErrStorageUnavailable
 	}
 	reader, err := zip.NewReader(file, info.Size())
@@ -234,26 +222,6 @@ func (b *Builder) openArchive(storageRelPath string) (*openedArchive, error) {
 		files[normalized] = entry
 	}
 	return &openedArchive{file: file, files: files}, nil
-}
-
-// safeStorageRelPath 只接受 books 根内的相对路径；服务端登记路径由 bookId、
-// 哈希与扩展名组成，不应出现反斜杠、百分号编码或 ".."。
-func safeStorageRelPath(rel string) (string, error) {
-	if rel == "" || filepath.IsAbs(rel) || strings.ContainsRune(rel, 0) ||
-		strings.Contains(rel, `\`) || strings.Contains(rel, "%") {
-		return "", errUnsafePath
-	}
-	for _, segment := range strings.Split(rel, "/") {
-		if segment == ".." || segment == "" {
-			return "", errUnsafePath
-		}
-	}
-	cleaned := filepath.Clean(rel)
-	if cleaned == "." || cleaned == ".." || filepath.IsAbs(cleaned) ||
-		strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
-		return "", errUnsafePath
-	}
-	return cleaned, nil
 }
 
 func readZipEntry(ctx context.Context, file *zip.File, limit int64) ([]byte, error) {

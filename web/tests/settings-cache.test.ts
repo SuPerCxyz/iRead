@@ -194,7 +194,7 @@ describe("cache task state mapping", () => {
     expect(failed).toBe("部分缓存未能清理，可重试")
     expect(
       describeCacheTaskCompletion(task({ state: "failed" })),
-    ).toContain("covers")
+    ).toContain("可重试")
   })
 })
 
@@ -302,16 +302,18 @@ describe("cache error mapping", () => {
 describe("server cache parsing", () => {
   it("parses usage and the latest task", () => {
     const usage = parseServerCacheUsage({
-      derivedBytes: 611,
-      entries: 3,
+      derivedBytes: 1000,
+      entries: 5,
       byKind: {
         covers: { bytes: 304, entries: 2 },
         comic: { bytes: 307, entries: 1 },
+        documents: { bytes: 389, entries: 2 },
       },
       task: task({ state: "succeeded" }),
     })
-    expect(usage.derivedBytes).toBe(611)
+    expect(usage.derivedBytes).toBe(1000)
     expect(usage.byKind.covers.entries).toBe(2)
+    expect(usage.byKind.documents).toEqual({ bytes: 389, entries: 2 })
     expect(usage.task?.taskId).toBe("task-1")
   })
 

@@ -213,7 +213,7 @@ func TestCreateUploadIntentIdempotentAndValidation(t *testing.T) {
 	if _, _, apiErr := env.service.CreateUploadIntent(ctx, "client-1", "book.epub", 101); apiErr == nil || apiErr.Status != 409 {
 		t.Fatalf("大小冲突 = %+v", apiErr)
 	}
-	if _, _, apiErr := env.service.CreateUploadIntent(ctx, "client-2", "book.txt", 10); apiErr == nil || apiErr.Status != 415 || apiErr.Reason != "extension_not_allowed" {
+	if _, _, apiErr := env.service.CreateUploadIntent(ctx, "client-2", "book.html", 10); apiErr == nil || apiErr.Status != 415 || apiErr.Reason != "extension_not_allowed" {
 		t.Fatalf("扩展名拒绝 = %+v", apiErr)
 	}
 	if _, _, apiErr := env.service.CreateUploadIntent(ctx, "client-3", "book.pdf", MaxFileSize+1); apiErr == nil || apiErr.Status != 413 {

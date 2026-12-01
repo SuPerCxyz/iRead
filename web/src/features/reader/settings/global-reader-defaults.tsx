@@ -1,6 +1,5 @@
 import {
   AlertCircle,
-  CheckCircle2,
   Info,
   RotateCcw,
   Save,
@@ -18,10 +17,12 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { useAppearance } from "@/features/appearance/context"
 
 import type { ReaderSettingField, ReaderSettingGroup } from "../shell/settings-model"
 import { readSettingValue } from "../shell/settings-model"
 import type { ReaderSettingsEnvelope } from "../types"
+import { fieldWithReaderFonts, useReaderFonts, type ReaderFont } from "../reader-fonts"
 import {
   GLOBAL_READER_FORMATS,
   formatUpdatedAt,
@@ -34,13 +35,16 @@ import {
 } from "./global-settings-model"
 import { GlobalSettingField } from "./global-setting-field"
 import { useGlobalReaderSettings } from "./use-global-reader-settings"
+import { CustomReaderFonts } from "./custom-fonts"
 
 function CurrentRecordSummary({
   record,
+  fonts,
 }: {
   record: ReaderSettingsEnvelope
+  fonts: ReaderFont[]
 }) {
-  const entries = recordFieldEntries(record)
+  const entries = recordFieldEntries(record, fonts)
   if (entries.length === 0) {
     return (
       <p className="iread-reader-defaults__note">
@@ -65,6 +69,7 @@ function fieldsForGroup(
   saved: Record<string, unknown>,
   fieldErrors: Record<string, string>,
   disabled: boolean,
+  fonts: ReaderFont[],
   onChange: (
     group: ReaderSettingGroup,
     field: ReaderSettingField,
@@ -78,7 +83,7 @@ function fieldsForGroup(
       <GlobalSettingField
         key={path}
         group={group}
-        field={field}
+        field={fieldWithReaderFonts(field, stored, fonts)}
         value={stored === undefined ? field.defaultValue : stored}
         source={globalSettingSource(saved, group.id, field.key)}
         dirty={globalFieldIsDirty(draft, saved, group.id, field.key)}
@@ -108,7 +113,9 @@ export function GlobalReaderDefaults() {
     resetToBuiltIn,
     retryLoad,
   } = useGlobalReaderSettings()
+  const { online } = useAppearance()
   const [format, setFormat] = useState<GlobalReaderFormatId>("epub")
+  const { data: fonts = [] } = useReaderFonts(format === "epub" || conflict !== null)
   const saving = status.kind === "saving"
   const savedValue = record?.value ?? {}
   const canSave =
@@ -120,7 +127,12 @@ export function GlobalReaderDefaults() {
   const canReset = record !== null && !saving && !globalValuesEqual(draft, {})
 
   return (
-    <section className="iread-reader-defaults" data-testid="reader-defaults">
+    <section
+      className="iread-reader-defaults"
+      aria-busy={loading}
+      data-testid="reader-defaults"
+      data-settings-dirty={dirty}
+    >
       <div className="iread-reader-defaults__header">
         <div>
           <h2 className="iread-settings-section__title">全局阅读默认</h2>
@@ -130,8 +142,9 @@ export function GlobalReaderDefaults() {
           </p>
         </div>
         <p
-          className="iread-reader-defaults__record"
+          className="iread-sr-only"
           data-testid="reader-defaults-record"
+          data-revision={record?.revision}
         >
           {record === null
             ? "尚未读取"
@@ -139,72 +152,15 @@ export function GlobalReaderDefaults() {
         </p>
       </div>
 
-      {loadError === null ? null : (
-        <Alert variant="destructive">
-          <AlertCircle aria-hidden="true" />
-          <AlertTitle>无法读取全局阅读默认</AlertTitle>
-          <AlertDescription>
-            <p className="iread-query-error__message">{loadError}</p>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={retryLoad}
-            >
-              重试读取
-            </Button>
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {loading ? (
-        <p className="iread-reader-settings__status" role="status">
-          正在读取全局阅读默认…
-        </p>
-      ) : null}
-
-      {contrastIssue === null ? null : (
-        <Alert variant="destructive" data-testid="reader-defaults-contrast">
-          <AlertCircle aria-hidden="true" />
-          <AlertTitle>正文颜色对比度不足</AlertTitle>
-          <AlertDescription>
-            <p>{contrastIssue.message}</p>
-            <p>保存已被阻止；请调整正文背景、文字、链接或选区颜色后重试。</p>
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {conflict === null ? null : (
-        <Alert data-testid="reader-defaults-conflict">
-          <Info aria-hidden="true" />
-          <AlertTitle>全局阅读默认已在另一处更新</AlertTitle>
-          <AlertDescription>
-            <p>
-              服务器当前版本 {conflict.revision} ·{" "}
-              {formatUpdatedAt(conflict.updatedAt)}。本机未保存的修改仍在下方保留。
-            </p>
-            <div
-              className="iread-reader-defaults__record-summary"
-              data-testid="reader-defaults-conflict-current"
-            >
-              <CurrentRecordSummary record={conflict} />
-            </div>
-            <div className="iread-reader-settings__actions">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={loadServer}
-              >
-                载入服务器设置
-              </Button>
-              <Button type="button" size="sm" onClick={keepLocalAndRetry}>
-                保留本机并重试
-              </Button>
-            </div>
-          </AlertDescription>
-        </Alert>
-      )}
+      <p
+        className="iread-sr-only"
+        role="status"
+        aria-live="polite"
+        data-testid="reader-defaults-status"
+        data-status={status.kind}
+      >
+        {status.message}
+      </p>
 
       {record === null ? null : (
         <>
@@ -261,6 +217,7 @@ export function GlobalReaderDefaults() {
                   <p className="iread-reader-settings__group-description">
                     {group.description}
                   </p>
+                  {item.id === "epub" ? <CustomReaderFonts /> : null}
                   <div
                     className="iread-reader-settings__fields"
                     data-reader-format={item.id}
@@ -271,6 +228,7 @@ export function GlobalReaderDefaults() {
                       savedValue,
                       fieldErrors,
                       saving,
+                      fonts,
                       (activeGroup, field, value) =>
                         updateField(activeGroup.id, field, value),
                     )}
@@ -284,21 +242,6 @@ export function GlobalReaderDefaults() {
 
       {record === null ? null : (
         <div className="iread-reader-settings__footer">
-          <p
-            className="iread-reader-settings__status"
-            role="status"
-            aria-live="polite"
-            data-testid="reader-defaults-status"
-            data-status={status.kind}
-          >
-            {status.kind === "saved" ? <CheckCircle2 aria-hidden="true" /> : null}
-            {status.message}
-          </p>
-          {dirty ? (
-            <p className="iread-reader-defaults__note">
-              有未保存的更改；服务器仍保留版本 {record.revision}。
-            </p>
-          ) : null}
           <div className="iread-reader-settings__actions">
             <Button
               type="button"
@@ -329,6 +272,94 @@ export function GlobalReaderDefaults() {
           </p>
         </div>
       )}
+
+      <div className="iread-settings-feedback">
+        {online ? null : (
+          <Alert>
+            <Info aria-hidden="true" />
+            <AlertTitle>当前离线</AlertTitle>
+            <AlertDescription>
+              请保留此页，联网后再读取或保存全局阅读默认。
+            </AlertDescription>
+          </Alert>
+        )}
+        {online && loadError !== null ? (
+          <Alert variant="destructive">
+            <AlertCircle aria-hidden="true" />
+            <AlertTitle>无法读取全局阅读默认</AlertTitle>
+            <AlertDescription>
+              <p className="iread-query-error__message">{loadError}</p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={retryLoad}
+              >
+                重试读取
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {contrastIssue === null ? null : (
+          <Alert variant="destructive" data-testid="reader-defaults-contrast">
+            <AlertCircle aria-hidden="true" />
+            <AlertTitle>正文颜色对比度不足</AlertTitle>
+            <AlertDescription>
+              <p>{contrastIssue.message}</p>
+              <p>保存已被阻止；请调整正文背景、文字、链接或选区颜色后重试。</p>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {conflict === null ? null : (
+          <Alert data-testid="reader-defaults-conflict">
+            <Info aria-hidden="true" />
+            <AlertTitle>全局阅读默认已在另一处更新</AlertTitle>
+            <AlertDescription>
+              <p>
+                服务器当前版本 {conflict.revision} ·{" "}
+                {formatUpdatedAt(conflict.updatedAt)}。本机未保存的修改仍在下方保留。
+              </p>
+              <div
+                className="iread-reader-defaults__record-summary"
+                data-testid="reader-defaults-conflict-current"
+              >
+                <CurrentRecordSummary record={conflict} fonts={fonts} />
+              </div>
+              <div className="iread-reader-settings__actions">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={saving}
+                  onClick={loadServer}
+                >
+                  载入服务器设置
+                </Button>
+                <Button type="button" size="sm" disabled={saving} onClick={keepLocalAndRetry}>
+                  保留本机并重试
+                </Button>
+              </div>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {online && status.kind === "error" && loadError === null && contrastIssue === null ? (
+          <Alert variant="destructive">
+            <AlertCircle aria-hidden="true" />
+            <AlertTitle>未能保存全局阅读默认</AlertTitle>
+            <AlertDescription>
+              <p>{status.message}</p>
+              {canSave ? (
+                <Button type="button" size="sm" variant="outline" onClick={() => void save()}>
+                  重试保存
+                </Button>
+              ) : null}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+      </div>
     </section>
   )
 }

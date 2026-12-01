@@ -102,6 +102,15 @@ func (h *MetadataHandlers) handleBookMetadata(w http.ResponseWriter, r *http.Req
 		h.mutation(func(w http.ResponseWriter, r *http.Request) {
 			h.applyMetadata(w, r, bookID)
 		}).ServeHTTP(w, r)
+	case "manual":
+		if r.Method != http.MethodPatch {
+			w.Header().Set("Allow", "PATCH")
+			writeLibraryError(w, r, http.StatusMethodNotAllowed, "invalid_request", "请求方法不支持", nil)
+			return
+		}
+		h.mutation(func(w http.ResponseWriter, r *http.Request) {
+			h.updateManualMetadata(w, r, bookID)
+		}).ServeHTTP(w, r)
 	default:
 		writeLibraryError(w, r, http.StatusNotFound, "not_found", "接口不存在", nil)
 	}
@@ -119,6 +128,7 @@ func (h *MetadataHandlers) refreshMetadata(w http.ResponseWriter, r *http.Reques
 		"coverFilled":    result.CoverFilled,
 		"metadataSource": result.MetadataSource,
 		"coverSource":    result.CoverSource,
+		"coverCandidate": result.CoverCandidate,
 		"fetchedAt":      result.FetchedAt,
 		"failedSources":  stringSliceOrEmpty(result.FailedSources),
 		"candidateCount": result.Candidates,
@@ -154,6 +164,8 @@ type applyMetadataRequest struct {
 	Series      *string   `json:"series"`
 	SeriesIndex *float64  `json:"seriesIndex"`
 	CoverURL    *string   `json:"coverUrl"`
+	// ReplaceCover 为显式确认后替换已有封面；缺省 false，只补空封面。
+	ReplaceCover *bool `json:"replaceCover"`
 	// ApplyTitleToDisplay 默认 false：只填 metadata，不改用户可见书名。
 	ApplyTitleToDisplay *bool `json:"applyTitleToDisplay"`
 }
@@ -181,6 +193,9 @@ func (h *MetadataHandlers) applyMetadata(w http.ResponseWriter, r *http.Request,
 	}
 	if request.CoverURL != nil {
 		selection.CoverURL = *request.CoverURL
+	}
+	if request.ReplaceCover != nil {
+		selection.ReplaceCover = *request.ReplaceCover
 	}
 	if request.ApplyTitleToDisplay != nil {
 		selection.ApplyTitleToDisplay = *request.ApplyTitleToDisplay
@@ -232,9 +247,7 @@ func (h *MetadataHandlers) handleProviders(w http.ResponseWriter, r *http.Reques
 			if request.BaseURL != nil {
 				input.BaseURL = *request.BaseURL
 			}
-			if request.AuthHeader != nil {
-				input.AuthHeader = *request.AuthHeader
-			}
+			input.AuthHeader = request.AuthHeader
 			if request.AuthValue != nil {
 				input.AuthValue = request.AuthValue
 			}
@@ -285,9 +298,7 @@ func (h *MetadataHandlers) handleProviderItem(w http.ResponseWriter, r *http.Req
 			if request.BaseURL != nil {
 				input.BaseURL = *request.BaseURL
 			}
-			if request.AuthHeader != nil {
-				input.AuthHeader = *request.AuthHeader
-			}
+			input.AuthHeader = request.AuthHeader
 			if request.AuthValue != nil {
 				input.AuthValue = request.AuthValue
 			}
@@ -379,6 +390,10 @@ func (h *MetadataHandlers) writeServiceError(w http.ResponseWriter, r *http.Requ
 
 // decodeMetadataBody 解析严格 JSON 并统一大小/媒体类型校验。
 func decodeMetadataBody[T any](w http.ResponseWriter, r *http.Request) (T, bool) {
+	return decodeMetadataBodyWith[T](w, r, decodeStrictJSON)
+}
+
+func decodeMetadataBodyWith[T any](w http.ResponseWriter, r *http.Request, decode func([]byte, any) error) (T, bool) {
 	var zero T
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
@@ -399,7 +414,7 @@ func decodeMetadataBody[T any](w http.ResponseWriter, r *http.Request) (T, bool)
 		return zero, false
 	}
 	var request T
-	if err := decodeStrictJSON(body, &request); err != nil {
+	if err := decode(body, &request); err != nil {
 		var typeErr *json.UnmarshalTypeError
 		if errors.As(err, &typeErr) {
 			field := typeErr.Field

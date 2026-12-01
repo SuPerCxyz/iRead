@@ -10,6 +10,7 @@ const XHTML_NS = "http://www.w3.org/1999/xhtml"
 const MAX_STYLESHEETS = 16
 const MAX_ASSETS = 96
 const MAX_CSS_DEPTH = 4
+export const EPUB_PREVIEW_IMAGE_ID = "data-iread-preview-image-id"
 
 export const EPUB_CONTENT_CSP = [
   "default-src 'none'",
@@ -35,6 +36,8 @@ export interface SanitizeChapterInput {
   resources: EpubResourceClient
   signal: AbortSignal
   urls?: Set<string>
+  textOnly?: boolean
+  capturePreviewImages?: boolean
 }
 
 export interface SanitizedChapter {
@@ -50,6 +53,7 @@ interface ResourceContext {
   urls: Set<string>
   urlsById: Map<string, string>
   assets: number
+  textOnly?: boolean
 }
 
 function createHtmlElement(doc: Document, tag: string): HTMLElement {
@@ -197,6 +201,7 @@ async function resolveResource(
   context: ResourceContext,
   rawHref: string,
 ): Promise<string | null> {
+  if (context.textOnly) return null
   const resolved = resolveArchiveHref(context.chapterHref, rawHref)
   if (resolved === null || resolved.external) {
     return null
@@ -214,6 +219,7 @@ async function rewriteCss(
   context: ResourceContext,
   depth: number,
 ): Promise<string> {
+  if (context.textOnly) return ""
   let text = value.replace(/<\/style/gi, "<\\/style")
   text = text.replace(/expression\s*\(/gi, "(")
   text = text.replace(/behavior\s*:[^;}]*;?/gi, "")
@@ -302,7 +308,7 @@ async function processStylesheetLinks(
       continue
     }
     try {
-      const css = await context.resources.getText(entry, context.signal)
+      const css = context.textOnly ? "" : await context.resources.getText(entry, context.signal)
       const rewritten = await rewriteCss(css, entry.href, context, 0)
       const style = createHtmlElement(doc, "style")
       const media = link.getAttribute("media")
@@ -529,6 +535,16 @@ export function parseChapterDocument(
   return { doc: htmlDoc, xml: false }
 }
 
+function capturePreviewImages(doc: Document, context: ResourceContext): void {
+  for (const element of doc.querySelectorAll("img, svg image")) {
+    element.removeAttribute(EPUB_PREVIEW_IMAGE_ID)
+    const href = element.getAttribute("src") ?? element.getAttribute("href") ?? element.getAttribute("xlink:href")
+    const path = href && resolveArchiveHref(context.chapterHref, href)
+    const entry = path && !path.external ? context.resources.resolve(path.path) : null
+    if (entry?.mediaType.startsWith("image/")) element.setAttribute(EPUB_PREVIEW_IMAGE_ID, entry.resourceId)
+  }
+}
+
 export async function sanitizeChapter(
   input: SanitizeChapterInput,
 ): Promise<SanitizedChapter> {
@@ -542,9 +558,11 @@ export async function sanitizeChapter(
     urls: input.urls ?? new Set<string>(),
     urlsById: new Map<string, string>(),
     assets: 0,
+    textOnly: input.textOnly,
   }
   await processStylesheetLinks(doc, context, input.publisherCssMode)
   await processStyleElements(doc, context, input.publisherCssMode)
+  if (input.textOnly && input.capturePreviewImages) capturePreviewImages(doc, context)
   await sanitizeAttributes(doc, context, input.publisherCssMode)
   insertCspMeta(doc)
   appendBaselineStyle(doc)

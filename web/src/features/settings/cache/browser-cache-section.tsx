@@ -2,6 +2,8 @@ import { AlertCircle, CheckCircle2, HardDrive, RefreshCw } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { READER_PERSISTENT_CACHE_MAX_BYTES } from "@/features/reader/cache/budgets"
+
 import {
   AlertDialog,
   AlertDialogAction,
@@ -174,7 +176,7 @@ export function BrowserCacheSection() {
             本机阅读缓存
           </h2>
           <p className="iread-settings-note">
-            精确统计应用管理的 CacheStorage 与 IndexedDB 阅读内容；浏览器存储估算单独标注，不冒充精确值。
+            自动持久阅读缓存的上限为 {formatBytes(READER_PERSISTENT_CACHE_MAX_BYTES)}。
           </p>
         </div>
         <Button

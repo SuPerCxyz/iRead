@@ -47,6 +47,15 @@ describe("漫画分页", () => {
     expect(spreadForPage(12, 12)).toEqual([12])
   })
 
+  it("奇数总页的最后一组不重复翻到同一跨页", () => {
+    expect(adjacentPage(8, 9, "double", 1)).toBe(8)
+    expect(adjacentPage(9, 9, "double", 1)).toBe(9)
+    expect(adjacentPage(8, 9, "double", -1)).toBe(6)
+    const location = comicLocation(8, 9, { ...SETTINGS, mode: "double" })
+    expect(location.locatorPayload).toMatchObject({ page: 8 })
+    expect(location.progressPercent).toBe(100)
+  })
+
   it("RTL 只反转视觉顺序", () => {
     expect(visualSpread(2, 12, "rtl")).toEqual([3, 2])
     expect(visualSpread(1, 12, "rtl")).toEqual([1])

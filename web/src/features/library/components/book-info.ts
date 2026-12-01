@@ -1,6 +1,5 @@
 import type { BookDetail, BookSummary } from "../types"
 import { formatByteSize } from "../types"
-import { readingEntryFor } from "./book-reading"
 
 /**
  * 书籍信息的唯一顺序约束：所有页面只能取连续子集，不得重排。
@@ -22,8 +21,11 @@ export const BOOK_FACT_ORDER = [
   "publisher",
   "language",
   "publishedAt",
+  "isbn",
+  "series",
+  "seriesIndex",
+  "completion",
   "fileName",
-  "identifier",
 ] as const
 
 export const BOOK_INFO_ORDER = [
@@ -42,24 +44,10 @@ export interface DetailFactRow {
   wide: boolean
 }
 
-export interface ReadingLinkTargets {
-  coverTarget: string
-  infoTarget: string
-  labels: {
-    cover: string
-    info: string
-  }
-}
-
 type SubtitleSource = Pick<BookSummary, "subtitle">
 type AuthorSource = Pick<BookSummary, "authors"> & {
   metadata?: { authors: string[] } | null
 }
-type ReadingSource = Pick<
-  BookSummary,
-  "bookId" | "title" | "status" | "progress" | "readingCapabilities"
->
-
 function nonEmpty(value: string | null | undefined): string | null {
   if (typeof value !== "string") {
     return null
@@ -90,8 +78,11 @@ export function detailFactRows(book: BookDetail): DetailFactRow[] {
     publisher: nonEmpty(metadata?.publisher),
     language: nonEmpty(metadata?.language),
     publishedAt: nonEmpty(metadata?.publishedAt),
+    isbn: validISBN(metadata?.identifier),
+    series: nonEmpty(metadata?.series),
+    seriesIndex: metadata?.seriesIndex == null ? null : String(metadata.seriesIndex),
+    completion: completionFact(book.readingActivity?.lastCompletion),
     fileName: nonEmpty(book.originalFileName),
-    identifier: nonEmpty(metadata?.identifier),
   }
 
   const rows: DetailFactRow[] = []
@@ -104,7 +95,7 @@ export function detailFactRows(book: BookDetail): DetailFactRow[] {
       key,
       label: FACT_LABELS[key],
       value,
-      wide: key === "fileName" || key === "identifier",
+      wide: key === "fileName",
     })
   }
   return rows
@@ -116,37 +107,36 @@ const FACT_LABELS: Record<BookFactField, string> = {
   publisher: "出版社",
   language: "语言",
   publishedAt: "出版时间",
+  isbn: "ISBN",
+  series: "系列",
+  seriesIndex: "系列序号",
+  completion: "最近完成",
   fileName: "文件名",
-  identifier: "标识",
 }
 
-/**
- * 卡片上的两个主链接：可读时封面进入阅读器、信息进入详情；
- * 不可读时封面也回详情，避免把不可读图书送进阅读器。
- */
-export function readingLinkFor(book: ReadingSource): ReadingLinkTargets {
-  const bookPath = `/books/${encodeURIComponent(book.bookId)}`
-  const readPath = `/read/${encodeURIComponent(book.bookId)}`
-  const entry = readingEntryFor(book)
-  const infoLabel = `查看《${book.title}》详情`
-
-  if (entry.kind === "readable") {
-    return {
-      coverTarget: readPath,
-      infoTarget: bookPath,
-      labels: {
-        cover: `${entry.actionLabel}《${book.title}》`,
-        info: infoLabel,
-      },
-    }
+function validISBN(raw: string | null | undefined): string | null {
+  const isbn = raw?.trim().replace(/^(?:urn:)?isbn(?:-1[03])?:\s*/i, "").replace(/[\s-]/g, "").toUpperCase()
+  if (!isbn) return null
+  if (/^\d{9}[\dX]$/.test(isbn)) {
+    const sum = [...isbn].reduce((total, digit, index) => total + (digit === "X" ? 10 : Number(digit)) * (10 - index), 0)
+    return sum % 11 === 0 ? isbn : null
   }
-
-  return {
-    coverTarget: bookPath,
-    infoTarget: bookPath,
-    labels: {
-      cover: infoLabel,
-      info: infoLabel,
-    },
+  if (/^97[89]\d{10}$/.test(isbn)) {
+    const sum = [...isbn].reduce((total, digit, index) => total + Number(digit) * (index % 2 === 0 ? 1 : 3), 0)
+    return sum % 10 === 0 ? isbn : null
   }
+  return null
+}
+
+const detailClock = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" })
+
+export function formatBookDateTime(iso: string): string {
+  const date = new Date(iso)
+  return Number.isFinite(date.getTime()) ? detailClock.format(date) : iso
+}
+
+function completionFact(completion: NonNullable<BookDetail["readingActivity"]>["lastCompletion"] | undefined) {
+  if (!completion) return null
+  const source = { legacy: "旧进度时间", manual: "手动标记", progress: "自然读完" }[completion.source]
+  return `${formatBookDateTime(completion.at)}（${source}）`
 }

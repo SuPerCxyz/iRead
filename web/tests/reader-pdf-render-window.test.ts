@@ -12,27 +12,27 @@ import {
 } from "../src/features/reader/pdf/render-window"
 
 describe("PDF 渲染窗口", () => {
-  it("桌面窗口为可见页 + 前向 6 + 后向 2", () => {
+  it("桌面窗口为可见页 + 前向 10 + 后向 2", () => {
     const window = computePdfRenderWindow({
       visible: [10, 11],
       pageCount: 100,
       coarse: false,
     })
     expect(window.visible).toEqual([10, 11])
-    expect(window.prefetch).toEqual([12, 9, 13, 8, 14, 15, 16, 17])
-    expect(window.retain).toEqual([8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
-    expect(PDF_DESKTOP_PREFETCH).toEqual({ before: 2, after: 6 })
+    expect(window.prefetch).toEqual([12, 9, 13, 8, 14, 15, 16, 17, 18, 19, 20, 21])
+    expect(window.retain).toEqual([8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21])
+    expect(PDF_DESKTOP_PREFETCH).toEqual({ before: 2, after: 10 })
   })
 
-  it("移动窗口为可见页 + 前向 4 + 后向 1", () => {
+  it("移动窗口为可见页 + 前向 6 + 后向 1", () => {
     const window = computePdfRenderWindow({
       visible: [10, 11],
       pageCount: 100,
       coarse: true,
     })
-    expect(window.prefetch).toEqual([12, 9, 13, 14, 15])
-    expect(window.retain).toEqual([9, 10, 11, 12, 13, 14, 15])
-    expect(PDF_MOBILE_PREFETCH).toEqual({ before: 1, after: 4 })
+    expect(window.prefetch).toEqual([12, 9, 13, 14, 15, 16, 17])
+    expect(window.retain).toEqual([9, 10, 11, 12, 13, 14, 15, 16, 17])
+    expect(PDF_MOBILE_PREFETCH).toEqual({ before: 1, after: 6 })
   })
 
   it("窗口在首尾页截断，并去重、排序、丢弃越界页", () => {
@@ -62,10 +62,15 @@ describe("PDF 渲染窗口", () => {
       coarse: false,
     })
     expect(window.visible).toEqual([10, 12])
-    expect(window.prefetch).toEqual([11, 13, 9, 14, 8, 15, 16, 17, 18])
+    expect(window.prefetch).toEqual([11, 13, 9, 14, 8, 15, 16, 17, 18, 19, 20])
     expect(window.retain).toEqual([
-      8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+      8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
     ])
+  })
+
+  it("回读时交换候选窗口，最近的较小页码优先", () => {
+    const window = computePdfRenderWindow({ visible: [12], pageCount: 30, coarse: true, backward: true })
+    expect(window.prefetch).toEqual([11, 13, 10, 9, 8, 7, 6])
   })
 
   it("空可见页或空文档返回空窗口", () => {
@@ -95,6 +100,14 @@ describe("PDF 渲染窗口", () => {
 })
 
 describe("PDF canvas 像素预算", () => {
+  it("预算尚未超限时为邻页收回远端旧画布", () => {
+    const budget = new CanvasPixelBudget(20)
+    budget.touch(1, 9)
+    budget.touch(9, 9)
+    expect(budget.evict(new Set([9]), 6)).toEqual([1])
+    expect(budget.totalPixels).toBe(9)
+  })
+
   it("按 lastUsed 淘汰最旧页，直到回到预算内", () => {
     const budget = new CanvasPixelBudget(20)
     budget.touch(1, 10)

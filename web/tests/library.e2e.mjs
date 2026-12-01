@@ -642,7 +642,9 @@ async function main() {
     await page.getByText(/^阶段：/).waitFor({ timeout: 15000 })
     console.log("[E2E] 详情显示真实任务阶段")
 
-    const cancelTrigger = page.getByRole("button", {
+    const bookActions = page.locator(".iread-book__cover-actions [data-book-actions-trigger]")
+    await bookActions.click()
+    const cancelTrigger = page.getByRole("menuitem", {
       name: "取消整理",
       exact: true,
     })
@@ -653,18 +655,19 @@ async function main() {
     await cancelDialog
       .getByRole("button", { name: "取消整理", exact: true })
       .click()
-    await page
-      .getByText("已请求取消整理，正在等待服务器完成。", {
-        exact: true,
-      })
-      .waitFor({ timeout: 10000 })
-    await page
-      .getByText("整理已取消，可以重试。", { exact: true })
-      .waitFor({ timeout: 30000 })
+    const pendingCancellation = page.getByText("正在取消整理", { exact: true })
+    const cancelled = page.getByText("整理已取消，可以重试。", { exact: true })
+    await pendingCancellation.or(cancelled).first().waitFor({ timeout: 10000 })
+    if (await pendingCancellation.isVisible()) {
+      assert.equal(await pendingCancellation.count(), 1, "待确认取消只显示一处")
+      assert.equal(await page.getByText("正在整理", { exact: true }).count(), 0)
+    }
+    await cancelled.waitFor({ timeout: 30000 })
     console.log("[E2E] 整理任务取消通过")
 
+    await bookActions.click()
     await page
-      .getByRole("button", { name: "重试整理", exact: true })
+      .getByRole("menuitem", { name: "重试整理", exact: true })
       .click()
     await page
       .getByText("已重新提交整理任务。", { exact: true })
@@ -709,7 +712,7 @@ async function main() {
     })
     contexts.push(errorContext)
     const errorPage = await errorContext.newPage()
-    await errorPage.route("**/api/v1/books?limit=24", async (route) => {
+    await errorPage.route("**/api/v1/books?limit=48", async (route) => {
       await route.fulfill({
         status: 503,
         headers: { "Content-Type": "application/json" },
@@ -732,7 +735,7 @@ async function main() {
       0,
       "服务错误不得显示为空库",
     )
-    await errorPage.unroute("**/api/v1/books?limit=24")
+    await errorPage.unroute("**/api/v1/books?limit=48")
     await errorPage.getByRole("button", { name: "重试" }).click()
     await errorPage
       .getByRole("heading", { level: 1, name: "书库" })

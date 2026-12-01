@@ -10,13 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"iread/server/internal/bookfiles"
 	"iread/server/internal/store"
 )
 
@@ -27,8 +27,6 @@ const (
 	// maxRenameSuffix 是目标名称已存在时尝试的最大后缀序号。
 	maxRenameSuffix = 999
 )
-
-var errUnsafeStoragePath = errors.New("library: unsafe storage path")
 
 // OriginalFile 是下载端点持有的只读原件；调用方负责关闭 File。
 type OriginalFile struct {
@@ -61,10 +59,10 @@ func (s *Service) OpenOriginal(ctx context.Context, bookID string) (*OriginalFil
 		return nil, newError(500, "internal_error", "服务器内部错误")
 	}
 
-	file, info, err := s.openStorageFile(detail.File.StorageRelPath)
+	file, info, err := bookfiles.Open(s.booksDir, detail.File.StorageRelPath)
 	if err != nil {
 		switch {
-		case errors.Is(err, errUnsafeStoragePath):
+		case errors.Is(err, bookfiles.ErrInvalidPath):
 			s.logger.Error("原件存储路径越界", "bookId", bookID)
 			return nil, newError(404, "not_found", "书籍原件不存在")
 		case errors.Is(err, os.ErrNotExist):
@@ -126,52 +124,52 @@ func (s *Service) RenameBook(ctx context.Context, bookID, title string) (store.B
 		s.logger.Error("书籍原件扩展名无效", "bookId", bookID, "extension", extension)
 		return store.BookDetail{}, newError(500, "internal_error", "服务器内部错误")
 	}
-	base := sanitizeBookFileName(title, bookID)
-	targetRel, originalFileName, err := s.uniqueOriginalRelPath(bookID, base, extension, detail.File.StorageRelPath)
+	root, err := os.OpenRoot(s.booksDir)
 	if err != nil {
-		s.logger.Error("计算重命名目标路径失败", "bookId", bookID, "error", err)
+		s.logger.Error("打开原件目录失败", "bookId", bookID, "error", err)
 		return store.BookDetail{}, newError(503, "storage_unavailable", "存储暂不可用")
 	}
+	defer root.Close()
 
 	oldRel := detail.File.StorageRelPath
-	oldPath, err := s.safeJoin(oldRel)
+	oldPath, err := bookfiles.LocalPath(oldRel)
 	if err != nil {
 		s.logger.Error("原存储路径无效", "bookId", bookID)
 		return store.BookDetail{}, newError(500, "internal_error", "服务器内部错误")
 	}
-	if _, err := os.Lstat(oldPath); errors.Is(err, os.ErrNotExist) {
+	info, err := root.Stat(oldPath)
+	if errors.Is(err, os.ErrNotExist) {
 		return store.BookDetail{}, newError(404, "not_found", "书籍原件不存在")
-	} else if err != nil {
+	}
+	if err != nil || !info.Mode().IsRegular() {
 		s.logger.Error("读取待重命名原件失败", "bookId", bookID, "error", err)
 		return store.BookDetail{}, newError(503, "storage_unavailable", "存储暂不可用")
 	}
 
+	base := sanitizeBookFileName(title, bookID)
+	targetRel, targetPath, originalFileName, err := uniqueOriginalRelPath(root, bookID, base, extension, oldRel)
+	if err != nil {
+		s.logger.Error("计算重命名目标路径失败", "bookId", bookID, "error", err)
+		return store.BookDetail{}, newError(503, "storage_unavailable", "存储暂不可用")
+	}
 	moved := targetRel != oldRel
 	if moved {
-		targetPath, err := s.safeJoin(targetRel)
-		if err != nil {
-			s.logger.Error("目标存储路径无效", "bookId", bookID)
-			return store.BookDetail{}, newError(500, "internal_error", "服务器内部错误")
-		}
-		if err := os.Rename(oldPath, targetPath); err != nil {
+		if err := root.Rename(oldPath, targetPath); err != nil {
 			s.logger.Error("重命名原件失败", "bookId", bookID, "error", err)
 			return store.BookDetail{}, newError(503, "storage_unavailable", "存储暂不可用")
 		}
-		if err := fsyncDirectory(filepath.Dir(targetPath)); err != nil {
+		if err := syncOriginalDirectory(root, filepath.Dir(targetPath)); err != nil {
 			s.logger.Error("刷新重命名目录失败", "bookId", bookID, "error", err)
-			_ = os.Rename(targetPath, oldPath)
+			_ = root.Rename(targetPath, oldPath)
 			return store.BookDetail{}, newError(503, "storage_unavailable", "存储暂不可用")
 		}
 	}
 
 	if err := s.store.RenameBook(ctx, bookID, title, originalFileName, targetRel, s.clock()); err != nil {
 		if moved {
-			targetPath, joinErr := s.safeJoin(targetRel)
-			if joinErr == nil {
-				if rollbackErr := os.Rename(targetPath, oldPath); rollbackErr != nil {
-					s.logger.Error("数据库失败后回滚原件重命名失败",
-						"bookId", bookID, "oldPath", oldRel, "newPath", targetRel, "error", rollbackErr)
-				}
+			if rollbackErr := root.Rename(targetPath, oldPath); rollbackErr != nil {
+				s.logger.Error("数据库失败后回滚原件重命名失败",
+					"bookId", bookID, "oldPath", oldRel, "newPath", targetRel, "error", rollbackErr)
 			}
 		}
 		if errors.Is(err, store.ErrBookNotFound) {
@@ -252,7 +250,7 @@ func downloadFileName(title, extension, bookID string) string {
 
 // uniqueOriginalRelPath 返回 bookID/<安全书名>.ext；目标已存在时追加
 // " (2)"、" (3)"…，绝不覆盖书目录中的其他文件。
-func (s *Service) uniqueOriginalRelPath(bookID, base, extension, currentRel string) (string, string, error) {
+func uniqueOriginalRelPath(root *os.Root, bookID, base, extension, currentRel string) (string, string, string, error) {
 	for index := 0; index <= maxRenameSuffix; index++ {
 		name := base
 		if index > 0 {
@@ -261,20 +259,29 @@ func (s *Service) uniqueOriginalRelPath(bookID, base, extension, currentRel stri
 		}
 		fileName := name + "." + extension
 		rel := bookID + "/" + fileName
-		if rel == currentRel {
-			return rel, fileName, nil
-		}
-		absolute, err := s.safeJoin(rel)
+		local, err := bookfiles.LocalPath(rel)
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
-		if _, err := os.Lstat(absolute); errors.Is(err, os.ErrNotExist) {
-			return rel, fileName, nil
+		if rel == currentRel {
+			return rel, local, fileName, nil
+		}
+		if _, err := root.Lstat(local); errors.Is(err, os.ErrNotExist) {
+			return rel, local, fileName, nil
 		} else if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 	}
-	return "", "", errors.New("library: 没有可用的重命名目标")
+	return "", "", "", errors.New("library: 没有可用的重命名目标")
+}
+
+func syncOriginalDirectory(root *os.Root, name string) error {
+	dir, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 func truncateUTF8Bytes(value string, limit int) string {
@@ -289,48 +296,4 @@ func truncateUTF8Bytes(value string, limit int) string {
 		truncated = truncated[:len(truncated)-1]
 	}
 	return truncated
-}
-
-func (s *Service) openStorageFile(rel string) (*os.File, os.FileInfo, error) {
-	safeRel, err := safeStorageRelPath(rel)
-	if err != nil {
-		return nil, nil, err
-	}
-	root, err := os.OpenRoot(s.booksDir)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer root.Close()
-	file, err := root.Open(filepath.FromSlash(safeRel))
-	if err != nil {
-		return nil, nil, err
-	}
-	info, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		return nil, nil, err
-	}
-	if !info.Mode().IsRegular() {
-		_ = file.Close()
-		return nil, nil, fmt.Errorf("library: 原件不是普通文件")
-	}
-	return file, info, nil
-}
-
-// safeStorageRelPath 只接受 books 根内的相对路径；拒绝绝对路径、反斜杠、
-// 空段、"." 与 ".."，避免数据库中的异常路径越界。
-func safeStorageRelPath(rel string) (string, error) {
-	if rel == "" || strings.ContainsRune(rel, 0) || strings.Contains(rel, `\`) || path.IsAbs(rel) {
-		return "", errUnsafeStoragePath
-	}
-	for _, segment := range strings.Split(rel, "/") {
-		if segment == "" || segment == "." || segment == ".." {
-			return "", errUnsafeStoragePath
-		}
-	}
-	cleaned := path.Clean(rel)
-	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
-		return "", errUnsafeStoragePath
-	}
-	return cleaned, nil
 }

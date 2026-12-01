@@ -1,6 +1,75 @@
 import { isRecord } from "@/lib/api"
+import { THEME_PALETTES, THEME_PALETTE_LABELS } from "@/features/appearance/model"
 
 import type { ReaderSettingSource } from "../types"
+
+export interface ReaderSettingTab {
+  id: "font" | "layout" | "page" | "theme"
+  label: string
+  description: string
+  fieldKeys: string[]
+  /** 折叠的次级设置，默认收起，避免主题页过长。 */
+  subsections?: ReaderSettingSubsection[]
+}
+
+export interface ReaderSettingSubsection {
+  id: string
+  label: string
+  description: string
+  fieldKeys: string[]
+}
+
+/**
+ * EPUB 设置按使用频率拆成四个 tab。这里只描述展示分组，
+ * 存储仍使用 reflow.<field>，不改变三级继承与自动保存语义。
+ */
+export const READER_REFLOW_TABS: ReaderSettingTab[] = [
+  {
+    id: "font",
+    label: "字体",
+    description: "字体、字号和行距。",
+    fieldKeys: ["fontFamily", "publisherFont", "fontSize", "fontWeight", "lineHeight"],
+  },
+  {
+    id: "layout",
+    label: "排版",
+    description: "段落、对齐和正文页面边距。",
+    fieldKeys: [
+      "paragraphSpacing",
+      "textIndent",
+      "align",
+      "horizontalMargin",
+      "verticalMargin",
+      "maxWidth",
+    ],
+  },
+  {
+    id: "page",
+    label: "翻页",
+    description: "阅读方向、分栏和翻页动画。",
+    fieldKeys: ["pagination", "columns", "animation"],
+  },
+  {
+    id: "theme",
+    label: "主题",
+    description: "阅读主题与正文颜色。",
+    fieldKeys: ["theme"],
+    subsections: [
+      {
+        id: "colors",
+        label: "自定义颜色",
+        description: "分别覆盖正文背景、文字、链接和选区颜色；留空或选择主题恢复。",
+        fieldKeys: ["background", "text", "link", "selection"],
+      },
+      {
+        id: "compat",
+        label: "兼容性",
+        description: "出版方 CSS 可能影响排版；仅在书籍排版异常时调整。",
+        fieldKeys: ["publisherCSSMode"],
+      },
+    ],
+  },
+]
 
 export type ReaderSettingGroupId = "reflow" | "pdf" | "comic"
 export type ReaderSettingControl = "slider" | "select" | "switch" | "color"
@@ -41,7 +110,12 @@ export const READER_SETTING_GROUPS: ReaderSettingGroup[] = [
       {
         key: "theme", label: "阅读主题", description: "只改变正文；选择预设会同时恢复背景、文字、链接和选区的自定义颜色。",
         control: "select", defaultValue: "inherit-app",
-        options: [{ value: "inherit-app", label: "跟随应用" }, { value: "paper", label: "暖纸" }, { value: "white", label: "纯白" }, { value: "gray", label: "深灰" }, { value: "midnight", label: "深蓝黑" }],
+        options: [
+          { value: "inherit-app", label: "跟随应用" },
+          ...THEME_PALETTES.map(value => ({ value, label: THEME_PALETTE_LABELS[value] })),
+          { value: "paper", label: "暖纸" }, { value: "white", label: "纯白" },
+          { value: "gray", label: "深灰" }, { value: "midnight", label: "深蓝黑" },
+        ],
       },
       {
         key: "publisherFont", label: "允许出版方字体", description: "关闭且字体选择为出版方时使用系统无衬线；不加载外部字体。",
@@ -120,8 +194,8 @@ export const READER_SETTING_GROUPS: ReaderSettingGroup[] = [
       },
       {
         key: "horizontalMargin",
-        label: "左右页边距",
-        description: "相对阅读视口的宽度。",
+        label: "最小左右留白",
+        description: "每侧至少留出阅读视口宽度的这个比例。",
         control: "slider",
         defaultValue: 6,
         unit: "vw",
@@ -132,7 +206,7 @@ export const READER_SETTING_GROUPS: ReaderSettingGroup[] = [
       {
         key: "verticalMargin",
         label: "上下页边距",
-        description: "相对阅读视口的高度。",
+        description: "上方和下方各留出阅读视口高度的这个比例。",
         control: "slider",
         defaultValue: 4,
         unit: "vh",

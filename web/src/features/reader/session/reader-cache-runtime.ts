@@ -6,6 +6,7 @@ import {
 } from "../cache/budgets"
 import { ReaderMemoryCache } from "../cache/memory-cache"
 import { ReaderPersistentCache } from "../cache/persistent-cache"
+import { closeAfterPdfChunkWrites } from "../cache/pdf-write-behind"
 import { ReaderRenderCache } from "../cache/render-cache"
 import { ReaderResourceScheduler } from "./resource-scheduler"
 
@@ -84,7 +85,7 @@ export function createReaderCacheRuntime(
         render.clear()
       }
       if (ownsPersistent) {
-        persistent.close()
+        closeAfterPdfChunkWrites(persistent)
       }
     },
   }

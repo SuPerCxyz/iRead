@@ -1,0 +1,83 @@
+name: Build and publish container
+
+on:
+  push:
+    branches: [master]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+concurrency:
+  group: ghcr-${{ github.repository }}
+  queue: max
+
+permissions:
+  contents: read
+
+jobs:
+  container:
+    if: github.repository == 'SuPerCxyz/iRead'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      CANDIDATE_IMAGE: iread-ci:verified
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Identify build
+        id: build
+        run: |
+          set -euo pipefail
+          revision=$(git rev-parse HEAD)
+          if [[ "$GITHUB_REF" == refs/heads/master ]]; then
+            version="dev-${revision:0:12}"
+            label="$version"
+          elif [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            label="$GITHUB_REF_NAME"
+          else
+            echo 'Stable version tags must use vMAJOR.MINOR.PATCH.' >&2
+            exit 1
+          fi
+          printf 'version=%s\nlabel=%s\nrevision=%s\n' "$version" "$label" "$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Test release policy
+        run: python3 -B .github/scripts/test_publish_image.py
+
+      - name: Check Web and Go
+        env:
+          BUILD_VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker build --target web --build-arg "VERSION=$BUILD_VERSION" -t iread-ci:web .
+          docker run --rm --mount "type=bind,source=$GITHUB_WORKSPACE/scripts,target=/src/scripts,readonly" \
+            iread-ci:web sh -ec 'pnpm typecheck && pnpm lint && pnpm check:styles && pnpm test'
+          docker build --target server --build-arg "VERSION=$BUILD_VERSION" -t iread-ci:server .
+          docker run --rm -e CGO_ENABLED=0 iread-ci:server go test ./... -count=1
+
+      - name: Build the deployable image
+        env:
+          BUILD_VERSION: ${{ steps.build.outputs.version }}
+          VERSION_LABEL: ${{ steps.build.outputs.label }}
+          SOURCE_REVISION: ${{ steps.build.outputs.revision }}
+        run: |
+          docker build --platform linux/amd64 --provenance=false --sbom=false --build-arg "VERSION=$BUILD_VERSION" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$SOURCE_REVISION" \
+            --label "org.opencontainers.image.version=$VERSION_LABEL" \
+            --tag "$CANDIDATE_IMAGE" .
+
+      - name: Check runtime health and bundled license
+        env:
+          BUILD_VERSION: ${{ steps.build.outputs.version }}
+        run: bash .github/scripts/smoke-image.sh "$CANDIDATE_IMAGE" "$BUILD_VERSION"
+
+      - name: Publish the checked image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_REVISION: ${{ steps.build.outputs.revision }}
+        run: python3 -B .github/scripts/publish_image.py "$CANDIDATE_IMAGE"

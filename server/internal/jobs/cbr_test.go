@@ -223,7 +223,7 @@ func TestExtractCBRHonorsCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err = manager.extractCBR(ctx, source, env.path(bookID),
+	_, err = manager.extractCBR(ctx, source,
 		func(string, int64) error { return nil })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("取消上下文应快速返回 context.Canceled，得到 %v", err)

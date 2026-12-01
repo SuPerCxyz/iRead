@@ -45,15 +45,21 @@ export interface ApiRequestOptions {
   method?: HttpMethod
   body?: unknown
   signal?: AbortSignal
+  keepalive?: boolean
   /** 默认 true；公开认证端点应传 false，避免登录失败被当成会话失效。 */
   auth?: boolean
   /** 默认非 GET/HEAD 自动携带；认证状态请求应传 false。 */
   csrf?: boolean
 }
 
+interface SuccessEnvelope<T> {
+  data: T
+  meta?: unknown
+}
+
 interface ParsedSuccess {
   ok: true
-  data: unknown
+  envelope: SuccessEnvelope<unknown>
 }
 
 interface ParsedFailure {
@@ -219,12 +225,12 @@ async function readResponse(response: Response): Promise<ParsedSuccess | ParsedF
 
   if (response.ok) {
     if (response.status === 204 || text.length === 0) {
-      return { ok: true, data: undefined }
+      return { ok: true, envelope: { data: undefined } }
     }
     if (!parsed || !isRecord(payload) || !("data" in payload)) {
       throw protocolError("服务器响应格式无效。")
     }
-    return { ok: true, data: payload.data }
+    return { ok: true, envelope: { ...payload, data: payload.data } }
   }
 
   const envelope =
@@ -268,7 +274,7 @@ function isCsrfFailure(error: ApiError): boolean {
   return reason === "csrf_invalid" || reason === "csrf_expired"
 }
 
-async function ensureCsrfToken(): Promise<string | null> {
+async function ensureCsrfToken(signal?: AbortSignal): Promise<string | null> {
   if (csrfToken !== null && csrfExpiresAtMs !== null) {
     if (Date.now() + CSRF_EXPIRY_SKEW_MS >= csrfExpiresAtMs) {
       clearCsrfToken()
@@ -277,7 +283,7 @@ async function ensureCsrfToken(): Promise<string | null> {
   if (csrfToken !== null) {
     return csrfToken
   }
-  const status = await fetchAuthStatus()
+  const status = await fetchAuthStatus(signal)
   return status.csrfToken
 }
 
@@ -285,25 +291,27 @@ async function ensureCsrfToken(): Promise<string | null> {
  * 统一 API 入口：同源 Cookie、data/error 包络、内存 CSRF，
  * 403 CSRF 失败只刷新状态并重试一次。
  */
-export async function apiRequest<T>(
+async function requestEnvelope<T>(
   path: string,
   options: ApiRequestOptions = {},
-): Promise<T> {
+): Promise<SuccessEnvelope<T>> {
   const method = options.method ?? "GET"
   const requiresAuth = options.auth ?? true
   const usesCsrf = options.csrf ?? !READ_METHODS.has(method)
-  const body = options.body === undefined ? undefined : JSON.stringify(options.body)
+  const body = options.body === undefined || options.body instanceof FormData
+    ? options.body
+    : JSON.stringify(options.body)
 
   let csrfRetried = false
   for (;;) {
     const headers: Record<string, string> = {
       Accept: "application/json",
     }
-    if (body !== undefined) {
+    if (typeof body === "string") {
       headers["Content-Type"] = "application/json"
     }
     if (usesCsrf) {
-      const token = await ensureCsrfToken()
+      const token = await ensureCsrfToken(options.signal)
       if (token !== null) {
         headers["X-CSRF-Token"] = token
       }
@@ -314,17 +322,18 @@ export async function apiRequest<T>(
       headers,
       body,
       signal: options.signal,
+      keepalive: options.keepalive,
     })
     const parsed = await readResponse(response)
 
     if (parsed.ok) {
-      return parsed.data as T
+      return parsed.envelope as SuccessEnvelope<T>
     }
 
     const error = parsed.error
     if (usesCsrf && !csrfRetried && isCsrfFailure(error)) {
       csrfRetried = true
-      const nextStatus = await fetchAuthStatus()
+      const nextStatus = await fetchAuthStatus(options.signal)
       if (requiresAuth && !nextStatus.authenticated) {
         const unauthorized = new ApiError(
           401,
@@ -346,6 +355,13 @@ export async function apiRequest<T>(
   }
 }
 
+export async function apiRequest<T>(
+  path: string,
+  options: ApiRequestOptions = {},
+): Promise<T> {
+  return (await requestEnvelope<T>(path, options)).data
+}
+
 export async function fetchAuthStatus(
   signal?: AbortSignal,
 ): Promise<AuthStatus> {
@@ -360,6 +376,10 @@ export async function fetchAuthStatus(
 
 export function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
   return apiRequest<T>(path, { method: "GET", signal })
+}
+
+export function apiGetEnvelope<T>(path: string, signal?: AbortSignal): Promise<SuccessEnvelope<T>> {
+  return requestEnvelope<T>(path, { method: "GET", signal })
 }
 
 export function apiPost<T>(

@@ -25,6 +25,7 @@ type DTO struct {
 	ProgressPercent float64         `json:"progressPercent"`
 	UpdatedAt       string          `json:"updatedAt"`
 	Revision        string          `json:"revision"`
+	RestartRevision string          `json:"restartRevision,omitempty"`
 }
 
 // PutInput 是通过 DTO 校验后的条件写入输入。
@@ -36,6 +37,8 @@ type PutInput struct {
 	LocatorType      string
 	LocatorPayload   json.RawMessage
 	ProgressPercent  float64
+	Restart          bool
+	RestartRevision  int64
 }
 
 // FileVersionConflictError 表示请求的 fileVersion 与当前原件不一致。
@@ -52,6 +55,8 @@ type putWire struct {
 	LocatorType      *string         `json:"locatorType"`
 	LocatorPayload   json.RawMessage `json:"locatorPayload"`
 	ProgressPercent  *float64        `json:"progressPercent"`
+	Restart          bool            `json:"restart,omitempty"`
+	RestartRevision  *string         `json:"restartRevision,omitempty"`
 }
 
 // ParsePut 严格解析 PUT 进度请求；未知字段、缺失字段与非十进制 revision 均拒绝。
@@ -84,6 +89,13 @@ func ParsePut(raw []byte) (PutInput, error) {
 	baseRevision, err := parseRevision(*wire.BaseRevision)
 	if err != nil {
 		return PutInput{}, err
+	}
+	var restartRevision int64
+	if wire.RestartRevision != nil {
+		restartRevision, err = parseRevision(*wire.RestartRevision)
+		if err != nil || restartRevision == 0 || restartRevision > baseRevision || wire.Restart {
+			return PutInput{}, invalid("restartRevision", "重读起点修订号无效")
+		}
 	}
 	if wire.ClientMutationID == nil {
 		return PutInput{}, invalid("clientMutationId", "缺少 clientMutationId")
@@ -121,6 +133,8 @@ func ParsePut(raw []byte) (PutInput, error) {
 		LocatorType:      *wire.LocatorType,
 		LocatorPayload:   append(json.RawMessage(nil), wire.LocatorPayload...),
 		ProgressPercent:  percent,
+		Restart:          wire.Restart,
+		RestartRevision:  restartRevision,
 	}, nil
 }
 
@@ -132,13 +146,43 @@ func (input PutInput) ValidateForBook(bookFormat, bookFileVersion string) error 
 	if input.Format != bookFormat {
 		return unsupported("format", "format 与当前书籍不一致")
 	}
-	_, err := ValidateLocation(input.Format, input.LocatorType, input.LocatorPayload)
+	_, err := input.NormalizedLocation()
 	return err
 }
 
 // NormalizedLocation 返回与 ValidateForBook 相同的归一化 locator。
 func (input PutInput) NormalizedLocation() (json.RawMessage, error) {
+	if input.UsesEPUBStart() {
+		object, err := decodeJSONObject(input.LocatorPayload)
+		if err != nil {
+			return nil, err
+		}
+		for field := range object {
+			switch field {
+			case "locatorVersion", "spineIndex", "resourceId", "href", "chapterProgress", "anchorId", "textQuote":
+			default:
+				return nil, unsupported("locatorPayload."+field, "EPUB 重读起点包含多余定位")
+			}
+		}
+		if err := validateLocatorVersion(object); err != nil {
+			return nil, err
+		}
+		if err := validateEPUBCommon(object, "locatorPayload"); err != nil {
+			return nil, err
+		}
+		object["anchorId"], object["textQuote"] = nil, nil
+		return json.Marshal(object)
+	}
 	return ValidateLocation(input.Format, input.LocatorType, input.LocatorPayload)
+}
+
+// UsesEPUBStart 限定无片段定位只用于明确重读或该已确认轮次的首页保存。
+func (input PutInput) UsesEPUBStart() bool {
+	if input.Format != "epub" || input.LocatorType != string(LocatorEPUBAnchor) || !input.Restart && input.RestartRevision == 0 {
+		return false
+	}
+	object, err := decodeJSONObject(input.LocatorPayload)
+	return err == nil && object["anchorId"] == nil && object["textQuote"] == nil
 }
 
 func validLowerSHA256(value string) bool {

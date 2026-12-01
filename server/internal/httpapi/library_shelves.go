@@ -127,9 +127,10 @@ type authorSummaryDTO struct {
 }
 
 type shelvesDTO struct {
-	System      []shelfScopeDTO    `json:"system"`
-	Collections []collectionDTO    `json:"collections"`
-	Series      []seriesSummaryDTO `json:"series"`
+	System         []shelfScopeDTO    `json:"system"`
+	Collections    []collectionDTO    `json:"collections"`
+	Series         []seriesSummaryDTO `json:"series"`
+	FavoritesCount int64              `json:"favoritesCount"`
 }
 
 type collectionBooksDTO struct {
@@ -154,6 +155,7 @@ func (h *LibraryHandlers) registerShelfRoutes(mux *http.ServeMux) {
 	mux.Handle("/api/v1/series", h.authenticated(http.HandlerFunc(h.handleSeries)))
 	mux.Handle("/api/v1/authors", h.authenticated(http.HandlerFunc(h.handleAuthors)))
 	mux.Handle("/api/v1/books/{bookId}/collections", h.authenticated(http.HandlerFunc(h.handleBookCollections)))
+	mux.Handle("/api/v1/books/{bookId}/favorite", h.authenticated(http.HandlerFunc(h.handleBookFavorite)))
 }
 
 // ---------- 阅读会话 ----------
@@ -541,7 +543,7 @@ func (h *LibraryHandlers) handleShelves(w http.ResponseWriter, r *http.Request) 
 		seriesDTOs = append(seriesDTOs, seriesSummaryDTO{Name: item.Name, Count: item.Count})
 	}
 	writeLibraryData(w, http.StatusOK, shelvesDTO{
-		System: system, Collections: collectionDTOs, Series: seriesDTOs,
+		System: system, Collections: collectionDTOs, Series: seriesDTOs, FavoritesCount: counts.Favorites,
 	})
 }
 
@@ -679,7 +681,7 @@ func (h *LibraryHandlers) handleCollectionItem(w http.ResponseWriter, r *http.Re
 	suffix := strings.TrimPrefix(r.URL.Path, "/api/v1/collections/")
 	parts := strings.Split(suffix, "/")
 	if len(parts) == 0 || parts[0] == "" {
-		writeLibraryError(w, r, http.StatusNotFound, "not_found", "收藏不存在", nil)
+		writeLibraryError(w, r, http.StatusNotFound, "not_found", "书架不存在", nil)
 		return
 	}
 	collectionID := parts[0]
@@ -710,14 +712,14 @@ func (h *LibraryHandlers) handleCollectionItem(w http.ResponseWriter, r *http.Re
 			h.putCollectionBooks(w, r, collectionID)
 		})).ServeHTTP(w, r)
 	default:
-		writeLibraryError(w, r, http.StatusNotFound, "not_found", "收藏不存在", nil)
+		writeLibraryError(w, r, http.StatusNotFound, "not_found", "书架不存在", nil)
 	}
 }
 
 func (h *LibraryHandlers) getCollection(w http.ResponseWriter, r *http.Request, collectionID string) {
 	item, err := h.store.GetCollection(r.Context(), collectionID)
 	if errors.Is(err, store.ErrCollectionNotFound) {
-		writeLibraryError(w, r, http.StatusNotFound, "not_found", "收藏不存在", nil)
+		writeLibraryError(w, r, http.StatusNotFound, "not_found", "书架不存在", nil)
 		return
 	}
 	if err != nil {
@@ -796,7 +798,7 @@ func (h *LibraryHandlers) updateCollection(w http.ResponseWriter, r *http.Reques
 	}
 	item, err := h.store.UpdateCollection(r.Context(), params)
 	if errors.Is(err, store.ErrCollectionNotFound) {
-		writeLibraryError(w, r, http.StatusNotFound, "not_found", "收藏不存在", nil)
+		writeLibraryError(w, r, http.StatusNotFound, "not_found", "书架不存在", nil)
 		return
 	}
 	if errors.Is(err, store.ErrCollectionInvalid) {
@@ -813,7 +815,7 @@ func (h *LibraryHandlers) updateCollection(w http.ResponseWriter, r *http.Reques
 func (h *LibraryHandlers) deleteCollection(w http.ResponseWriter, r *http.Request, collectionID string) {
 	err := h.store.DeleteCollection(r.Context(), collectionID)
 	if errors.Is(err, store.ErrCollectionNotFound) {
-		writeLibraryError(w, r, http.StatusNotFound, "not_found", "收藏不存在", nil)
+		writeLibraryError(w, r, http.StatusNotFound, "not_found", "书架不存在", nil)
 		return
 	}
 	if err != nil {
@@ -844,7 +846,7 @@ func (h *LibraryHandlers) putCollectionBooks(w http.ResponseWriter, r *http.Requ
 		Add: request.Add, Remove: request.Remove, Order: request.Order, Now: h.now(),
 	})
 	if errors.Is(err, store.ErrCollectionNotFound) {
-		writeLibraryError(w, r, http.StatusNotFound, "not_found", "收藏不存在", nil)
+		writeLibraryError(w, r, http.StatusNotFound, "not_found", "书架不存在", nil)
 		return
 	}
 	if errors.Is(err, store.ErrBookNotFound) {
@@ -916,7 +918,7 @@ func (h *LibraryHandlers) putBookCollections(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if errors.Is(err, store.ErrCollectionNotFound) {
-		writeLibraryError(w, r, http.StatusNotFound, "not_found", "收藏不存在", nil)
+		writeLibraryError(w, r, http.StatusNotFound, "not_found", "书架不存在", nil)
 		return
 	}
 	if err != nil {
@@ -1002,7 +1004,7 @@ func writeStrictDecodeError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func writeCollectionValidationError(w http.ResponseWriter, r *http.Request, err error) {
-	writeLibraryError(w, r, http.StatusUnprocessableEntity, "invalid_request", "收藏字段无效", nil)
+	writeLibraryError(w, r, http.StatusUnprocessableEntity, "invalid_request", "书架字段无效", nil)
 }
 
 func isValidSeriesName(name string) bool {

@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { pdfRangeKey } from "../src/features/reader/cache/resource-key"
+import { closeAfterPdfChunkWrites, pdfChunkWriteBehind } from "../src/features/reader/cache/pdf-write-behind"
 import {
   PdfChunkWriteBehind,
   PDF_WRITE_BEHIND_LIMIT,
   PdfLoadError,
+  HttpPdfRangeTransport,
+  fetchInitialRange,
   loadPdfChunk,
 } from "../src/features/reader/pdf/range"
 import { PdfOpenWatchdog } from "../src/features/reader/pdf/open-watchdog"
@@ -45,6 +48,38 @@ afterEach(() => {
 })
 
 describe("PDF 持久化 write-behind", () => {
+  it("离开阅读器时排空已收到的分块，拒绝迟到入队，再关闭缓存", async () => {
+    const generation = deferred<number>()
+    const write = vi.fn(async () => ({ stored: true }))
+    const close = vi.fn()
+    const persistent = { writePdfChunk: write, close } as unknown as ReaderCacheRuntime["persistent"]
+    const queue = pdfChunkWriteBehind(persistent)
+    expect(queue.enqueue({ ...chunkInput(), generation: generation.promise })).toBe(true)
+
+    closeAfterPdfChunkWrites(persistent)
+    expect(close).not.toHaveBeenCalled()
+    expect(queue.enqueue(chunkInput(64, 127))).toBe(false)
+    generation.resolve(1)
+    await queue.idle()
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it("缓慢写入的关闭收尾有时间上限", async () => {
+    vi.useFakeTimers()
+    const pending = deferred<{ stored: boolean }>()
+    const close = vi.fn()
+    const persistent = { writePdfChunk: () => pending.promise, close } as unknown as ReaderCacheRuntime["persistent"]
+    const queue = pdfChunkWriteBehind(persistent)
+    queue.enqueue(chunkInput())
+    closeAfterPdfChunkWrites(persistent)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(close).toHaveBeenCalledTimes(1)
+    pending.resolve({ stored: true })
+    await queue.idle()
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
   it("入队后立即返回，不等待慢 IndexedDB 写入", async () => {
     const pending = deferred<{ stored: boolean }>()
     const persistent = {
@@ -232,6 +267,98 @@ describe("PDF 首块读取不被持久化阻塞", () => {
   })
 })
 
+describe("已缓存 PDF 首块的授权与版本校验", () => {
+  const etag = `"${FILE_VERSION}"`
+  const length = 64
+
+  function setup(cached = true) {
+    const bytes = new Uint8Array(length).fill(7)
+    const persistent = {
+      readPdfChunk: vi.fn(async () => cached ? {
+        bytes, totalBytes: length, contentType: "application/pdf", etag,
+      } : null),
+      writePdfChunk: vi.fn(async () => ({ stored: true })),
+      currentGeneration: vi.fn(async () => 0),
+    }
+    const recordCacheHit = vi.fn()
+    const cache = {
+      bookId: BOOK_ID,
+      fileVersion: FILE_VERSION,
+      persistent,
+      memory: { get: () => null, set: vi.fn() },
+      scheduler: {
+        recordCacheHit,
+        request: (_: unknown, load: (signal: AbortSignal) => Promise<unknown>) =>
+          load(new AbortController().signal),
+      },
+    } as unknown as ReaderCacheRuntime
+    const fetchImpl = vi.fn<typeof fetch>()
+    const open = () => fetchInitialRange("/content", length, {
+      signal: new AbortController().signal, fetchImpl, cache,
+    })
+    return { bytes, cache, fetchImpl, open, persistent, recordCacheHit }
+  }
+
+  function rangeResponse(fill = 17) {
+    return new Response(new Uint8Array(length).fill(fill), {
+      status: 206,
+      headers: { "Content-Type": "application/pdf", "Content-Range": "bytes 0-63/64", ETag: etag },
+    })
+  }
+
+  it("在线重开校验强 ETag 和长度后无需传回 PDF 正文", async () => {
+    const fixture = setup()
+    fixture.fetchImpl.mockResolvedValue(new Response(null, {
+      headers: { "Content-Type": "application/pdf", "Content-Length": String(length), ETag: etag },
+    }))
+    expect((await fixture.open()).data).toEqual(fixture.bytes)
+    expect(fixture.fetchImpl).toHaveBeenCalledTimes(1)
+    expect(fixture.fetchImpl.mock.calls[0][1]).toMatchObject({
+      method: "HEAD", credentials: "include", cache: "no-store",
+    })
+    expect(fixture.recordCacheHit).toHaveBeenCalledWith(rangeKey(0, 63), "L3")
+  })
+
+  it.each([
+    [401, "unauthenticated"], [403, "forbidden"], [404, "not_found"], [409, "file_version_conflict"],
+  ])("HEAD %i 原样走错误流程", async (status, code) => {
+    const fixture = setup()
+    fixture.fetchImpl.mockResolvedValue(new Response(null, { status }))
+    await expect(fixture.open()).rejects.toMatchObject({ code, status })
+    expect(fixture.fetchImpl).toHaveBeenCalledTimes(1)
+    expect(fixture.recordCacheHit).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, `W/${etag}`, '"other-version"'])("HEAD 的 ETag %s 无法校验时改读真实 206", async (headETag) => {
+    const fixture = setup()
+    const headers = new Headers({ "Content-Length": String(length) })
+    if (headETag !== undefined) headers.set("ETag", headETag)
+    fixture.fetchImpl
+      .mockResolvedValueOnce(new Response(null, { headers }))
+      .mockResolvedValueOnce(rangeResponse())
+    expect((await fixture.open()).data[0]).toBe(17)
+    expect(fixture.fetchImpl.mock.calls.map(([, options]) => options?.method)).toEqual(["HEAD", "GET"])
+    expect(fixture.recordCacheHit).not.toHaveBeenCalled()
+  })
+
+  it("服务器无法连接时可读取同版本旧块", async () => {
+    const fixture = setup()
+    fixture.fetchImpl.mockRejectedValue(new TypeError("network unavailable"))
+    expect((await fixture.open()).data).toEqual(fixture.bytes)
+    expect(fixture.fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it("冷开直接 Range，持久化配额不足也不阻塞读取", async () => {
+    const fixture = setup(false)
+    fixture.persistent.writePdfChunk.mockRejectedValue(new DOMException("quota", "QuotaExceededError"))
+    fixture.fetchImpl.mockImplementation(async () => rangeResponse())
+    expect((await fixture.open()).data[0]).toBe(17)
+    await pdfChunkWriteBehind(fixture.cache.persistent).idle()
+    expect((await fixture.open()).data[0]).toBe(17)
+    expect(fixture.fetchImpl.mock.calls.map(([, options]) => options?.method)).toEqual(["GET", "GET"])
+  })
+})
+
 describe("PDF 打开看门狗", () => {
   it("绝对上限到期后拒绝并触发取消", async () => {
     vi.useFakeTimers()
@@ -290,5 +417,50 @@ describe("PDF 打开看门狗", () => {
     await expect(watchdog.wait(Promise.resolve("ok"))).resolves.toBe("ok")
     await vi.advanceTimersByTimeAsync(10_000)
     expect(onTimeout).not.toHaveBeenCalled()
+  })
+})
+
+describe("PDF 已打开后的字节范围恢复", () => {
+  it("PDF.js 的首块传输不转移缓存持有的字节", () => {
+    const initial = new Uint8Array([4, 5, 6])
+    const transport = new HttpPdfRangeTransport(new URL("https://example.test/content"), {
+      length: 3, initialData: initial, signal: new AbortController().signal,
+      onRequest: vi.fn(), onError: vi.fn(),
+    })
+    expect(transport.initialData).toEqual(initial)
+    expect(transport.initialData?.buffer).not.toBe(initial.buffer)
+  })
+
+  function rangeTransport(fetchImpl: typeof fetch) {
+    const onError = vi.fn()
+    const transport = new HttpPdfRangeTransport(new URL("https://example.test/content"), {
+      length: 1024, initialData: new Uint8Array(64), signal: new AbortController().signal,
+      fetchImpl, onRequest: vi.fn(), onError,
+    })
+    const onData = vi.spyOn(transport, "onDataRange").mockImplementation(() => {})
+    return { transport, onData, onError }
+  }
+
+  it("同一范围遇一次 503 后返回完整数据，相同的在途请求合并", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(64), {
+        status: 206, headers: { "Content-Range": "bytes 64-127/1024", "Content-Type": "application/pdf" },
+      }))
+    const { transport, onData, onError } = rangeTransport(fetchImpl)
+    transport.requestDataRange(64, 128)
+    transport.requestDataRange(64, 128)
+    await vi.waitFor(() => expect(onData).toHaveBeenCalledWith(64, new Uint8Array(64)))
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it.each([[503, 2], [403, 1]])("HTTP %i 耗尽后显式上报且不交付空块", async (status, attempts) => {
+    const fetchImpl = vi.fn(async () => new Response(null, { status }))
+    const { transport, onData, onError } = rangeTransport(fetchImpl)
+    transport.requestDataRange(64, 128)
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1))
+    expect(fetchImpl).toHaveBeenCalledTimes(attempts)
+    expect(onData).not.toHaveBeenCalled()
   })
 })

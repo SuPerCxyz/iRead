@@ -1,5 +1,7 @@
 import { ApiError } from "@/lib/api"
 
+import { BOOK_FORMAT_NAMES } from "./formats"
+
 export interface ErrorDescriptor {
   status?: number
   code: string
@@ -83,7 +85,7 @@ export function describeError(
     return "文件超过 1 GiB，无法上传。"
   }
   if (status === 415 || code === "unsupported_media_type") {
-    return "不支持该文件类型，仅支持 EPUB、PDF、CBZ、CBR。"
+    return `请上传 ${BOOK_FORMAT_NAMES} 文件。`
   }
   if (status === 422 || code === "invalid_file") {
     if (error.reason !== undefined && INVALID_FILE_REASONS[error.reason]) {

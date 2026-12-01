@@ -3,15 +3,21 @@ import {
   minimal2023Preset,
 } from "@vite-pwa/assets-generator/config"
 
+const iconBackground = "#f7f1e7"
+
 const preset = {
   ...minimal2023Preset,
+  png: { quality: undefined, palette: false },
   maskable: {
     ...minimal2023Preset.maskable,
-    resizeOptions: { background: "#0a0a0a" },
+    // 图案方框完整落在中心半径为图标尺寸 40% 的安全圆内。
+    padding: 0.44,
+    resizeOptions: { background: iconBackground },
   },
   apple: {
     ...minimal2023Preset.apple,
-    resizeOptions: { background: "#0a0a0a" },
+    padding: 0.16,
+    resizeOptions: { background: iconBackground },
   },
 }
 

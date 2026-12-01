@@ -1,7 +1,12 @@
 import { Info } from "lucide-react"
+import { Link } from "react-router-dom"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Separator } from "@/components/ui/separator"
+import { Button } from "@/components/ui/button"
+import { OfflineDownloadUsage } from "@/features/offline/download-usage"
+import { useOfflineCatalog } from "@/features/offline/downloads"
+import { DOWNLOADED_BOOKS_PATH } from "@/features/offline/routes"
 
 import { BrowserCacheSection } from "./browser-cache-section"
 import { OFFLINE_SCOPE_NOTE } from "./model"
@@ -11,10 +16,10 @@ import { ServerCacheSection } from "./server-cache-section"
 /**
  * 设置页“缓存与 PWA”分组。
  *
- * 服务端派生缓存、浏览器阅读缓存与应用外壳缓存分开展示：三类数据的
- * 精确性、清理边界和离线承诺不同，不能合并成一个“清除全部数据”按钮。
+ * 服务端派生缓存、自动阅读缓存、手动下载与应用外壳各自显示用量。
  */
 export function CachePwaSettings() {
+  const offline = useOfflineCatalog()
   return (
     <div className="iread-cache-panel">
       <Alert>
@@ -22,7 +27,7 @@ export function CachePwaSettings() {
         <AlertTitle>缓存边界</AlertTitle>
         <AlertDescription>
           <p>
-            服务端封面/漫画页缓存与浏览器阅读内容缓存都可以按需重建；原件、阅读进度、书签、阅读偏好和全局设置不在清理范围内。
+            管理封面、漫画页、文档预览和浏览器阅读内容的缓存。
           </p>
           <p>{OFFLINE_SCOPE_NOTE}</p>
         </AlertDescription>
@@ -31,6 +36,14 @@ export function CachePwaSettings() {
       <ServerCacheSection />
       <Separator />
       <BrowserCacheSection />
+      <Separator />
+      <section className="iread-settings-section iread-cache-section" aria-labelledby="cache-offline-download-title">
+        <div className="iread-cache-section__header">
+          <h2 className="iread-settings-section__title" id="cache-offline-download-title">本机手动下载</h2>
+          <Button asChild size="sm" variant="outline"><Link to={DOWNLOADED_BOOKS_PATH}>管理已下载</Link></Button>
+        </div>
+        <OfflineDownloadUsage catalog={offline} />
+      </section>
       <Separator />
       <PwaSettingsSection />
     </div>

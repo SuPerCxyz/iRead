@@ -1,4 +1,4 @@
-import { BookOpen, Info } from "lucide-react"
+import { Info } from "lucide-react"
 import {
   useEffect,
   useRef,
@@ -32,6 +32,8 @@ interface AuthScreenProps {
   setupTokenRequired: boolean
   onSetup: (password: string, setupToken?: string) => Promise<void>
   onLogin: (password: string) => Promise<void>
+  onOIDC?: () => Promise<void>
+  oidcCallbackFailed?: boolean
 }
 
 interface FormError {
@@ -111,15 +113,18 @@ function describeAuthError(
 export function AuthScreen({
   mode,
   notice,
-  busy,
+  busy: passwordBusy,
   setupTokenRequired,
   onSetup,
   onLogin,
+  onOIDC,
+  oidcCallbackFailed,
 }: AuthScreenProps) {
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
   const [setupToken, setSetupToken] = useState("")
   const [error, setError] = useState<FormError | null>(null)
+  const [oidcPending, setOIDCPending] = useState(false)
   const submittingRef = useRef(false)
   const passwordRef = useRef<HTMLInputElement>(null)
   const confirmRef = useRef<HTMLInputElement>(null)
@@ -127,6 +132,8 @@ export function AuthScreen({
   const summaryRef = useRef<HTMLParagraphElement>(null)
 
   const isSetup = mode === "setup"
+  const busy = passwordBusy || oidcPending
+  const oidcAvailable = !isSetup && onOIDC !== undefined
   const showSetupToken = isSetup && setupTokenRequired
   const passwordError = error?.field === "password" ? error.message : null
   const confirmError = error?.field === "confirm" ? error.message : null
@@ -205,6 +212,24 @@ export function AuthScreen({
     }
   }
 
+  const handleOIDC = async () => {
+    if (!onOIDC || busy || submittingRef.current) return
+    submittingRef.current = true
+    setError(null)
+    setOIDCPending(true)
+    try {
+      await onOIDC()
+    } catch {
+      setError({
+        message: "暂时无法开始 OIDC 登录。请重试或使用密码登录。",
+        summary: true,
+      })
+    } finally {
+      submittingRef.current = false
+      setOIDCPending(false)
+    }
+  }
+
   const passwordDescription =
     error?.field === "password" ? "auth-password-error" : undefined
   const confirmDescription =
@@ -234,7 +259,7 @@ export function AuthScreen({
     <div className="iread-auth">
       <div className="iread-auth__card">
         <div className="iread-auth__brand">
-          <BookOpen aria-hidden="true" />
+          <img src="/pwa-64x64.png" alt="" width={24} height={24} />
           <span>iRead</span>
         </div>
 
@@ -245,7 +270,9 @@ export function AuthScreen({
           <p className="iread-auth__description">
             {isSetup
               ? "首次使用需要设置唯一的管理员密码。密码只保存在本机服务。"
-              : "输入管理员密码以继续访问你的书库。"}
+              : oidcAvailable
+                ? "使用管理员密码或 OIDC 登录以访问你的书库。"
+                : "输入管理员密码以继续访问你的书库。"}
           </p>
         </div>
 
@@ -254,6 +281,12 @@ export function AuthScreen({
             {notice}
           </p>
         )}
+
+        {!isSetup && oidcCallbackFailed && !oidcPending && error === null ? (
+          <p className="iread-auth__error" role="alert">
+            OIDC 登录未完成。请重试或使用密码登录。
+          </p>
+        ) : null}
 
         <form
           className="iread-auth__form"
@@ -374,7 +407,7 @@ export function AuthScreen({
             type="submit"
             disabled={busy}
           >
-            {busy
+            {passwordBusy
               ? isSetup
                 ? "正在初始化"
                 : "正在登录"
@@ -383,6 +416,18 @@ export function AuthScreen({
                 : "登录"}
           </Button>
         </form>
+
+        {oidcAvailable ? (
+          <Button
+            className="iread-auth__submit"
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => { void handleOIDC() }}
+          >
+            {oidcPending ? "正在打开身份提供方" : "使用 OIDC 登录"}
+          </Button>
+        ) : null}
 
         <p className="iread-auth__meta">
           {isSetup
@@ -434,7 +479,7 @@ export function AuthErrorScreen({
     <div className="iread-auth">
       <div className="iread-auth__card">
         <div className="iread-auth__brand">
-          <BookOpen aria-hidden="true" />
+          <img src="/pwa-64x64.png" alt="" width={24} height={24} />
           <span>iRead</span>
         </div>
         <div className="iread-auth__header">

@@ -4,9 +4,9 @@
 
 ## 2026-11-10 阅读器修订
 
-本轮已授权代码实施与隔离浏览器验证，原“本轮只文档”仅属于设计阶段。默认官方皮肤不变；阅读面板编辑即时预览、默认本书自动保存，本机草稿持久化后串行CAS。保留“立即保存本书/重试”“设为全局默认”“恢复本书默认”；本书自动成功仍保留本次改动字段以便显式设全局，绝不自动写全局。PDF搜索提供命中身份、当前/总数、前后/Enter/Shift+Enter与滚入可见区，关闭/换词取消旧任务。正文真实iframe内键盘/轻触须与链接、输入、选区和滚动协调，不放宽书内脚本权限。对应验收见tasks阶段8。
+本轮已授权代码实施与隔离浏览器验证，原“本轮只文档”仅属于设计阶段。默认官方皮肤不变；阅读面板编辑即时预览、默认本书自动保存，本机草稿持久化后串行CAS。面板底部提供“设为全局默认”和“恢复本书默认”。同步出现写入失败时，在提示旁提供“重新同步”。本书自动保存成功后，仍可将本次改动显式设为全局。PDF搜索提供命中身份、当前/总数、前后/Enter/Shift+Enter与滚入可见区，关闭/换词取消旧任务。正文真实iframe内键盘/轻触须与链接、输入、选区和滚动协调，不放宽书内脚本权限。对应验收见tasks阶段8。
 
-当前实现的阅读Slider在reader私有适配器通过官方Root ref与layout effect给实际单Thumb绑定已有label，首渲染/StrictMode重挂/值变化均保持可访问名；不修改官方Slider、模板清单、视觉class或守卫。短视口设置以单ScrollArea容纳字段和操作，自动保存状态在滚动区外可见；面板关闭由官方CloseAutoFocus生命周期恢复触发点，搜索快捷键不抢输入。
+当前实现的阅读Slider在reader私有适配器通过官方Root ref与layout effect给实际单Thumb绑定已有label，首渲染/StrictMode重挂/值变化均保持可访问名；不修改官方Slider、模板清单、视觉class或守卫。短视口设置以单ScrollArea容纳字段和操作，内容在滚动轨道一侧预留间距，自动保存状态在滚动区外可见；面板关闭由官方CloseAutoFocus生命周期恢复触发点，搜索快捷键不抢输入。
 
 ## 1. 已确认范围与模板基线
 
@@ -51,16 +51,18 @@ EPUB出版方CSS在隔离内容环境使用，PDF.js必要文字/注释层样式
 
 | 区域 | 官方组件与iRead内容 | 行为 |
 |---|---|---|
-| SidebarHeader | SidebarMenuButton/文本`iRead`、Lucide BookOpen | 回首页；替换TeamSwitcher，只有一个书库，不做团队切换 |
-| SidebarContent | SidebarGroup/Menu/Button | 主页`/`、书库`/library`、设置`/settings`；当前项aria-current；最近阅读只显示真实记录 |
+| SidebarHeader | SidebarMenuButton、品牌图标与 `iRead` 文字 | 回首页。展开时图标为 32px，侧栏收起时使用图标入口。 |
+| SidebarContent | SidebarGroup/Menu/Button | 主页`/`、书库`/library`、书摘`/excerpts`、设置`/settings`；当前项aria-current；最近阅读只显示真实记录；收起时图标可点击 |
 | SidebarFooter | 官方DropdownMenu/SidebarMenuButton | 单管理员状态、设置、退出登录；无演示邮箱/头像/订阅 |
-| 主区顶栏 | SidebarTrigger、Separator、Breadcrumb | 首页/书库/书名/设置层级；搜索Input跳书库q参数，上传Button打开真实上传Dialog/Drawer |
-| 手机底栏 | nav语义+同源SidebarMenuButton/asChild路由链接 | 主页/书库/设置；选中态复用官方样式，不假用Tabs角色代替页面导航 |
-| 主区 | SidebarInset中的业务内容区域 | 仅用官方组件组合；阅读路由另见第8节，不留常驻外层栏 |
+| 主区顶栏 | SidebarTrigger、Separator、Breadcrumb | 首页/书库/书名/书摘/设置层级；搜索Input跳书库q参数，上传Button打开真实上传Dialog/Drawer |
+| 手机底栏 | nav语义+同源SidebarMenuButton/asChild路由链接 | 主页/书库/书摘/设置；选中态复用官方样式，不假用Tabs角色代替页面导航 |
+| 主区 | SidebarInset中的业务内容区域 | 仅用官方组件组合；首页、书库、书摘、详情和设置共享页面边距、内容外缘、移动底栏留白；阅读路由另见第8节，不留常驻外层栏 |
 
-桌面沿用sidebar07的可折叠图标侧栏；不强行改为另一个Sidebar variant。平板仍使用同一已核验移动分界，分界以上沿用可折叠侧栏、按可用空间换行；不另创平板断点。手机用官方Sidebar Sheet和底栏，筛选/上传/阅读设置优先底部Drawer；不把整套桌面控件挤成一行。长标题换行/截断配可访问全名，书架手机通常2–3列、较宽视口自适应；列数属于业务书架密度，默认与可选范围见第10节，不改组件皮肤。
+桌面沿用 sidebar07 的可折叠图标侧栏。手机使用 Sidebar Sheet 和底栏，上传与阅读设置优先使用底部 Drawer。书库的搜索与筛选在窄屏共用一个入口，次要操作可从菜单展开。长标题截断或换行时提供可访问全名，书架列数按第 10 节的密度规则自适应。
 
 所有页面使用动态视口和safe-area-inset；普通业务底栏不盖住内容或焦点，桌面阅读工具栏占布局，手机阅读工具栏按第8节悬浮在正文上方并保留安全区。保留浏览器缩放，尊重prefers-reduced-motion。图标统一Lucide，纯装饰隐藏于辅助技术；图标按钮有中文aria-label，触控有效区继承官方组件/可访问变体，不缩成无法点击的小图标。
+
+移动侧栏打开时，根画布、页面背景与抽屉顶部安全区使用当前主题的侧栏色，控件保留在安全区以内。关闭后恢复页面主题色和焦点。移动端常规文字按钮以默认下拉框的 36 像素为基准，保持既有图标、返回、分页、菜单触发和外观专用控件的尺寸。
 
 路由状态：搜索/筛选/排序进入URL；书库视图/密度在LibraryViewSettings；列表滚动、打开来源和焦点锚点按history条目保存。进入详情记录from地址/选中bookId，返回恢复同筛选和滚动；深链接没有来源则回书库。缓存数据立即显示、背景刷新不替换成全屏Skeleton。404使用Empty、回首页/书库按钮；API失败使用Alert+有效重试，不把错误显示成空库。
 
@@ -74,17 +76,17 @@ EPUB出版方CSS在隔离内容环境使用，PDF.js必要文字/注释层样式
 
 ## 5. 首页 `/`
 
-内容自上而下：轻量顶栏→继续阅读→最近添加→进入完整书库。继续阅读只在真实progress存在时用官方Card/AspectRatio/Badge/Progress/Button组合显示封面、标题、可选作者、百分比和“继续阅读”；不显示空统计卡、总字数或编造进度。未读过时用Empty：“从第一本书开始”，真实上传入口可用后显示“添加图书”，并有“查看书库”。
+首页最近阅读用官方封面和进度呈现最多三本真实阅读过的书。各书的封面和标题均直接进入阅读器，展示已保存进度和最后关闭日期时间。桌面另提供阅读按钮，移动端从封面或标题进入。没有关闭记录时显示「未记录」，只有关闭记录且无保存位置时可打开实际起点。空书库沿用上传和查看书库入口。
 
-数据：GET books按recent-read与recent-added读取有限结果，继续操作再GET该书progress/manifest后进入`/read/:id`恢复locator，不能只按百分比。最近添加用封面优先的官方AspectRatio+文本/Badge组合，不给每本额外套重Card。点击封面进详情，“继续阅读”直达阅读器。无封面时用官方Empty/BookOpen和真实标题，不生成假封面。
+最近阅读通过 `GET /api/v1/reading/recent` 读取，最近添加沿用现有列表。进入 `/read/:id` 后按已有进度与 manifest 恢复 locator。最近添加沿用封面卡，封面和书名均链接到详情，无封面时用占位和真实标题。
 
 状态：缓存已有内容保持可操作；初次加载局部Skeleton；无最近阅读隐藏对应卡；服务器错误局部Alert/重试；解析中显示真实Badge并链接详情；不可读显示原因不冒充继续按钮。手机将主操作保留在可触达位置，最近添加自适应封面网格；读取失败不导致底部导航消失。
 
 ## 6. 书库 `/library` 与上传
 
-区域：标题“书库”/真实结果数（未知不显示假数）→Input搜索、Select格式/阅读状态/排序、ToggleGroup网格/列表、上传Button→封面结果→Pagination或虚拟列表。桌面工具按可用宽度排列；手机搜索保留主区，筛选/排序进入官方Drawer，应用后显示有效筛选摘要及“清除筛选”。URL与contracts的q/format/readingState/sort/cursor/limit保持一致，改变筛选重置游标，不清掉已进行上传。
+桌面一行展示当前范围、真实结果数、搜索筛选和视图操作。关键字输入与筛选按钮共用 `SearchControl`，格式、阅读状态、排序和清除筛选位于同一面板。窄屏仍从该入口访问筛选，并通过菜单访问已下载、视图和返回操作。URL 保留 `q`、`format`、`readingState`、`sort`、`cursor` 和 `limit` 的语义，筛选变化重置游标。
 
-网格项使用AspectRatio、标题、可选作者、格式Badge、阅读中Progress；列表使用官方Item组件，同样的信息和入口。卡片显隐/比例/间距取LibraryViewSettings。封面点进详情，继续操作直达已读位置；嵌套操作不得让一次点击同时打开详情和阅读器。卡片/列表项提供“下载原件”操作，文件名使用显示书名+原扩展名；详情页提供下载与“编辑书名”。1000–3000本由分页/Virtual限制实际挂载，封面只请求受限缩略图。
+网格项使用AspectRatio、标题、可选作者、格式Badge、阅读中Progress；列表使用官方Item组件，同样的信息和入口。卡片显隐/比例/间距取LibraryViewSettings。封面和书名点进详情，继续操作直达已读位置；嵌套操作不得让一次点击同时打开详情和阅读器。卡片/列表项提供“下载原件”操作，文件名使用显示书名+原扩展名；详情页提供下载与“编辑书名”。1000–3000本由分页/Virtual限制实际挂载，封面只请求受限缩略图。
 
 空库显示“书库还没有图书”；有筛选但空结果显示“没有匹配的图书”及真实清除筛选；服务/权限错误不能显示前两种空态。（历史阶段1约定）阶段1图书服务未接入时明确“图书功能尚未接入”，不提供会假成功的上传/搜索/继续按钮；当前书库已接入，该未接入分支不适用。
 
@@ -103,13 +105,15 @@ EPUB出版方CSS在隔离内容环境使用，PDF.js必要文字/注释层样式
 
 ## 7. 详情 `/books/:id`
 
-Breadcrumb返回来源书库；主区用官方Card/AspectRatio/Item/Badge/Separator组合：真实封面、标题、作者/副标题、格式、原始文件名/大小、处理状态、最近位置摘要和主阅读操作；下载与编辑书名作为次级操作放在同一操作区。桌面图文并排，手机按封面→元数据→主操作顺序自然堆叠；不强制请求全书。
+共享顶栏的返回按钮沿用详情的历史来源。主区沿用真实封面、标题、作者、副标题、格式、文件信息、阅读状态。主阅读操作和唯一「更多」在封面下方，宽屏分为封面、正文信息和书籍信息，手机纵向排列。原件下载与编辑书名沿用「更多」中的调用。
+
+相关图书以固定宽度的小封面左对齐横排，保留书名和实际关系。单本沿用同一尺寸，空间不足时在行内横向滚动，点击可进入对应详情。
 
 ready显示“开始阅读”或“继续阅读”；indexing显示任务阶段/Progress，允许查看/取消符合契约的派生任务；error给真实原因和retryable时“重试整理”；unsupported说明原件已保留但当前不能阅读/DRM限制。取消索引后应显示可重试的error态，不能永久Loading；404用Empty+返回书库。版本/会话失配停止读取旧资源并提示重新载入，不能悄悄换一本书。
 
 详情页提供“下载原件”和“编辑书名”：下载走`GET/HEAD /books/{id}/download`，以真实显示书名+原扩展名给出文件名，不用阅读流冒充；编辑书名提交`PATCH /books/{id}`，成功后刷新标题、原始文件名与下载名，索引中返回409时提示稍后重试。不提供删除、格式转换或完整的提取元数据编辑器。返回需恢复筛选/滚动/焦点；从外部深链接进详情则返回书库。阅读前只查manifest/locator，不下载全书准备另一个确认弹窗。
 
-在线元数据补全是增值操作，不是阅读前置门禁：详情页可提供“补全信息”入口，调用`POST /books/{id}/metadata/refresh`后以真实`filledFields`提示哪些字段被补写；搜索候选走`GET /books/{id}/metadata/candidates?q=`，应用走`POST /books/{id}/metadata/apply`且只提交用户勾选的字段；用户未明确勾选“同时更新书名”时不得改显示书名。抓取失败、无网络、429/超时只显示“暂未获取到在线信息”，保留本地元数据与阅读入口，不能把书籍显示成错误态；已有字段显示为不可覆盖，UI不得提示会覆盖用户数据。外部元数据源与字段优先级在设置中管理，`authValue`输入只写不读，保存后只显示“已配置”，不回显明文。
+在线元数据补全是增值操作，不是阅读前置门禁：详情页可提供“补全信息”入口，调用`POST /books/{id}/metadata/refresh`后以真实`filledFields`提示哪些字段被补写；搜索候选走`GET /books/{id}/metadata/candidates?q=`，应用走`POST /books/{id}/metadata/apply`且只提交用户勾选的字段；用户未明确勾选“同时更新书名”时不得改显示书名。抓取失败、无网络、429/超时只显示“暂未获取到在线信息”，保留本地元数据与阅读入口，不能把书籍显示成错误态；已有字段显示为不可覆盖，UI不得提示会覆盖用户数据。外部元数据源在独立设置页管理，`authValue` 输入只写不读，保存后只显示“已配置”。
 
 ## 8. 沉浸阅读 `/read/:id`
 
@@ -131,15 +135,15 @@ ready显示“开始阅读”或“继续阅读”；indexing显示任务阶段/
 
 ## 9. 设置 `/settings` 与三级阅读偏好
 
-使用官方Tabs/Field/Label/Select/RadioGroup/ToggleGroup/Slider/Switch/Button/Alert/Separator组成“外观、书架、阅读默认、缓存与PWA”分组；手机Tabs可换为同源Select选择组，不挤压所有字段。主区只展示当前组，字段有单位、当前值/继承来源和有效错误。没有业务效果的未实施字段不伪装可操作。
+外观、书架、阅读默认、缓存与 PWA、元数据来源使用同一排设置导航链接，标明当前项，窄屏可以在行内横向滑动。主区展示对应路由的设置内容，字段有单位、当前值/继承来源和有效错误。没有业务效果的未实施字段不伪装可操作。
 
 外观：系统/浅色/深色、官方theme映射、强调色和密度、页面宽度/导航紧凑度；即时预览不导航、不刷新、不丢滚动。书架：网格/列表、密度、显示作者/阅读百分比/格式/副标题、封面比例/圆角/卡距。阅读默认：按EPUB/PDF/漫画能力分别编辑，不把不支持字段硬塞给所有格式。缓存与PWA：分开显示浏览器/服务端可测用量及估算标识、“清理阅读缓存”、安装说明、更新状态；不出现任意原件数据删除功能。
 
 阅读器内设置面板提供“仅此书”“设为所有书籍默认值”“恢复此书默认设置”；每字段旁以官方Badge/说明标出“内置/全局/本书覆盖”。稀疏overrides、空对象恢复、全局revision与GET/PUT包络严格按contracts第8节；不能把effectiveValues复制回本书或将改本书写成改全局。设全局只写选择的字段，不隐式删除别书覆盖。
 
-保存反馈统一为“正在保存/已保存/已保存在本机，等待同步/未能写入本机/设置已在另一处更新”。本地预览立即生效，防抖串行保存；冲突409用Alert/AlertDialog给“载入服务器设置”与“保留本机选择并重新保存”，显示影响范围，不无限自动重试。关闭面板保留有效本地选择与待同步队列；放弃本地更改是显式操作。清理缓存前用AlertDialog说明只删可重建阅读缓存，成功重查用量，部分失败有范围/重试，再打开书可重建且原件/定位/偏好不变。
+主设置页的外观与书库视图即时应用并防抖自动保存。全局阅读默认保留显式保存按钮，草稿标记占用固定空间。普通保存状态留给辅助技术。真实读写失败和离线说明位于页面右下，窄屏避开底部导航。版本冲突提供载入服务器值和保留本机后重新保存的选择。关闭本书阅读设置面板时保留有效本地选择与待同步队列。清理缓存前用AlertDialog说明只删可重建阅读缓存，成功重查用量，部分失败有范围/重试，再打开书可重建且原件/定位/偏好不变。
 
-PWA更新使用官方Alert/通知提示，阅读时只有“退出阅读后更新/稍后”路径，不自动刷新；离开阅读且待保存已处理后可“立即更新”。安装说明分别说明iOS添加主屏幕与Android安装，不能显示并未可用的浏览器安装按钮；离线仅承诺Shell及有限已缓存内容。
+PWA 更新使用现有通知提示。阅读时可延后更新，退出且待保存已处理后可以立即更新。安装说明按 iOS 主屏幕和 Android 安装入口区分。已授权的完整离线书从已下载入口查看。
 
 ## 10. 用户可调参数与默认来源
 
@@ -147,7 +151,7 @@ PWA更新使用官方Alert/通知提示，阅读时只有“退出阅读后更�
 
 | 字段/格式 | 控件、单位与允许范围 | 默认/恢复 |
 |---|---|---|
-| themeMode/lightPreset/darkPreset | themeMode=system/light/dark；lightPreset=template/paper/white，darkPreset=template/gray/midnight；联动规则见表后 | 初始system+两个template，解析为官方neutral.light/dark，不另创造主题 |
+| themeMode/lightPreset/darkPreset | themeMode=system/light/dark；浅色保留template/paper/white，深色保留template/gray/midnight；两侧均可取rice/sage/ink | 初始system+两个template，解析为官方neutral.light/dark |
 | accent | 官方preset id或通过对比度验证的用户sRGB颜色；文本/操作对比度不合格不应用，字段显示错误 | 官方primary/ring等对应token；恢复移除用户覆盖 |
 | density/contentWidth | compact/standard/relaxed映射现有官方sm/default/lg与间距token；宽度auto或用户百分比50–100%且不超视口 | standard使用原模板；不重新定义一套spacing值 |
 | library | grid/list；列数auto或2–8，手机限制2–3；作者/百分比/格式/副标题为布尔 | auto按视口/容器；不改底层官方组件 |
@@ -191,3 +195,100 @@ Dialog/Sheet/Drawer有标题/说明、初始焦点、焦点约束、Esc/关闭�
 | 模板/样式 | 与固定源的组件/默认计算样式一致，只有业务内容替换和用户显式偏好不同；全部应用自有样式只在唯一文件，保留可访问性 |
 
 （历史文档验收记录）当时仅检查这份设计与spec/contracts/tasks/模板来源的一致性、覆盖与可执行交接，以及OpenSpec strict和独立文档审查；当时未运行应用、未生成预览，不能将文档通过描述为以上浏览器/真机/性能路径已经通过。当前阶段1–8代码已实现并有独立 E2E 记录；本节不替代实际浏览器/真机/性能验收。
+
+## 共用阅读页
+
+顶栏提供返回、书名、目录与书签组合入口和设置，底栏保留上一页、当前位置及下一页。窄屏将格式操作放入可以滚动的更多菜单；切换到宽屏后工具栏可恢复。加载、失败和重试在正文区域就地反馈。关闭或取消面板回到触发按钮；从目录、书签或跳页完成定位时，焦点可转入正文。
+
+阶段 25 在外观显示米纸、雾绿、夜蓝的书页和侧栏小样。米纸偏暖象牙和低饱和棕色，雾绿使用灰绿，夜蓝使用偏灰的蓝色。分层使用背景和明度，强调色标记可操作、选中与键盘焦点。点选小样同时写入浅深预设并沿用现行模式，首屏与持久化共用现有设置。EPUB 可单独选这三套主题，按照当前明暗解析其颜色；PDF 和漫画仅适配页外背景和控件。新配色集中于 `iread.css`。
+
+阶段 26 缺图时按图书 ID 固定选择米色圆弧、墨绿错位色块、藏蓝斜切色带或酒红半圆拼块。书名位于左上，图案在下方。英文尽量按整词换行，超长词可断行。小图缩减图案区和可见行数，并保留完整标题提示。实际封面优先，书名修改后即时更新。参考开源阅读器的书名排版与封面构图。[BookOrbit](https://github.com/bookorbit/bookorbit/blob/54cba36e0914f307e2c9d82571d04e626f1586e1/client/src/features/book/lib/placeholder/styles/bauhaus.ts) · [Calibre](https://github.com/kovidgoyal/calibre/blob/master/manual/metadata.rst#all-about-covers) · [Readest](https://github.com/readest/readest/blob/main/apps/readest-app/DESIGN.md)
+
+「设置 → 阅读默认」提供自定义字体管理与样张预览。上传后，同实例的重排 EPUB 字体下拉菜单可以选择该字体。阅读中预览字体、按本书保存、设为全局或恢复默认分别沿用已有操作。
+
+## 11. 搜索、选区、书摘与详情分布
+
+共享搜索面板按 EPUB 章节展示渐进结果，阅读工具栏提供返回跳转原处。正文真实选区出现复制、高亮、翻译和收藏，并与触摸选择手柄、滚动和翻页协调。目录面板增加标注页签，书摘作为桌面和手机导航入口，可筛书、撤销收藏、查看原件版本失效和回原文。详情在继续阅读附近展示只读已读分布横条。聚焦、悬停和触摸提供同样的章/节或页码提示。沿用现有官方组件和单一 CSS。
+
+## 12. 书库入口与收藏
+
+“书库”下按相同顺序展示书架、智能书架、系列和收藏。智能书架和系列默认收起，手动开合在本机保存。书架分组右侧用带加号的文件夹图标打开创建窗口，并提供可访问名称，创建成功后可以再次单独创建。创建、改名、删除、空态及错误使用一致的书架术语。书籍归属多选界面预选当前书架，用户主动保存后更新列表和数量。部分写入失败时显示已更新和待重试的数量，保留选择并允许重试未完成项。卡片、列表、详情的整书收藏操作使用可访问的选中状态与失败反馈。收藏选择返回既有书库列表区域，沿用筛选、排序和分页。移动端复用现有选择面板和安全区。
+
+## 13. 阅读器层级目录
+
+有子项的目录行左侧以标题和箭头共同组成可聚焦的展开按钮，并通过 `aria-expanded` 表达状态。父项有定位或安全外链时在右侧显示有名称的独立操作。纯分组的标题与箭头可展开，叶子标题直接打开目标。当前项使用 `aria-current`，打开面板时自动露出祖先并在当前滚动区内可见。窄屏目录限制视觉缩进并允许长标题换行。保留桌面 Sheet、手机 Drawer、书签和标注页签以及原有提示。
+
+## 14. 书籍管理菜单
+
+书库卡片、列表和详情各有一个「更多」，提供管理书架、收藏切换、修改书名、手动编辑、刷新元数据和下载原件。书库卡片与列表的书名、封面和菜单中的「查看详细信息」进入同一详情，并记录原书库来源。详情的同一菜单提供实际适用的整理命令，开始/继续阅读是独立主操作，所属书架仅显示名称。
+
+点击刷新才查询在线源。操作有忙态，固定提示区显示补全字段、无结果或实际失败。手动编辑使用预填值，保存时只发送改动字段，保留表单的错误和重试。使用现有官方控件、Radix 菜单和唯一业务样式文件，鼠标、触控、键盘都可打开和选择菜单。
+
+## 15. 元数据来源设置
+
+设置导航同排提供「元数据来源」，书籍「更多」中在「刷新元数据」旁提供「元数据来源设置」。独立页面显示「首页 / 设置 / 元数据来源」及同一设置导航，并标明当前分组。返回书库、详情或打开配置前的设置分组时恢复来源和实际滚动，直接打开时返回设置。
+
+内置区列出部署实际启用的源。自定义区按现有优先顺序排列，提供新建、编辑、启停及删除确认。在编辑中仅显示认证配置状态，从空输入开始，同地址同认证头时留空保留，换地址或认证头时明确更新或清除。页面沿用官方表单、对话框、空态和错误反馈，窄屏可操作长地址与行按钮。
+
+## 16. 书籍操作反馈与滚动位置
+
+书库和详情在固定角落显示刷新进行中及结果、改名、手动编辑、归架和收藏等书籍操作反馈。提示可关闭，移动端位于底部导航及安全区之上，菜单与对话框仍可操作。未获得新数据时保留已有内容；后台读取失败的重试放在固定区。启用的标题、作者、副标题使用现有显示行数，空值也预留对应行。真实结果变化时保留可见且仍存在的书籍相对位置。
+
+## 17. 首页最近阅读
+
+独立区块位于阅读统计上方，桌面三列，手机纵向排列。按实际最近活动倒序展示至多三本，记录不足时按实际数量布局。每本显示封面、书名、已保存进度、以设备时区显示的最后关闭日期时间，以及可操作的阅读和详情入口。加载、错误和重试只影响对应区块。已有进度但无关闭记录时不把进度时间当作关闭时间。
+
+## 18. 书籍详情布局
+
+参考基线为 BookOrbit v3.8.0 `450c18e2acf79ddd39b6dee022a523281448e5e6`，iRead 目标基线为 `b78ad14` 上已发布的阶段 17 Web 快照。保留 iRead 的共享导航、真实读写动作、反馈与数据投影。
+
+| ID | Feature / observable behavior | Scope | Reference evidence | Target evidence | Status | Verification | Notes / divergence |
+|---|---|---|---|---|---|---|---|
+| F-018.1 | 详情顶部左侧返回，原来源、直链、加载和错误均可用 | In | [BookDetailHeader](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/BookDetailHeader.vue#L35-L51) | `web/src/app/app-shell.tsx:25` 中共享顶栏按详情路由提供返回 | Implemented | Pass | 隔离实际加载、错误、精确筛选和滚动返回，8081 复验。 |
+| F-018.2 | 封面下实际阅读和唯一更多，保留管理闭环 | In | [DetailsTab actions](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/tabs/DetailsTab.vue#L1567-L1623) | `web/src/pages/book-page.tsx:123` 中封面操作复用阅读入口和原菜单 | Implemented | Pass | 隔离实际阅读、菜单、写入和回显，8081 只读复验。 |
+| F-018.3 | 宽版封面、主内容、信息三栏，窄版纵排 | In | [DetailsTab layout](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/tabs/DetailsTab.vue#L1379-L1385) | `web/src/styles/iread.css:3036` 根据详情可用宽度分列 | Implemented | Pass | 独立宽屏和 390px 触控视口验收。 |
+| F-018.4 | 长标题单行悬停、空作者与副标题的紧凑显示、有效书籍标识 | In | [DetailsTab identity](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/tabs/DetailsTab.vue#L1704-L1728) 与 iRead 已确认的紧凑显示 | `BookDetails` 的标题和 `detailFactRows` | Implemented | Pass | 布局变动后独立核对完整标题和空字段。 |
+| F-018.5 | 书籍切换、内容页签、简介、星级与书评、试读和相似书 | Out | [DetailsTab discovery](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/tabs/DetailsTab.vue#L2413) | — | Out-of-scope | Not applicable | 后续交付按真实数据逐步接入。 |
+
+## 19. 章节收藏、笔记与导出
+
+目录行的独立星形按钮有可访问名称与已收藏状态，与展开和跳转分开操作。书摘沿用书籍筛选；详情将真实记录置于现有信息下方的「划线与收藏」，沿用既有布局和统一样式。各条目提供对应的原文、收藏和笔记操作，以及独立的失败反馈。窄屏允许标题与操作换行，失效定位以说明代替可点击入口。
+
+| ID | Feature / observable behavior | Scope | Reference evidence | Target evidence | Status | Verification | Notes / divergence |
+|---|---|---|---|---|---|---|---|
+| F-019.1 | 多级真目录节点独立收藏、取消和回跳 | In | 已确认的 iRead 目录行为 | `ReaderTocTree`、`pdf/outline.ts` 与真实 EPUB/PDF 定位 | Implemented | Pass | 独立验证重复标题、EPUB 同资源锚点、PDF 同页坐标、外链和无目录。 |
+| F-019.2 | 书摘按书查找，详情展示已有划线、收藏和笔记，保留跳回原文 | In | [HighlightsTab entries](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/tabs/HighlightsTab.vue#L268-L325) | `/excerpts` 和书籍详情分区 | Implemented | Pass | 隔离操作和 8081 只读入口复验。 |
+| F-019.3 | 定位笔记保存、清空及按书导出 | In | [HighlightsTab commands](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/tabs/HighlightsTab.vue#L142-L173) | 真实条目笔记和 Markdown 下载 | Implemented | Pass | 验证同 ID 保留笔记、分页下载、失败重试和 390px 触控。 |
+| F-019.4 | 颜色、设备来源、其他导出格式及额外详情页签 | Out | [HighlightsTab options](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/tabs/HighlightsTab.vue#L268-L286) | — | Out-of-scope | Not applicable | 本轮只交付确认的记录操作与 Markdown。 |
+
+## 20. 手动读完与从头重读
+
+卡片、列表及详情沿用每书一个「更多」，按该书实际状态提供手动读完或撤销标记、对能打开的书提供从头重读。普通继续阅读仍使用原入口。读完反馈复用固定提示，书库刷新沿用数据在位与可见锚点。重读时进入原阅读器，真实首章或首页加载失败保留重试和正常返回。新位置被确认前，显示正在开始或冲突结果，允许重试或按原进度阅读，不用临时定位冒充已保存状态。
+
+## 21. 详情页签、相关书和试读
+
+阶段 18 的保留项按 BookOrbit v3.8.0 `450c18e2acf79ddd39b6dee022a523281448e5e6` 核对。iRead 延续共享顶栏和封面下唯一管理入口。阶段 31 将详情、文件、日志和划线与收藏展开到同一页，相关书归到末尾。文件属性及离线下载在宽屏右栏合为一块，窄屏随正文纵排。简介、评价、活动和本地相关书采用真实来源，保留标题与失败反馈。
+
+| ID | 可观察行为 | 范围 | 参考证据 | iRead 路径 | 状态 | 验证 | Notes / divergence |
+|---|---|---|---|---|---|---|---|
+| F-021.1 | 详细信息、文件、阅读日志和划线与收藏同页浏览 | In | [BookOrbit 文件区](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/tabs/FilesTab.vue)、[阅读日志](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/tabs/ReadingLogTab.vue) | `book-page.tsx` 同页分区及 `BookFilePanel` | Implemented | 阶段 31 | 文件区展示当前原件，管理操作沿用封面按钮。 |
+| F-021.2 | 真简介编辑、个人星级与书评可保存或清空 | In | [DetailsTab](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/tabs/DetailsTab.vue)、[个人内容编辑](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/composables/usePersonalNote.ts) | 手动元数据与 `BookReview` | Implemented | Pass | iRead 独立存储个人星级和书评，多行内容以纯文本展示。 |
+| F-021.3 | 真实阅读活动、按书分页和出版事实 | In | [BookReadingActivityCard](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/details/BookReadingActivityCard.vue)、[ReadingLogTab](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/tabs/ReadingLogTab.vue) | `BookActivity`、`BookReadingLogPanel` 和书籍事实 | Implemented | Pass | 会话保留只读。已有页数按实显示，旧完成时间说明来源。 |
+| F-021.4 | 按原书库查询切换相邻书籍并返回锚点 | In | [useBookNavigation](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/composables/useBookNavigation.ts) | `BookNeighbors` 与 `detail-navigation.ts` | Implemented | Pass | 保留原筛选、页深和滚动锚，独立详情没有来源序列。 |
+| F-021.5 | 查本地相关书与匹配理由 | In | [RecommendedBooksRow](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/RecommendedBooksRow.vue) | `BookRelatedPanel` 和本地关系查询 | Implemented | Pass | iRead 限定系列、作者和手动书架真实关系。 |
+| F-021.6 | 临时试读、实际翻页及退出 | In | [ReaderView 的 mode=peek](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/reader/ReaderView.vue#L78-L82)、[DetailsTab 的试读入口](https://github.com/bookorbit/bookorbit/blob/450c18e2acf79ddd39b6dee022a523281448e5e6/client/src/features/book/components/detail/tabs/DetailsTab.vue#L1216-L1227) | 封面更多和 `/read/{bookId}?preview=1` | Implemented | Pass | iRead 另外保证正式位置与本机队列在试读期间独立。 |
+| F-021.7 | 多版本文件合并、编辑会话、外部推荐及离线整本 | Out | 本次用户确认范围 | — | Out-of-scope | Not applicable | 本阶段用已有真实原件、真实会话和本地关系。 |
+
+## 22. 整本离线
+
+图书详情的「文件」显示该浏览器的实体下载状态和实际字节数。「更多」跳转到文件区，保留原件下载动作。下载使用真实进度条，失败或取消保留说明与重试。移除只作用于本机图书包。书库提供「已下载」，断网同一入口允许受权读者冷启动和返回。
+
+阅读页保留正常翻页和目录，标出在用的本机内容与未同步进度。线上写入工具不出现在离线模式，待确认的正式保存和关闭事件保留。普通局域网 HTTP 保留现有在线页面，并提示需要受信源及可用离线组件。移动视口沿用现有 safe area 和组件。
+
+独立验收在受信 localhost 的 Chromium 中断开实际网络，验证 EPUB、PDF、CBZ 和 CBR 冷启动、真实末页、离开后重连同步，以及从详情进入离线读者后返回「已下载」。8081 在桌面及 390 像素模拟视口复核在线入口和普通 HTTP 的能力提示。iOS 和 Android 真机尚未验证。
+
+## 23. 手机书库与阅读设置
+
+手机联网书库的顶栏沿用其他页面的导航按钮与当前页标题，当前数量和搜索、筛选、更多、上传在同一行。书架与智能书架作为下方两个直接入口，沿用真实图书数、当前选择和返回全库行为。向键盘用户提供可读展开状态、可达列表、重试及关闭回焦。
+
+安装 PWA 的手机阅读设置使用居中标题和既有握柄。可从设置顶部下滑关闭、点遮罩或按 Esc，关闭后回到触发按钮，内容仍可滚动和自动保存。

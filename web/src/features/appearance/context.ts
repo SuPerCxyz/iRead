@@ -24,6 +24,7 @@ export interface AppearanceContextValue {
   loadError: string | null
   conflict: AppearanceRecord | null
   retry: () => void
+  retryLoad: () => void
   loadServerSettings: () => void
   keepLocalAndResave: () => void
 }

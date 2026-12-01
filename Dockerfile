@@ -1,11 +1,10 @@
 # syntax=docker/dockerfile:1
 
 # 阶段1 单容器镜像：Web 构建 -> Go 构建 -> 最小运行层。
-# 运行层非 root，包含二进制、静态产物、CA 证书、时区数据与 pdftoppm
-# （PDF 首屏封面）。poppler-utils 使镜像增加约 20–25 MB。
+# 运行层以非 root 运行，包含无界面 Writer、CJK 字体和 PDF 首屏封面工具。
 ARG NODE_IMAGE=node:24-alpine
 ARG GO_IMAGE=golang:1.26-alpine
-ARG RUNTIME_IMAGE=alpine:3.22
+ARG RUNTIME_IMAGE=debian:trixie-slim
 
 FROM ${NODE_IMAGE} AS web
 
@@ -44,11 +43,14 @@ RUN CGO_ENABLED=0 GOFLAGS=-buildvcs=false GOPROXY=${GOPROXY} \
 
 FROM ${RUNTIME_IMAGE}
 
-# poppler-utils 固定到 alpine 3.22 当前可用版本，升级基础镜像时需同步核对；
-# 只安装 pdftoppm 依赖所需包，避免拉入完整 poppler 桌面栈。
-RUN apk add --no-cache ca-certificates tzdata poppler-utils \
-    && addgroup -S -g 10001 iread \
-    && adduser -S -D -H -u 10001 -G iread -s /sbin/nologin iread \
+# 文档预览使用无界面 Writer，PDF 封面使用 pdftoppm。
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates fonts-noto-cjk libreoffice-writer-nogui poppler-utils tzdata wget \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 iread \
+    && useradd --uid 10001 --gid iread --no-create-home --home-dir /nonexistent \
+        --shell /usr/sbin/nologin --no-log-init iread \
     && mkdir -p /app/web \
     && mkdir -p -m 0750 /data/books /data/db /data/cache \
     && chmod 0750 /data /data/books /data/db /data/cache \

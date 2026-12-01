@@ -24,6 +24,7 @@ function book(overrides: Partial<BookSummary> = {}): BookSummary {
     format: "epub",
     byteSize: 1536,
     status: "ready",
+    favorite: false,
     cover: {
       href: "/api/v1/books/book-1/cover?variant=grid&v=3",
       mediaType: "image/jpeg",
@@ -43,6 +44,14 @@ function book(overrides: Partial<BookSummary> = {}): BookSummary {
 }
 
 describe("library DTO parsing", () => {
+  it("reads favorite state and defaults legacy summaries to false", () => {
+    expect(parseBookSummary(book({ favorite: true })).favorite).toBe(true)
+    const legacy: Partial<BookSummary> = book()
+    delete legacy.favorite
+    expect(parseBookSummary(legacy).favorite).toBe(false)
+    expect(() => parseBookSummary({ ...legacy, favorite: "true" })).toThrow()
+  })
+
   it("parses a page and preserves nullable total and cursor", () => {
     const page = parseBookListEnvelope({
       data: [book()],

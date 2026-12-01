@@ -21,11 +21,7 @@ const (
 	ErrorCodeParserTimeout      = "parser_timeout"
 )
 
-func (m *Manager) extractCBR(ctx context.Context, book store.BookSource, filePath string,
-	report phaseReporter) (extraction, error) {
-	if err := statBookFile(filePath); err != nil {
-		return extraction{}, err
-	}
+func (m *Manager) extractCBR(ctx context.Context, book store.BookSource, report phaseReporter) (extraction, error) {
 	// 每本书索引使用独立的 Builder：复用同一次 Build 建立的条目索引读取首图，
 	// 任务结束后释放 RAR 会话，避免长期占用文件句柄。
 	builder, err := comic.NewBuilder(m.booksDir, m.cacheDir)

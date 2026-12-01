@@ -441,7 +441,6 @@ export class Paginator extends HTMLElement {
     #view
     #vertical = false
     #rtl = false
-    #margin = 0
     #index = -1
     #anchor = 0 // anchor view to a fraction (0-1), Range, or Element
     #justAnchored = false
@@ -516,6 +515,7 @@ export class Paginator extends HTMLElement {
         :host([flow="scrolled"]) #container {
             grid-column: 1 / -1;
             grid-row: 1 / -1;
+            margin-block: var(--_margin);
             overflow: auto;
         }
         #header {
@@ -630,13 +630,22 @@ export class Paginator extends HTMLElement {
         }
         this.#mediaQuery.addEventListener('change', this.#mediaQueryListener)
     }
-    attributeChangedCallback(name, _, value) {
+    attributeChangedCallback(name, previous, value) {
         switch (name) {
             case 'flow':
                 this.render()
                 break
-            case 'gap':
             case 'margin':
+                if (previous !== value && this.scrolled && this.#view?.document) {
+                    // Keep the live position. Horizontal text keeps its line breaks when only the viewport height changes.
+                    const range = this.#vertical ? this.#getVisibleRange() : null
+                    this.#anchor = range && (!range.collapsed || range.startContainer !== this.#view.document.body)
+                        ? range
+                        : this.start / Math.max(1, this.viewSize)
+                }
+                this.#top.style.setProperty('--_margin', value)
+                break
+            case 'gap':
             case 'max-block-size':
             case 'max-column-count':
                 this.#top.style.setProperty('--_' + name, value)
@@ -696,7 +705,6 @@ export class Paginator extends HTMLElement {
         const maxInlineSize = parseFloat(style.getPropertyValue('--_max-inline-size'))
         const maxColumnCount = parseInt(style.getPropertyValue('--_max-column-count-spread'))
         const margin = parseFloat(style.getPropertyValue('--_margin'))
-        this.#margin = margin
 
         const g = parseFloat(style.getPropertyValue('--_gap')) / 100
         // The gap will be a percentage of the #container, not the whole view.
@@ -730,7 +738,8 @@ export class Paginator extends HTMLElement {
             this.#header.replaceChildren()
             this.#footer.replaceChildren()
 
-            return { flow, margin, gap, columnWidth }
+            // The scrollport already supplies the block inset. Keep the chapter origin at zero.
+            return { flow, margin: 0, gap, columnWidth }
         }
 
         const divisor = Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
@@ -871,11 +880,10 @@ export class Paginator extends HTMLElement {
     #getRectMapper() {
         if (this.scrolled) {
             const size = this.viewSize
-            const margin = this.#margin
             return this.#vertical
                 ? ({ left, right }) =>
-                    ({ left: size - right - margin, right: size - left - margin })
-                : ({ top, bottom }) => ({ left: top + margin, right: bottom + margin })
+                    ({ left: size - right, right: size - left })
+                : ({ top, bottom }) => ({ left: top, right: bottom })
         }
         const pxSize = this.pages * this.size
         return this.#rtl
@@ -886,11 +894,10 @@ export class Paginator extends HTMLElement {
                 : f => f
     }
     async #scrollToRect(rect, reason) {
+        const offset = this.#getRectMapper()(rect).left
         if (this.scrolled) {
-            const offset = this.#getRectMapper()(rect).left - this.#margin
             return this.#scrollTo(offset, reason)
         }
-        const offset = this.#getRectMapper()(rect).left
         return this.#scrollToPage(Math.floor(offset / this.size) + (this.#rtl ? -1 : 1), reason)
     }
     async #scrollTo(offset, reason, smooth) {
@@ -949,7 +956,7 @@ export class Paginator extends HTMLElement {
     }
     #getVisibleRange() {
         if (this.scrolled) return getVisibleRange(this.#view.document,
-            this.start + this.#margin, this.end - this.#margin, this.#getRectMapper())
+            this.start, this.end, this.#getRectMapper())
         const size = this.#rtl ? -this.size : this.size
         return getVisibleRange(this.#view.document,
             this.start - size, this.end - size, this.#getRectMapper())

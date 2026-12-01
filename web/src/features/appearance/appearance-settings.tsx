@@ -51,6 +51,8 @@ import {
   DENSITIES,
   LIGHT_PRESETS,
   THEME_MODES,
+  THEME_PALETTES,
+  THEME_PALETTE_LABELS,
   buttonSizeForDensity,
   isHexAccent,
   type DarkPreset,
@@ -69,12 +71,14 @@ const LIGHT_PRESET_LABELS: Record<LightPreset, string> = {
   template: "模板默认",
   paper: "暖纸",
   white: "纯白",
+  ...THEME_PALETTE_LABELS,
 }
 
 const DARK_PRESET_LABELS: Record<DarkPreset, string> = {
   template: "模板默认",
   gray: "深灰",
   midnight: "深蓝黑",
+  ...THEME_PALETTE_LABELS,
 }
 
 const DENSITY_LABELS: Record<Density, string> = {
@@ -129,6 +133,7 @@ export function AppearanceSettings() {
     loadError,
     conflict,
     retry,
+    retryLoad,
     loadServerSettings,
     keepLocalAndResave,
   } = useAppearance()
@@ -268,60 +273,30 @@ export function AppearanceSettings() {
           : value.accent
 
   return (
-    <div className="iread-appearance">
-      <div className="iread-appearance__sync">
-        <p
-          className="iread-appearance__status"
-          role="status"
-          aria-live="polite"
-        >
-          {statusText}
-        </p>
-        {online ? null : (
-          <p className="iread-appearance__hint">
-            当前离线：更改会保留在本机，联网后自动重试。
-          </p>
-        )}
-        {storageUnavailable ? (
-          <Alert variant="destructive">
-            <Info aria-hidden="true" />
-            <AlertTitle>未能写入本机</AlertTitle>
-            <AlertDescription>
-              浏览器本地存储不可用；本次更改仍会尝试保存到本机服务。
-            </AlertDescription>
-          </Alert>
-        ) : null}
-        {loadError === null ? null : (
-          <Alert variant="destructive">
-            <Info aria-hidden="true" />
-            <AlertTitle>无法读取本机服务</AlertTitle>
-            <AlertDescription>{loadError}</AlertDescription>
-          </Alert>
-        )}
-        {saveError === null ? null : (
-          <Alert variant="destructive">
-            <Info aria-hidden="true" />
-            <AlertTitle>未能保存到服务器</AlertTitle>
-            <AlertDescription>{saveError}</AlertDescription>
-          </Alert>
-        )}
-        {status === "pending" || status === "error" ? (
-          <div>
-            <Button
-              type="button"
-              size={buttonSizeForDensity(value.density)}
-              variant="outline"
-              onClick={retry}
-            >
-              重试
-            </Button>
-          </div>
-        ) : null}
-      </div>
+    <div className="iread-appearance" data-settings-status={status}>
+      <p className="iread-sr-only" role="status" aria-live="polite">{statusText}</p>
 
       <FieldSet>
         <FieldLegend>主题</FieldLegend>
         <FieldGroup>
+          <div className="iread-theme-previews" role="group" aria-label="主题组合">
+            {THEME_PALETTES.map((palette) => (
+              <Button
+                key={palette}
+                type="button"
+                variant="outline"
+                className="iread-theme-preview-button"
+                aria-pressed={value.lightPreset === palette && value.darkPreset === palette}
+                onClick={() => update({ lightPreset: palette, darkPreset: palette })}
+              >
+                <span className="iread-theme-preview" data-theme-preview={palette} aria-hidden="true">
+                  <span className="iread-theme-preview__sidebar"><span /></span>
+                  <span className="iread-theme-preview__page"><span /><span /><span /></span>
+                </span>
+                {THEME_PALETTE_LABELS[palette]}
+              </Button>
+            ))}
+          </div>
           <Field>
             <FieldLabel id="theme-mode-label">主题模式</FieldLabel>
             <RadioGroup
@@ -375,7 +350,7 @@ export function AppearanceSettings() {
               {lightPresetActive
                 ? "正在生效。"
                 : "当前为深色模式，此预设将在浅色模式下生效。"}
-              选择暖纸或纯白会切换到浅色。
+              选择浅色预设会切换到浅色模式。
             </FieldDescription>
           </Field>
 
@@ -401,7 +376,7 @@ export function AppearanceSettings() {
               {darkPresetActive
                 ? "正在生效。"
                 : "当前为浅色模式，此预设将在深色模式下生效。"}
-              选择深灰或深蓝黑会切换到深色。
+              选择深色预设会切换到深色模式。
             </FieldDescription>
           </Field>
         </FieldGroup>
@@ -545,6 +520,53 @@ export function AppearanceSettings() {
         >
           恢复外观默认
         </Button>
+      </div>
+
+      <div className="iread-settings-feedback">
+        {online ? null : (
+          <Alert>
+            <Info aria-hidden="true" />
+            <AlertTitle>当前离线</AlertTitle>
+            <AlertDescription>
+              {storageUnavailable
+                ? "本地存储不可用。请保留此页，联网后会重试保存更改。"
+                : "更改会保留在本机，联网后自动重试。"}
+            </AlertDescription>
+          </Alert>
+        )}
+        {online && storageUnavailable ? (
+          <Alert variant="destructive">
+            <Info aria-hidden="true" />
+            <AlertTitle>未能写入本机</AlertTitle>
+            <AlertDescription>
+              浏览器本地存储不可用，本次更改仍会尝试保存到本机服务。
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {online && loadError !== null ? (
+          <Alert variant="destructive">
+            <Info aria-hidden="true" />
+            <AlertTitle>无法读取本机服务</AlertTitle>
+            <AlertDescription>
+              <p>{loadError}</p>
+              <Button type="button" size={buttonSizeForDensity(value.density)} variant="outline" onClick={retryLoad}>
+                重试读取
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {online && saveError !== null ? (
+          <Alert variant="destructive">
+            <Info aria-hidden="true" />
+            <AlertTitle>未能保存到服务器</AlertTitle>
+            <AlertDescription>
+              <p>{saveError}</p>
+              <Button type="button" size={buttonSizeForDensity(value.density)} variant="outline" onClick={retry}>
+                重试
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
       </div>
 
       <AlertDialog open={conflict !== null}>

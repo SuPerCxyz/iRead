@@ -433,16 +433,17 @@ func TestRenameBookRollsBackFileOnDatabaseFailure(t *testing.T) {
 
 func TestRenameBookKeepsReadingDownloadAndReindex(t *testing.T) {
 	env := newDownloadRenameEnv(t, allowAllMiddleware, allowAllMiddleware)
-	pdfData := []byte("%PDF-1.7\nreading-after-rename\n")
+	pdfData := buildRealPDF(t, "Rename sample", "", 2)
 	bookID, before := env.uploadReady("reading.pdf", pdfData)
 
-	recorder := patchBookTitle(env, bookID, "阅读 测试")
+	const title = "阅读 100% 完成"
+	recorder := patchBookTitle(env, bookID, title)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("PATCH status = %d，body=%s", recorder.Code, recorder.Body.String())
 	}
 	after := env.detail(bookID)
-	if after.File.SHA256 != before.File.SHA256 {
-		t.Fatal("改名改变了 fileVersion")
+	if after.File.SHA256 != before.File.SHA256 || after.File.StorageRelPath != bookID+"/"+title+".pdf" {
+		t.Fatalf("改名后文件登记 = %+v", after.File)
 	}
 
 	download := env.request(http.MethodGet, "/api/v1/books/"+bookID+"/download", nil, "")
@@ -450,7 +451,7 @@ func TestRenameBookKeepsReadingDownloadAndReindex(t *testing.T) {
 		t.Fatalf("改名后下载 status = %d body=%q", download.Code, download.Body.String())
 	}
 	_, params, err := mime.ParseMediaType(download.Header().Get("Content-Disposition"))
-	if err != nil || params["filename"] != "阅读 测试.pdf" {
+	if err != nil || params["filename"] != title+".pdf" {
 		t.Fatalf("改名后下载文件名 = %v err=%v", params, err)
 	}
 
@@ -481,6 +482,52 @@ func TestRenameBookKeepsReadingDownloadAndReindex(t *testing.T) {
 	reindex := env.request(http.MethodPost, "/api/v1/books/"+bookID+"/reindex", nil, "")
 	if reindex.Code != http.StatusAccepted {
 		t.Fatalf("改名后 reindex status = %d，body=%s", reindex.Code, reindex.Body.String())
+	}
+	env.startWorker()
+	env.waitTask(decodeLibraryData[reindexTaskDTO](t, reindex).TaskID, store.TaskStateSucceeded)
+	reindexed := env.detail(bookID)
+	if reindexed.IndexVersion != after.IndexVersion+1 || reindexed.File.SHA256 != before.File.SHA256 ||
+		reindexed.Metadata.PageCount == nil || *reindexed.Metadata.PageCount != 2 {
+		t.Fatalf("改名后索引未使用原件: %+v", reindexed)
+	}
+}
+
+func TestRenameAndReindexRejectOriginalBeyondRoot(t *testing.T) {
+	env := newDownloadRenameEnv(t, allowAllMiddleware, allowAllMiddleware)
+	data := buildRealPDF(t, "Outside sample", "", 2)
+	bookID, before := env.uploadReady("outside.pdf", data)
+	registered := filepath.Join(env.booksDir, filepath.FromSlash(before.File.StorageRelPath))
+	outside := filepath.Join(env.root, "outside.pdf")
+	if err := os.Rename(registered, outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, registered); err != nil {
+		t.Skipf("无法创建符号链接测试夹具: %v", err)
+	}
+
+	rename := patchBookTitle(env, bookID, "越界测试")
+	if rename.Code != http.StatusServiceUnavailable || env.detail(bookID).File.StorageRelPath != before.File.StorageRelPath {
+		t.Fatalf("改名越界响应=%d body=%s", rename.Code, rename.Body)
+	}
+	base := "/api/v1/books/" + bookID
+	for _, endpoint := range []string{base + "/download", base + "/versions/" + before.File.SHA256 + "/content"} {
+		got := env.request(http.MethodGet, endpoint, nil, "")
+		if got.Code == http.StatusOK || bytes.Contains(got.Body.Bytes(), data) {
+			t.Fatalf("读取越界响应=%d", got.Code)
+		}
+	}
+
+	reindex := env.postReindex(bookID)
+	if reindex.Code != http.StatusAccepted {
+		t.Fatalf("重索引排队响应=%d body=%s", reindex.Code, reindex.Body)
+	}
+	env.startWorker()
+	task := env.waitTask(decodeLibraryData[reindexTaskDTO](t, reindex).TaskID, store.TaskStateFailed)
+	if task.ErrorCode == nil || *task.ErrorCode != "file_unavailable" {
+		t.Fatalf("越界索引任务 = %+v", task)
+	}
+	if remaining, err := os.ReadFile(outside); err != nil || !bytes.Equal(remaining, data) {
+		t.Fatalf("越界文件发生改变: %v", err)
 	}
 }
 

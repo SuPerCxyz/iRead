@@ -45,7 +45,7 @@ func TestFillBookMetadataOnlyFillsBlankFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FillBookMetadata() error = %v", err)
 	}
-	if changed == 0 {
+	if len(changed) == 0 {
 		t.Fatal("应写入至少一个缺失字段")
 	}
 
@@ -102,6 +102,9 @@ func TestFillBookDisplayTitleRespectsUserSet(t *testing.T) {
 	updated, err := database.FillBookDisplayTitle(ctx, bookID, "正式书名")
 	if err != nil || !updated {
 		t.Fatalf("未改名时应更新: %v %v", updated, err)
+	}
+	if updated, err := database.FillBookDisplayTitle(ctx, bookID, "正式书名"); err != nil || updated {
+		t.Fatalf("同一显示书名不应再次计入补全: %v %v", updated, err)
 	}
 	// 模拟用户 PATCH：直接置 display_title_user_set，避免测试额外构造原件行。
 	if _, err := database.db.Exec(`UPDATE books SET display_title = '用户书名', display_title_user_set = 1 WHERE id = ?`, bookID); err != nil {

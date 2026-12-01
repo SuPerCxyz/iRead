@@ -33,6 +33,7 @@ type Options struct {
 	BooksDir     string
 	CacheDir     string
 	SetupToken   string
+	OIDC         *auth.OIDC
 	// DevNoAuth 仅由显式开发配置开启；生产由 config 拒绝。开启后跳过
 	// 会话/CSRF/Origin 校验并注入合成开发上下文，不创建用户或会话。
 	DevNoAuth bool
@@ -41,7 +42,10 @@ type Options struct {
 	Library *library.Service
 	Jobs    *jobs.Manager
 	// Metadata 为在线元数据抓取服务；为空时不注册元数据路由。
-	Metadata *metadataservice.Service
+	Metadata         *metadataservice.Service
+	TranslationURL   string
+	TranslationToken string
+	ReaderFontsDir   string
 }
 
 // Server 是阶段2 HTTP 处理器集合。
@@ -54,6 +58,7 @@ type Server struct {
 	publicOrigin     string
 	secureCookies    bool
 	limiter          *auth.RateLimiter
+	oidc             *auth.OIDC
 	now              func() time.Time
 	libraryHandlers  *LibraryHandlers
 	taskHandlers     *TaskHandlers
@@ -108,6 +113,7 @@ func New(options Options) (*Server, error) {
 		publicOrigin:  canonicalOrigin,
 		secureCookies: secureCookies,
 		limiter:       auth.NewRateLimiter(),
+		oidc:          options.OIDC,
 		now:           time.Now,
 		booksDir:      strings.TrimSpace(options.BooksDir),
 		cacheDir:      strings.TrimSpace(options.CacheDir),
@@ -116,11 +122,14 @@ func New(options Options) (*Server, error) {
 	}
 
 	readerHandlers, err := NewReaderDataHandlers(ReaderDataOptions{
-		Store:        options.Store,
-		BookResolver: StoreReaderBookResolver{Store: options.Store},
-		RequireAuth:  server.RequireAuth,
-		RequireCSRF:  server.RequireCSRF,
-		Logger:       logger,
+		Store:            options.Store,
+		BookResolver:     StoreReaderBookResolver{Store: options.Store},
+		RequireAuth:      server.RequireAuth,
+		RequireCSRF:      server.RequireCSRF,
+		Logger:           logger,
+		TranslationURL:   options.TranslationURL,
+		TranslationToken: options.TranslationToken,
+		ReaderFontsDir:   options.ReaderFontsDir,
 	})
 	if err != nil {
 		return nil, err
@@ -257,6 +266,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(authSetupPath, s.handleAuthSetup)
 	mux.HandleFunc(authLoginPath, s.handleAuthLogin)
 	mux.HandleFunc(authLogoutPath, s.handleAuthLogout)
+	mux.HandleFunc(authOIDCStartPath, s.handleOIDCStart)
+	mux.HandleFunc(authOIDCCallbackPath, s.handleOIDCCallback)
 	mux.HandleFunc("/api/v1/settings/appearance", s.handleAppearance)
 	mux.HandleFunc("/api/v1/settings/", s.handleOtherSettings)
 	mux.HandleFunc("/api/v1/settings", s.handleAPINotFound)

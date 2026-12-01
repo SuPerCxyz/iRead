@@ -409,9 +409,9 @@ async function openFromLibrary(page, bookId) {
   await card.waitFor({ timeout: 20_000 })
   await card.locator(".iread-book-card__link").click()
   await page.waitForURL(`**/books/${bookId}`, { timeout: 10_000 })
-  const detailTopbar = page.locator(".iread-book__topbar")
-  await detailTopbar.waitFor({ timeout: 10_000 })
-  const readLink = detailTopbar.getByRole("link", {
+  const coverActions = page.locator(".iread-book__cover-actions")
+  await coverActions.waitFor({ timeout: 10_000 })
+  const readLink = coverActions.getByRole("link", {
     name: /开始阅读|继续阅读/,
   })
   await readLink.waitFor({ timeout: 10_000 })
@@ -829,11 +829,12 @@ async function main() {
     logStep("漫画设置：RTL、双页、页距与保存到本书")
     let settingsPanel = await openSettings(page)
     assert.equal(
-      await settingsPanel.getByRole("tab", { name: "漫画" }).count(),
-      1,
+      await settingsPanel.getByRole("tab").count(),
+      0,
+      "漫画设置只有一组字段，不应显示多余的分组 Tab",
     )
     assert.equal(
-      await settingsPanel.getByRole("tab", { name: "EPUB 文字" }).count(),
+      await settingsPanel.getByRole("tab", { name: "字体" }).count(),
       0,
       "漫画设置不得显示 EPUB 字段",
     )
@@ -982,9 +983,9 @@ async function main() {
     assert.equal(localSnapshot.locatorPayload.page, 8)
 
     logStep("重新打开恢复第 8 页与已保存的漫画设置")
-    const restoredTopbar = page.locator(".iread-book__topbar")
-    await restoredTopbar.waitFor({ timeout: 10_000 })
-    await restoredTopbar
+    const restoredActions = page.locator(".iread-book__cover-actions")
+    await restoredActions.waitFor({ timeout: 10_000 })
+    await restoredActions
       .getByRole("link", { name: /继续阅读|开始阅读/ })
       .click()
     await page.waitForURL(`**/read/${cbz.bookId}`, { timeout: 10_000 })

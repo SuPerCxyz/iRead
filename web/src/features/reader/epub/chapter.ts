@@ -1,5 +1,5 @@
 import type { EpubReaderManifest } from "../types"
-import { parseChapterDocument, sanitizeChapter } from "./sanitize"
+import { EPUB_PREVIEW_IMAGE_ID, parseChapterDocument, sanitizeChapter } from "./sanitize"
 import {
   chapterResourceEntry,
   isAbortError,
@@ -124,4 +124,43 @@ export function parseBuiltChapter(
 ): Promise<Document> {
   const { doc } = parseChapterDocument(built.html, built.contentType)
   return Promise.resolve(doc)
+}
+
+/** 逐章索引与实际显示使用相同的正文结构。读取任务不下载图片、字体或样式表。 */
+export async function readChapterText(input: BuildChapterInput & { capturePreviewImages?: boolean }): Promise<Document> {
+  const spine = input.manifest.formatData.spine[input.index]
+  if (!spine) throw new EpubChapterError("章节不在清单中。", input.index, false)
+  const entry = chapterResourceEntry(input.resources, spine, input.index)
+  const html = await input.resources.getText(entry, input.signal, "visible")
+  input.signal.throwIfAborted()
+  const sanitized = await sanitizeChapter({
+    html,
+    mediaType: entry.mediaType,
+    chapterHref: spine.href,
+    publisherCssMode: input.publisherCssMode,
+    resources: input.resources,
+    signal: input.signal,
+    textOnly: true,
+    capturePreviewImages: input.capturePreviewImages,
+  })
+  input.signal.throwIfAborted()
+  return parseChapterDocument(sanitized.html, sanitized.contentType).doc
+}
+
+export async function readChapterPreviewImage(
+  element: Element, resources: EpubResourceClient, signal: AbortSignal,
+): Promise<Blob> {
+  const image = element.localName === "svg" ? element.querySelector("image") : element
+  const resourceId = image?.getAttribute(EPUB_PREVIEW_IMAGE_ID)
+  const entry = resourceId ? resources.byResourceId(resourceId) : null
+  if (entry?.mediaType.startsWith("image/")) {
+    const payload = await resources.get(entry, signal, "visible")
+    if (payload.mediaType.startsWith("image/")) return payload.blob
+  }
+  const src = image?.getAttribute("src")
+  if (src && /^data:image\//i.test(src)) return (await fetch(src, { signal })).blob()
+  if (element.localName === "svg" && !image) {
+    return new Blob([new XMLSerializer().serializeToString(element)], { type: "image/svg+xml" })
+  }
+  throw new Error("没有可用的章节图像。")
 }

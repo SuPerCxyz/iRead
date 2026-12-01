@@ -81,6 +81,8 @@ func (h *LibraryHandlers) RegisterLibraryRoutes(mux *http.ServeMux) {
 	mux.Handle("/api/v1/settings/library", h.authenticated(http.HandlerFunc(h.handleLibrarySettings)))
 	if h.store != nil {
 		h.registerShelfRoutes(mux)
+		mux.Handle("/api/v1/reading/recent", h.authenticated(http.HandlerFunc(h.handleRecentReading)))
+		mux.Handle("/api/v1/books/{bookId}/last-closed", h.authenticated(http.HandlerFunc(h.handleReadingClose)))
 	}
 }
 

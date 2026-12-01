@@ -13,6 +13,7 @@ export interface ReaderMemoryEntry {
   value: ReaderMemoryValue
   bytes: number
   mediaType: string
+  etag?: string
   version: string
   storedAt: number
 }
@@ -77,13 +78,14 @@ export class ReaderMemoryCache {
   set(
     key: string,
     value: ReaderMemoryValue,
-    metadata: { mediaType?: string; version?: string } = {},
+    metadata: { mediaType?: string; version?: string; etag?: string } = {},
     options: { protectMs?: number; ttlMs?: number } = {},
   ): ReaderMemoryEntry {
     const entry: ReaderMemoryEntry = {
       value,
       bytes: byteLengthOf(value),
       mediaType: metadata.mediaType ?? "",
+      ...(metadata.etag === undefined ? {} : { etag: metadata.etag }),
       version: metadata.version ?? "",
       storedAt: Date.now(),
     }

@@ -6,18 +6,18 @@
     <meta name="theme-color" content="#0a0a0a" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="iRead" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="icon" href="/favicon.ico" sizes="48x48" />
-    <link rel="icon" href="/iread-icon.svg" sizes="any" type="image/svg+xml" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon-180x180.png" />
+    <link rel="icon" href="/pwa-64x64.png" sizes="64x64" type="image/png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon-180x180.png" sizes="180x180" />
     <title>iRead</title>
     <script>
       // 首屏在模块脚本加载前应用已校验的本地镜像；无镜像时也必须解析系统深色。
       ;(function () {
         try {
           var modes = ["system", "light", "dark"]
-          var lightPresets = ["template", "paper", "white"]
-          var darkPresets = ["template", "gray", "midnight"]
+          var lightPresets = ["template", "paper", "white", "rice", "sage", "ink"]
+          var darkPresets = ["template", "gray", "midnight", "rice", "sage", "ink"]
           var densities = ["compact", "standard", "relaxed"]
           var accents = ["default", "blue", "green"]
           var colorPattern = /^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/

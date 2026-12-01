@@ -6,6 +6,13 @@ export interface PdfOutlineEntry {
   url: string | null
   level: number
   children: PdfOutlineEntry[]
+  destination?: PdfChapterTarget
+}
+
+export interface PdfChapterTarget {
+  page: number
+  left?: number
+  top?: number
 }
 
 export interface BuildPdfOutlineOptions {
@@ -93,8 +100,8 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 }
 
 /**
- * 将 PDF 内置目录解析为可点击的页码。只读取页级目标；不执行目标中的
- * 任何脚本或动作。目录数量/层级有上限，避免异常文件拖垮主线程。
+ * 解析 PDF 内置目录的页和书内点，不执行脚本或其他动作。
+ * 保留 PDF 坐标，以便在不同缩放、裁边和旋转下重定位。
  */
 export async function buildPdfOutline(
   document: PDFDocumentProxy,
@@ -121,7 +128,7 @@ export async function buildPdfOutline(
   const maxDepth = 8
   let count = 0
 
-  const resolvePage = async (destination: unknown): Promise<number | null> => {
+  const resolveDestination = async (destination: unknown): Promise<PdfChapterTarget | null> => {
     throwIfAborted(signal)
     try {
       let dest = destination
@@ -133,17 +140,23 @@ export async function buildPdfOutline(
         return null
       }
       const ref = dest[0]
-      if (!isRecord(ref)) {
-        return null
-      }
-      const pageIndex = await document.getPageIndex(
-        ref as unknown as { num: number; gen: number },
-      )
+      let pageIndex: number
+      if (typeof ref === "number") pageIndex = ref
+      else if (isRecord(ref) && typeof ref.num === "number" && typeof ref.gen === "number") {
+        pageIndex = await document.getPageIndex({ num: ref.num, gen: ref.gen })
+      } else return null
       throwIfAborted(signal)
-      if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) {
+      if (!Number.isSafeInteger(pageIndex) || pageIndex < 0 || pageIndex >= document.numPages) {
         return null
       }
-      return pageIndex + 1
+      const target: PdfChapterTarget = { page: pageIndex + 1 }
+      const kind = isRecord(dest[1]) ? dest[1].name : null
+      const validPoint = (point: unknown): point is number => typeof point === "number" && Math.abs(point) <= 1_000_000
+      const left = kind === "XYZ" || kind === "FitV" || kind === "FitBV" || kind === "FitR" ? dest[2] : null
+      const top = kind === "XYZ" ? dest[3] : kind === "FitH" || kind === "FitBH" ? dest[2] : kind === "FitR" ? dest[5] : null
+      if (validPoint(left)) target.left = left
+      if (validPoint(top)) target.top = top
+      return target
     } catch (error) {
       throwIfAborted(signal)
       if (error instanceof Error && error.name === "AbortError") {
@@ -172,7 +185,7 @@ export async function buildPdfOutline(
         typeof item.title === "string" && item.title.trim().length > 0
           ? item.title.trim()
           : "未命名目录项"
-      const page = await resolvePage(item.dest)
+      const destination = await resolveDestination(item.dest)
       const url =
         typeof item.url === "string" && item.url.length > 0
           ? item.url
@@ -180,7 +193,7 @@ export async function buildPdfOutline(
       const children = Array.isArray(item.items)
         ? await visit(item.items, level + 1)
         : []
-      entries.push({ title, page, url, level, children })
+      entries.push({ title, page: destination?.page ?? null, url, level, children, destination: destination ?? undefined })
     }
     return entries
   }

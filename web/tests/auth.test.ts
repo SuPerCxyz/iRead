@@ -1,12 +1,33 @@
 import { describe, expect, it } from "vitest"
 
-import { safeReturnTo } from "../src/lib/path"
+import { isShellPath, safeReturnTo } from "../src/lib/path"
 import {
   passwordByteCount,
   passwordCharacterCount,
   validateLoginPassword,
   validateSetupPassword,
 } from "../src/features/auth/model"
+
+describe("isShellPath", () => {
+  it("recognizes excerpts navigation without falling back for its API or unknown pages", () => {
+    expect(isShellPath("/excerpts")).toBe(true)
+    expect(isShellPath("/excerpts/")).toBe(true)
+    expect(isShellPath("/api/v1/excerpts")).toBe(false)
+    expect(isShellPath("/excerpts/unknown")).toBe(false)
+  })
+
+  it("matches fixed paths case-sensitively and accepts existing ID spellings", () => {
+    for (const path of ["/", "/library/", "/excerpts", "/settings", "/settings/metadata-sources/",
+      "/books/Book-ABC", "/books/Book-ABC/preview", "/read/Book-ABC/"]) {
+      expect(isShellPath(path), path).toBe(true)
+    }
+    for (const path of ["/Library", "/Excerpts", "/settings/Metadata-Sources", "/Books/Book-ABC",
+      "/books/Book-ABC/Preview", "/Read/Book-ABC", "/settings/extra", "/unknown"]) {
+      expect(isShellPath(path), path).toBe(false)
+      expect(safeReturnTo(path, "/library"), path).toBe("/library")
+    }
+  })
+})
 
 describe("safeReturnTo", () => {
   it("accepts known same-origin routes with query and hash", () => {
@@ -15,6 +36,9 @@ describe("safeReturnTo", () => {
     )
     expect(safeReturnTo("/books/abc", "/")).toBe("/books/abc")
     expect(safeReturnTo("/read/abc", "/")).toBe("/read/abc")
+    expect(safeReturnTo("/excerpts/?book=book-1&returnTo=/settings#top", "/")).toBe(
+      "/excerpts/?book=book-1#top",
+    )
   })
 
   it("rejects external and protocol-relative targets", () => {
@@ -22,6 +46,16 @@ describe("safeReturnTo", () => {
     expect(safeReturnTo("//evil.example/steal", "/home")).toBe("/home")
     expect(safeReturnTo("/\\evil.example/steal", "/home")).toBe("/home")
     expect(safeReturnTo("javascript:alert(1)", "/home")).toBe("/home")
+  })
+
+  it("validates the original path before URL normalization can change its segments", () => {
+    for (const path of ["/%6cibrary", "/books/Book/%70review", "/books/%2e%2e/library",
+      "/read/old%2fbook", "/books/old%252Fbook/preview", "/books/old%5cbook", "/books/old%00book", "/books//book"]) {
+      expect(isShellPath(path), path).toBe(false)
+      expect(safeReturnTo(path, "/"), path).toBe("/")
+    }
+    const destination = "/books/Book%20ABC/preview?title=old%20book#page-2"
+    expect(safeReturnTo(destination, "/")).toBe(destination)
   })
 
   it("rejects unknown routes and strips nested returnTo", () => {

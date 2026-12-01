@@ -1,0 +1,89 @@
+import { useState } from "react"
+import { Link } from "react-router-dom"
+
+import { Button } from "@/components/ui/button"
+import { useAuth } from "@/features/auth/context"
+import { FORMAT_LABELS, formatByteSize } from "@/features/library/types"
+import { OfflineDownloadUsage } from "@/features/offline/download-usage"
+import { cancelOfflineDownload, deleteOfflineDownload, startOfflineDownload, useOfflineCatalog, useOfflineJobs } from "@/features/offline/downloads"
+import { offlineDownloadError } from "@/features/offline/pack"
+import { DOWNLOADED_BOOKS_PATH, offlineBookPath } from "@/features/offline/routes"
+
+export function DownloadedBooksPage() {
+  const { phase, logout, busy, refresh } = useAuth()
+  const catalog = useOfflineCatalog()
+  const { generation, query } = catalog
+  const jobs = useOfflineJobs()
+  const [removing, setRemoving] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
+  const books = query.data ?? []
+  const connected = phase === "authenticated"
+
+  async function remove(bookId: string) {
+    setRemoving(bookId)
+    setNotice(null)
+    try {
+      await deleteOfflineDownload(bookId)
+      setNotice({ text: "已移除本机副本。", error: false })
+    } catch (error) {
+      setNotice({ text: offlineDownloadError(error), error: true })
+    } finally {
+      setRemoving(null)
+    }
+  }
+
+  return (
+    <main className="iread-page iread-offline-library">
+      <div className="iread-page__content">
+        <header className="iread-offline-library__header">
+          <h1 data-route-heading tabIndex={-1}>已下载</h1>
+          {connected ? <Button asChild variant="outline"><Link to="/library">返回书库</Link></Button> : (
+            <div className="iread-offline-actions">
+              <Button type="button" variant="outline" onClick={() => void refresh({ background: true })}>重新连接</Button>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => void logout()}>退出登录</Button>
+            </div>
+          )}
+        </header>
+        <OfflineDownloadUsage catalog={catalog} />
+        {generation !== null ? (
+            <>
+              {query.isSuccess && books.length === 0 && jobs.length === 0 ?
+                <p>此浏览器还没有下载图书。可在任一本可读图书的文件页下载。</p> : null}
+              {notice ? <p role={notice.error ? "alert" : "status"}>{notice.text}</p> : null}
+              {jobs.length ? <ul className="iread-offline-library__list">
+                {jobs.map(job => (
+                  <li key={job.book.bookId}>
+                    <div>
+                      <strong>{job.book.title}</strong>
+                      <p role="status">{job.progress ? `已保存 ${job.progress.pieces} / ${job.progress.totalPieces} 项` :
+                        job.message ?? "正在下载到本机…"}</p>
+                    </div>
+                    {job.status === "downloading" ? <Button type="button" variant="outline" onClick={() => cancelOfflineDownload(job.book.bookId)}>取消下载</Button> :
+                      connected ? <Button type="button" variant="outline" onClick={() => void startOfflineDownload(job.book)}>重试</Button> : null}
+                  </li>
+                ))}
+              </ul> : null}
+              {books.length ? <ul className="iread-offline-library__list">
+                {books.map(pack => (
+                  <li key={pack.book.bookId}>
+                    <div>
+                      <strong>{pack.book.title}</strong>
+                      <p>{FORMAT_LABELS[pack.book.format]} · <span data-offline-pack-bytes={pack.bytes}>{formatByteSize(pack.bytes)}</span>
+                        {pack.invalidated ? " · 原件已变化，请重新下载" : pack.complete ? null : " · 本机副本不完整"}</p>
+                    </div>
+                    <div className="iread-offline-actions">
+                      {pack.complete ? <Button asChild><Link to={offlineBookPath(pack.book.bookId)}
+                        state={{ from: DOWNLOADED_BOOKS_PATH, scrollY: 0 }}>打开</Link></Button> : null}
+                      <Button type="button" variant="outline" disabled={removing !== null} onClick={() => void remove(pack.book.bookId)}>
+                        {removing === pack.book.bookId ? "正在移除…" : "移除本机副本"}
+                      </Button>
+                    </div>
+                  </li>
+                ))}
+              </ul> : null}
+            </>
+          ) : null}
+      </div>
+    </main>
+  )
+}

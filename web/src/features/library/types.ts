@@ -1,7 +1,9 @@
 import { ApiError, isRecord } from "@/lib/api"
 
-export const BOOK_FORMATS = ["epub", "pdf", "cbz", "cbr"] as const
-export type BookFormat = (typeof BOOK_FORMATS)[number]
+import { isBookFormat, type BookFormat } from "./formats"
+
+export { BOOK_FORMATS, DOCUMENT_FORMATS, FORMAT_LABELS, isDocumentFormat } from "./formats"
+export type { BookFormat, DocumentFormat } from "./formats"
 
 export const BOOK_STATUSES = [
   "indexing",
@@ -19,6 +21,7 @@ export type BookSort =
 
 export interface ReadingCapabilities {
   canRead: boolean
+  canPreview?: boolean
   unavailableReason: string
   features: string[]
 }
@@ -43,6 +46,9 @@ export interface BookSummary {
   format: BookFormat
   byteSize: number
   status: BookStatus
+  favorite: boolean
+  finished?: boolean
+  manualFinished?: boolean
   cover: BookCover | null
   progress: BookProgress | null
   readingCapabilities: ReadingCapabilities
@@ -53,11 +59,14 @@ export interface BookSummary {
 export interface BookMetadata {
   title: string | null
   subtitle: string | null
+  description?: string | null
   language: string | null
   publisher: string | null
   publishedAt: string | null
   identifier: string | null
   authors: string[]
+  series: string | null
+  seriesIndex: number | null
   pageCount: number | null
   coverResourceId: string | null
   indexVersion: number
@@ -71,6 +80,36 @@ export interface BookDetail extends BookSummary {
   extension: string
   metadata: BookMetadata | null
   indexTaskId: string | null
+  personalReview?: PersonalBookReview
+  readingActivity?: BookReadingActivity
+}
+
+export type ManualBookMetadataPatch = Partial<Pick<BookMetadata,
+  "subtitle" | "description" | "publisher" | "publishedAt" | "language" | "identifier" | "series" | "seriesIndex"
+> & { authors: string[] | null }>
+
+export interface PersonalBookReview {
+  rating: number | null
+  review: string | null
+}
+
+export interface BookReadingActivity {
+  totalSeconds: number
+  lastCompletion: { at: string; source: "manual" | "progress" | "legacy" } | null
+}
+
+export interface BookReadingLog {
+  items: Array<{ sessionId: string; startedAt: string; endedAt: string; durationSeconds: number; pagesDelta: number }>
+  nextCursor: string | null
+}
+
+export const RELATED_BOOK_REASONS = ["series", "author", "shelf"] as const
+export type RelatedBookReason = (typeof RELATED_BOOK_REASONS)[number]
+export interface RelatedBook {
+  bookId: string
+  title: string
+  cover: BookCover | null
+  reasons: RelatedBookReason[]
 }
 
 export interface BookListPage {
@@ -198,6 +237,7 @@ function parseReadingCapabilities(value: unknown): ReadingCapabilities {
   }
   return {
     canRead: readBoolean(value, "canRead", "阅读能力"),
+    ...(value.canPreview === true ? { canPreview: true } : {}),
     unavailableReason:
       typeof value.unavailableReason === "string"
         ? value.unavailableReason
@@ -208,7 +248,7 @@ function parseReadingCapabilities(value: unknown): ReadingCapabilities {
 
 function parseBookBase(record: Record<string, unknown>): BookSummary {
   const format = readString(record, "format", "书籍格式")
-  if (!(BOOK_FORMATS as readonly string[]).includes(format)) {
+  if (!isBookFormat(format)) {
     protocolError("服务器返回的书籍格式不受支持。")
   }
   const status = readString(record, "status", "书籍状态")
@@ -224,9 +264,12 @@ function parseBookBase(record: Record<string, unknown>): BookSummary {
     title: readString(record, "title", "书名"),
     subtitle: readNullableString(record, "subtitle", "副标题"),
     authors: readStringArray(record.authors, "作者列表"),
-    format: format as BookFormat,
+    format,
     byteSize,
     status: status as BookStatus,
+    favorite: record.favorite === undefined ? false : readBoolean(record, "favorite", "收藏状态"),
+    ...(record.finished === undefined ? {} : { finished: readBoolean(record, "finished", "读完状态") }),
+    ...(record.manualFinished === undefined ? {} : { manualFinished: readBoolean(record, "manualFinished", "手动读完状态") }),
     cover: parseCover(record.cover),
     progress: parseProgress(record.progress),
     readingCapabilities: parseReadingCapabilities(record.readingCapabilities),
@@ -266,11 +309,14 @@ function parseMetadata(value: unknown): BookMetadata | null {
   return {
     title: readNullableString(value, "title", "元数据书名"),
     subtitle: readNullableString(value, "subtitle", "副标题"),
+    ...(value.description === undefined ? {} : { description: readNullableString(value, "description", "简介") }),
     language: readNullableString(value, "language", "语言"),
     publisher: readNullableString(value, "publisher", "出版社"),
     publishedAt: readNullableString(value, "publishedAt", "出版时间"),
     identifier: readNullableString(value, "identifier", "标识"),
     authors: readStringArray(value.authors, "元数据作者列表"),
+    series: readNullableString(value, "series", "系列"),
+    seriesIndex: value.seriesIndex == null ? null : readFiniteNumber(value, "seriesIndex", "系列序号"),
     pageCount: typeof pageCount === "number" ? pageCount : null,
     coverResourceId: readNullableString(value, "coverResourceId", "封面资源"),
     indexVersion,
@@ -293,7 +339,57 @@ export function parseBookDetail(value: unknown): BookDetail {
     extension: readString(value, "extension", "文件扩展名"),
     metadata: parseMetadata(value.metadata),
     indexTaskId: readNullableString(value, "indexTaskId", "整理任务编号"),
+    ...(value.personalReview === undefined ? {} : { personalReview: parsePersonalReview(value.personalReview) }),
+    ...(value.readingActivity === undefined ? {} : { readingActivity: parseBookReadingActivity(value.readingActivity) }),
   }
+}
+
+export function parsePersonalReview(value: unknown): PersonalBookReview {
+  if (!isRecord(value)) protocolError("服务器返回的个人评价无效。")
+  const rating = value.rating
+  if (rating !== null && (typeof rating !== "number" || !Number.isInteger(rating) || rating < 1 || rating > 5)) {
+    protocolError("服务器返回的评分无效。")
+  }
+  return { rating, review: readNullableString(value, "review", "书评") }
+}
+
+function parseBookReadingActivity(value: unknown): BookReadingActivity {
+  if (!isRecord(value)) protocolError("服务器返回的阅读活动无效。")
+  const totalSeconds = readFiniteNumber(value, "totalSeconds", "阅读时长")
+  const raw = value.lastCompletion
+  if (totalSeconds < 0 || !Number.isInteger(totalSeconds)) protocolError("服务器返回的阅读时长无效。")
+  if (raw === null) return { totalSeconds, lastCompletion: null }
+  if (!isRecord(raw) || (raw.source !== "manual" && raw.source !== "progress" && raw.source !== "legacy")) {
+    protocolError("服务器返回的完成记录无效。")
+  }
+  return { totalSeconds, lastCompletion: { at: readString(raw, "at", "完成时间"), source: raw.source } }
+}
+
+export function parseBookReadingLog(value: unknown): BookReadingLog {
+  if (!isRecord(value) || !Array.isArray(value.items)) protocolError("服务器返回的阅读日志无效。")
+  return { nextCursor: readNullableString(value, "nextCursor", "阅读日志分页信息"), items: value.items.map((entry) => {
+    if (!isRecord(entry)) protocolError("服务器返回的阅读会话无效。")
+    return {
+      sessionId: readString(entry, "sessionId", "阅读会话编号"),
+      startedAt: readString(entry, "startedAt", "阅读起始时间"),
+      endedAt: readString(entry, "endedAt", "阅读结束时间"),
+      durationSeconds: readFiniteNumber(entry, "durationSeconds", "本次阅读时长"),
+      pagesDelta: readFiniteNumber(entry, "pagesDelta", "本次阅读页数"),
+    }
+  }) }
+}
+
+export function parseRelatedBooks(value: unknown): RelatedBook[] {
+  if (!Array.isArray(value)) protocolError("服务器返回的相关图书无效。")
+  return value.map((entry) => {
+    if (!isRecord(entry)) protocolError("服务器返回的相关图书无效。")
+    const reasons = readStringArray(entry.reasons, "相关原因")
+    if (reasons.length === 0 || reasons.some((reason) => !(RELATED_BOOK_REASONS as readonly string[]).includes(reason))) {
+      protocolError("服务器返回的相关原因无效。")
+    }
+    return { bookId: readString(entry, "bookId", "书籍编号"), title: readString(entry, "title", "书名"),
+      cover: parseCover(entry.cover), reasons: reasons as RelatedBookReason[] }
+  })
 }
 
 export function parseBookListEnvelope(value: unknown): BookListPage {
@@ -484,13 +580,6 @@ export function formatProgressPercent(percent: number): string {
     return "0%"
   }
   return `${Math.round(Math.min(100, Math.max(0, percent)))}%`
-}
-
-export const FORMAT_LABELS: Record<BookFormat, string> = {
-  epub: "EPUB",
-  pdf: "PDF",
-  cbz: "CBZ",
-  cbr: "CBR",
 }
 
 export const TASK_PHASE_LABELS: Record<string, string> = {

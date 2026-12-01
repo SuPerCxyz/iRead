@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"iread/server/internal/reader/document"
 	"iread/server/internal/store"
 )
 
@@ -33,6 +34,7 @@ type cacheScope struct {
 var derivedCacheScopes = []cacheScope{
 	{Kind: CacheKindCovers, Dir: CacheKindCovers},
 	{Kind: CacheKindComic, Dir: CacheKindComic},
+	{Kind: document.CacheKind, Dir: document.CacheKind},
 }
 
 // CacheKindUsage 是单个派生缓存区的真实文件统计。
@@ -41,7 +43,7 @@ type CacheKindUsage struct {
 	Entries int64 `json:"entries"`
 }
 
-// CacheUsage 是服务端派生缓存用量。只统计 covers/comic 下的普通文件，
+// CacheUsage 是服务端派生缓存用量。只统计受管理的派生目录下的普通文件，
 // 不跟随符号链接，也不把原件或 SQLite 数据库计入。
 type CacheUsage struct {
 	DerivedBytes int64                     `json:"derivedBytes"`
@@ -58,10 +60,7 @@ type cacheClearStats struct {
 // MeasureDerivedCache 真实遍历派生缓存目录并汇总字节/条目。目录不存在视为
 // 零用量；符号链接不会被跟随，非普通文件不计入。
 func MeasureDerivedCache(cacheDir string) (CacheUsage, error) {
-	usage := CacheUsage{ByKind: map[string]CacheKindUsage{
-		CacheKindCovers: {},
-		CacheKindComic:  {},
-	}}
+	usage := CacheUsage{ByKind: make(map[string]CacheKindUsage, len(derivedCacheScopes))}
 	if strings.TrimSpace(cacheDir) == "" {
 		return usage, errors.New("缓存目录不能为空")
 	}

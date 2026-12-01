@@ -1,10 +1,13 @@
 import type { CacheLayerBudget, CacheTier } from "./budgets"
-import { cacheBudgetForTier, detectCacheTier } from "./budgets"
+import { cacheBudgetForTier, detectCacheTier, PDF_CHUNK_SIZE } from "./budgets"
 import {
+  parseResourceKeyId,
   resourceKeyId,
   type ResourceKey,
   type ResourceRange,
 } from "./resource-key"
+
+export { PDF_CHUNK_SIZE } from "./budgets"
 
 /**
  * L3 受限持久缓存。
@@ -24,11 +27,11 @@ export const READER_CACHE_CONTENT_STORE = "contentMeta"
 export const READER_CACHE_PDF_STORE = "pdfChunks"
 export const READER_CACHE_MANIFEST_STORE = "manifests"
 export const CACHE_GENERATION_KEY = "cacheGeneration"
+const CACHE_BUDGET_USAGE_KEY = "cacheBudgetUsage"
 
 export const CONTENT_CACHE_PREFIX = "iread-content-"
 export const CONTENT_CACHE_NAME = "iread-content-v1"
 export const PDF_CACHE_PREFIX = "iread-pdf-"
-export const PDF_CHUNK_SIZE = 65_536
 
 /**
  * 预算检查节流：PDF 首次填充会写入上千个 64KiB 块，若每块都整库
@@ -37,6 +40,7 @@ export const PDF_CHUNK_SIZE = 65_536
 const BUDGET_WRITE_INTERVAL = 32
 const BUDGET_TIME_INTERVAL_MS = 2_000
 const BUDGET_LEDGER_RESEED_MS = 5 * 60_000
+const QUOTA_RECOVERY_ENTRY_LIMIT = 32
 /** 访问时间最多每 30s 回写一次；同时不超过层 TTL 的 1/10。 */
 const BUDGET_ACCESS_TOUCH_MAX_MS = 30_000
 
@@ -158,12 +162,21 @@ interface MetaRecord {
   value: number
 }
 
+class PersistentBudgetExceeded extends Error {}
+
 interface BudgetEntry {
   store: typeof READER_CACHE_CONTENT_STORE | typeof READER_CACHE_PDF_STORE | typeof READER_CACHE_MANIFEST_STORE
   key: string
   bytes: number
   lastAccess: number
 }
+
+const BUDGET_STORES = [
+  READER_CACHE_CONTENT_STORE,
+  READER_CACHE_PDF_STORE,
+  READER_CACHE_MANIFEST_STORE,
+]
+const BUDGET_TRANSACTION_STORES = [READER_CACHE_META_STORE, ...BUDGET_STORES]
 
 function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -177,7 +190,7 @@ function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 function transactionDone(tx: IDBTransaction): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
+  const done = new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => {
       resolve()
     }
@@ -188,6 +201,95 @@ function transactionDone(tx: IDBTransaction): Promise<void> {
       reject(tx.error ?? new Error("IndexedDB 事务已中止。"))
     }
   })
+  // The original caller may still be awaiting an individual request.
+  void done.catch(() => undefined)
+  return done
+}
+
+function readPdfBudgetEntries(store: IDBObjectStore): Promise<BudgetEntry[]> {
+  return new Promise((resolve, reject) => {
+    // Key cursors expose the old v1 index keys without cloning PDF bytes.
+    const entries: BudgetEntry[] = []
+    const request = store.index("lastAccess").openKeyCursor()
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (cursor === null) {
+        resolve(entries)
+        return
+      }
+      const key = cursor.primaryKey
+      const lastAccess = cursor.key
+      if (typeof key !== "string" || typeof lastAccess !== "number") {
+        cursor.continue()
+        return
+      }
+      const parsed = parseResourceKeyId(key)
+      const range = parsed?.kind === "pdf-range" ? parsed.range : undefined
+      const bytes = range === undefined ? 0 : range.end - range.start + 1
+      if (bytes > 0 && bytes <= PDF_CHUNK_SIZE) {
+        entries.push({ store: READER_CACHE_PDF_STORE, key, bytes, lastAccess })
+        cursor.continue()
+        return
+      }
+
+      // Recover the size of a legacy malformed key one record at a time.
+      const legacy = store.get(key)
+      legacy.onerror = () => reject(legacy.error)
+      legacy.onsuccess = () => {
+        const record = legacy.result as PdfChunkRecord | undefined
+        const bytes = record?.bytes?.byteLength ?? record?.byteLength
+        if (bytes !== undefined && Number.isSafeInteger(bytes) && bytes >= 0) {
+          entries.push({
+            store: READER_CACHE_PDF_STORE,
+            key,
+            bytes,
+            lastAccess,
+          })
+        }
+        cursor.continue()
+      }
+    }
+  })
+}
+
+function readManifestBudgetEntries(store: IDBObjectStore): Promise<BudgetEntry[]> {
+  return new Promise((resolve, reject) => {
+    const entries: BudgetEntry[] = []
+    const request = store.openCursor()
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (cursor === null) {
+        resolve(entries)
+        return
+      }
+      const record = cursor.value as ManifestRecord
+      entries.push({
+        store: READER_CACHE_MANIFEST_STORE,
+        key: record.bookId,
+        bytes: record.bytes,
+        lastAccess: record.lastAccess,
+      })
+      cursor.continue()
+    }
+  })
+}
+
+async function collectBudgetEntries(tx: IDBTransaction): Promise<BudgetEntry[]> {
+  const [content, chunks, manifests] = await Promise.all([
+    requestToPromise<ContentMetaRecord[]>(tx.objectStore(READER_CACHE_CONTENT_STORE).getAll()),
+    readPdfBudgetEntries(tx.objectStore(READER_CACHE_PDF_STORE)),
+    readManifestBudgetEntries(tx.objectStore(READER_CACHE_MANIFEST_STORE)),
+  ])
+  return [
+    ...content.map((record): BudgetEntry => ({
+      store: READER_CACHE_CONTENT_STORE, key: record.key,
+      bytes: record.bytes, lastAccess: record.lastAccess,
+    })),
+    ...chunks,
+    ...manifests,
+  ]
 }
 
 function contentRequest(cacheKey: string): Request {
@@ -430,16 +532,16 @@ export class ReaderPersistentCache {
       return null
     }
     const db = await this.#requireDb()
-    await this.currentGeneration()
+    const generation = await this.currentGeneration()
     const cache = await this.#requireContentCache()
     const meta = await this.#readContentMeta(db, keyId)
     if (
       meta === null ||
-      meta.generation !== this.#generation ||
+      meta.generation !== generation ||
       this.#now() - meta.lastAccess > this.#budget.maxAgeMs
     ) {
       if (meta !== null) {
-        await this.#deleteContentEntry(db, cache, keyId)
+        await this.#deleteContentEntry(db, cache, meta, generation)
       } else {
         this.#removeLedgerEntry(READER_CACHE_CONTENT_STORE, keyId)
       }
@@ -448,23 +550,22 @@ export class ReaderPersistentCache {
     const request = contentRequest(keyId)
     const response = await cache.match(request)
     if (response === undefined) {
-      await this.#deleteContentMeta(db, keyId)
+      await this.#updateContentMeta(db, meta, generation)
       this.#removeLedgerEntry(READER_CACHE_CONTENT_STORE, keyId)
       return null
     }
     if (
       response.headers.get("X-Iread-Cache-Key") !== keyId ||
       response.headers.get("X-Iread-Generation") !==
-        String(this.#generation)
+        String(generation)
     ) {
-      await this.#deleteContentEntry(db, cache, keyId)
+      await this.#deleteContentEntry(db, cache, meta, generation)
       return null
     }
     const blob = await response.blob()
     const now = this.#now()
     if (now - meta.lastAccess > this.#accessTouchIntervalMs()) {
-      const touched = { ...meta, lastAccess: now }
-      void this.#putContentMeta(db, touched).catch(() => undefined)
+      void this.#updateContentMeta(db, meta, generation, now).catch(() => undefined)
     }
     this.#touchLedger(READER_CACHE_CONTENT_STORE, keyId, now)
     return {
@@ -506,6 +607,11 @@ export class ReaderPersistentCache {
     }
     const cache = await this.#requireContentCache()
     const request = contentRequest(keyId)
+    const now = this.#now()
+    const entry: BudgetEntry = {
+      store: READER_CACHE_CONTENT_STORE, key: keyId,
+      bytes: input.blob.size, lastAccess: now,
+    }
     const headers = new Headers({
       "Content-Type": input.mediaType,
       "X-Iread-Cache-Key": keyId,
@@ -515,26 +621,6 @@ export class ReaderPersistentCache {
     if (input.etag !== undefined && input.etag.length > 0) {
       headers.set("X-Iread-ETag", input.etag)
     }
-    const response = new Response(input.blob, {
-      status: 200,
-      headers,
-    })
-    try {
-      await cache.put(request, response)
-    } catch (error) {
-      return {
-        stored: false,
-        reason: "storage-error",
-        error: errorMessage(error),
-      }
-    }
-    // 清理可能发生在 put 之前/期间；迟到结果不得回填新 generation。
-    const after = await this.currentGeneration()
-    if (after !== generation) {
-      await cache.delete(request).catch(() => undefined)
-      return { stored: false, reason: "stale-generation" }
-    }
-    const now = this.#now()
     const record: ContentMetaRecord = {
       key: keyId,
       bookId: input.key.bookId,
@@ -549,21 +635,28 @@ export class ReaderPersistentCache {
       generation,
     }
     try {
-      await this.#putContentMeta(db, record)
+      const stored = await this.#retryQuota(db, entry, generation, async () => {
+        if (await this.currentGeneration() !== generation) return false
+        await cache.put(request, new Response(input.blob, { status: 200, headers }))
+        try {
+          // 清理也可能发生在 CacheStorage 写入期间。
+          if (await this.#putCacheRecord(db, entry, record)) return true
+        } catch (error) {
+          await cache.delete(request).catch(() => undefined)
+          throw error
+        }
+        await cache.delete(request).catch(() => undefined)
+        return false
+      })
+      if (!stored) return { stored: false, reason: "stale-generation" }
     } catch (error) {
-      await cache.delete(request).catch(() => undefined)
       return {
         stored: false,
         reason: "storage-error",
         error: errorMessage(error),
       }
     }
-    await this.#recordWrite(db, {
-      store: READER_CACHE_CONTENT_STORE,
-      key: keyId,
-      bytes: input.blob.size,
-      lastAccess: now,
-    })
+    await this.#recordWrite(db, entry)
     return {
       stored: true,
       bytes: input.blob.size,
@@ -582,39 +675,20 @@ export class ReaderPersistentCache {
       return null
     }
     const db = await this.#requireDb()
-    await this.currentGeneration()
-    const tx = db.transaction(READER_CACHE_PDF_STORE, "readwrite")
+    const tx = db.transaction([READER_CACHE_META_STORE, READER_CACHE_PDF_STORE], "readonly")
     const store = tx.objectStore(READER_CACHE_PDF_STORE)
-    const record = await requestToPromise<PdfChunkRecord | undefined>(
-      store.get(keyId),
-    )
-    if (record === undefined) {
-      await transactionDone(tx)
-      return null
-    }
+    const [generation, record] = await Promise.all([
+      this.#transactionGeneration(tx),
+      requestToPromise<PdfChunkRecord | undefined>(store.get(keyId)),
+      transactionDone(tx),
+    ])
+    if (record === undefined) return null
     const now = this.#now()
-    if (record.generation !== this.#generation) {
-      store.delete(keyId)
-      await transactionDone(tx)
-      this.#removeLedgerEntry(READER_CACHE_PDF_STORE, keyId)
-      return null
+    const expired = record.generation !== generation || now - record.lastAccess > this.#budget.maxAgeMs
+    if (expired || now - record.lastAccess > this.#accessTouchIntervalMs()) {
+      void this.#updatePdfAccess(db, keyId, key.fileVersion, generation, now).catch(() => undefined)
     }
-    if (now - record.lastAccess > this.#budget.maxAgeMs) {
-      store.delete(keyId)
-      await transactionDone(tx)
-      this.#removeLedgerEntry(READER_CACHE_PDF_STORE, keyId)
-      return null
-    }
-    // 高频顺序读取不逐块回写 lastAccess；内存账本仍立即更新，
-    // 保证进程内 LRU 排序准确。
-    if (now - record.lastAccess > this.#accessTouchIntervalMs()) {
-      const touched: PdfChunkRecord = {
-        ...record,
-        lastAccess: now,
-      }
-      store.put(touched)
-    }
-    await transactionDone(tx)
+    if (expired) return null
     this.#touchLedger(READER_CACHE_PDF_STORE, keyId, now)
     return {
       bytes: record.bytes,
@@ -624,6 +698,33 @@ export class ReaderPersistentCache {
       generation: record.generation,
       storedAt: record.createdAt,
     }
+  }
+
+  async #updatePdfAccess(
+    db: IDBDatabase, key: string, fileVersion: string, generation: number, now: number,
+  ): Promise<void> {
+    const tx = db.transaction([READER_CACHE_META_STORE, READER_CACHE_PDF_STORE], "readwrite")
+    const store = tx.objectStore(READER_CACHE_PDF_STORE)
+    const done = transactionDone(tx)
+    const current = await this.#transactionGeneration(tx)
+    if (current !== generation) {
+      await done
+      return
+    }
+    const record = await requestToPromise<PdfChunkRecord | undefined>(store.get(key))
+    if (record !== undefined && record.fileVersion === fileVersion) {
+      // Always check the current row inside the write transaction, never put
+      // the earlier read snapshot back after a concurrent delete or version change.
+      if (record.generation !== generation || now - record.lastAccess > this.#budget.maxAgeMs) {
+        await this.#removeCacheRecord(tx, store, key, record.byteLength)
+        await done
+        this.#removeLedgerEntry(READER_CACHE_PDF_STORE, key)
+        return
+      } else if (now - record.lastAccess > this.#accessTouchIntervalMs()) {
+        store.put({ ...record, lastAccess: now })
+      }
+    }
+    await done
   }
 
   async writePdfChunk(input: {
@@ -637,7 +738,13 @@ export class ReaderPersistentCache {
     /** 必须在发起 Range 请求前取得。 */
     generation: number
   }): Promise<CacheWriteResult> {
-    if (input.key.kind !== "pdf-range") {
+    const keyRange = input.key.range
+    if (
+      input.key.kind !== "pdf-range" ||
+      keyRange === undefined ||
+      keyRange.start !== input.range.start ||
+      keyRange.end !== input.range.end
+    ) {
       return { stored: false, reason: "invalid-key" }
     }
     if (input.status !== 206) {
@@ -665,23 +772,6 @@ export class ReaderPersistentCache {
     }
     const db = await this.#requireDb()
     const now = this.#now()
-    const tx = db.transaction(
-      [READER_CACHE_META_STORE, READER_CACHE_PDF_STORE],
-      "readwrite",
-    )
-    const metaStore = tx.objectStore(READER_CACHE_META_STORE)
-    const generationRecord = await requestToPromise<
-      MetaRecord | undefined
-    >(metaStore.get(CACHE_GENERATION_KEY))
-    const generation =
-      generationRecord !== undefined &&
-      typeof generationRecord.value === "number"
-        ? Math.floor(generationRecord.value)
-        : this.#generation
-    if (input.generation !== generation) {
-      tx.abort()
-      return { stored: false, reason: "stale-generation" }
-    }
     const record: PdfChunkRecord = {
       key: keyId,
       bookId: input.key.bookId,
@@ -695,29 +785,14 @@ export class ReaderPersistentCache {
       etag: input.etag ?? "",
       createdAt: now,
       lastAccess: now,
-      generation,
+      generation: input.generation,
     }
-    tx.objectStore(READER_CACHE_PDF_STORE).put(record)
-    try {
-      await transactionDone(tx)
-    } catch (error) {
-      return {
-        stored: false,
-        reason: "storage-error",
-        error: errorMessage(error),
-      }
-    }
-    await this.#recordWrite(db, {
+    return this.#writeBudgetRecord(db, record, {
       store: READER_CACHE_PDF_STORE,
       key: keyId,
       bytes: input.bytes.byteLength,
       lastAccess: now,
     })
-    return {
-      stored: true,
-      bytes: input.bytes.byteLength,
-      generation,
-    }
   }
 
   async readManifest<T = unknown>(
@@ -725,9 +800,9 @@ export class ReaderPersistentCache {
     fileVersion: string,
   ): Promise<T | null> {
     const db = await this.#requireDb()
-    await this.currentGeneration()
-    const tx = db.transaction(READER_CACHE_MANIFEST_STORE, "readwrite")
+    const tx = db.transaction([READER_CACHE_META_STORE, READER_CACHE_MANIFEST_STORE], "readwrite")
     const store = tx.objectStore(READER_CACHE_MANIFEST_STORE)
+    const generation = await this.#transactionGeneration(tx)
     const record = await requestToPromise<ManifestRecord | undefined>(
       store.get(bookId),
     )
@@ -735,11 +810,12 @@ export class ReaderPersistentCache {
     if (
       record === undefined ||
       record.fileVersion !== fileVersion ||
-      record.generation !== this.#generation ||
+      record.generation !== generation ||
       now - record.lastAccess > this.#budget.maxAgeMs
     ) {
-      if (record !== undefined) {
-        store.delete(bookId)
+      if (record !== undefined &&
+          (record.generation !== generation || now - record.lastAccess > this.#budget.maxAgeMs)) {
+        await this.#removeCacheRecord(tx, store, bookId, record.bytes)
       }
       await transactionDone(tx)
       this.#removeLedgerEntry(READER_CACHE_MANIFEST_STORE, bookId)
@@ -763,23 +839,6 @@ export class ReaderPersistentCache {
   }): Promise<CacheWriteResult> {
     const db = await this.#requireDb()
     const now = this.#now()
-    const tx = db.transaction(
-      [READER_CACHE_META_STORE, READER_CACHE_MANIFEST_STORE],
-      "readwrite",
-    )
-    const metaStore = tx.objectStore(READER_CACHE_META_STORE)
-    const generationRecord = await requestToPromise<
-      MetaRecord | undefined
-    >(metaStore.get(CACHE_GENERATION_KEY))
-    const generation =
-      generationRecord !== undefined &&
-      typeof generationRecord.value === "number"
-        ? Math.floor(generationRecord.value)
-        : this.#generation
-    if (input.generation !== generation) {
-      tx.abort()
-      return { stored: false, reason: "stale-generation" }
-    }
     const bytes = jsonBytes(input.manifest)
     const record: ManifestRecord = {
       bookId: input.bookId,
@@ -789,67 +848,39 @@ export class ReaderPersistentCache {
       bytes,
       createdAt: now,
       lastAccess: now,
-      generation,
+      generation: input.generation,
     }
-    tx.objectStore(READER_CACHE_MANIFEST_STORE).put(record)
-    try {
-      await transactionDone(tx)
-    } catch (error) {
-      return {
-        stored: false,
-        reason: "storage-error",
-        error: errorMessage(error),
-      }
-    }
-    await this.#recordWrite(db, {
+    return this.#writeBudgetRecord(db, record, {
       store: READER_CACHE_MANIFEST_STORE,
       key: input.bookId,
       bytes,
       lastAccess: now,
     })
-    return { stored: true, bytes, generation }
   }
 
   async usage(): Promise<PersistentCacheUsage> {
     const db = await this.#requireDb()
-    await this.#enforceBudget(db, true)
-    const tx = db.transaction(
-      [
-        READER_CACHE_CONTENT_STORE,
-        READER_CACHE_PDF_STORE,
-        READER_CACHE_MANIFEST_STORE,
-      ],
-      "readonly",
-    )
-    const [content, chunks, manifests] = await Promise.all([
-      requestToPromise<ContentMetaRecord[]>(
-        tx.objectStore(READER_CACHE_CONTENT_STORE).getAll(),
-      ),
-      requestToPromise<PdfChunkRecord[]>(
-        tx.objectStore(READER_CACHE_PDF_STORE).getAll(),
-      ),
-      requestToPromise<ManifestRecord[]>(
-        tx.objectStore(READER_CACHE_MANIFEST_STORE).getAll(),
-      ),
-    ])
-    await transactionDone(tx)
-    const sum = (
-      records: Array<{
-        bytes?: number | Uint8Array
-        byteLength?: number
-      }>,
-    ): CacheLayerUsage => ({
-      bytes: records.reduce((total, record) => {
-        if (typeof record.bytes === "number") {
-          return total + record.bytes
-        }
-        return total + (record.bytes?.byteLength ?? record.byteLength ?? 0)
-      }, 0),
-      entries: records.length,
+    const generation = await this.currentGeneration()
+    const layers = await this.#queueBudget(async () => {
+      if (!(await this.#rebuildLedger(db, true))) {
+        throw new Error("暂时无法读取浏览器缓存用量。")
+      }
+      await this.#enforceBudgetLocked(db)
+      const byStore = {
+        [READER_CACHE_CONTENT_STORE]: { bytes: 0, entries: 0 },
+        [READER_CACHE_PDF_STORE]: { bytes: 0, entries: 0 },
+        [READER_CACHE_MANIFEST_STORE]: { bytes: 0, entries: 0 },
+      }
+      for (const entry of this.#ledger?.values() ?? []) {
+        const usage = byStore[entry.store]
+        usage.bytes += entry.bytes
+        usage.entries += 1
+      }
+      return byStore
     })
-    const contentUsage = sum(content)
-    const pdfUsage = sum(chunks)
-    const manifestUsage = sum(manifests)
+    const contentUsage = layers[READER_CACHE_CONTENT_STORE]
+    const pdfUsage = layers[READER_CACHE_PDF_STORE]
+    const manifestUsage = layers[READER_CACHE_MANIFEST_STORE]
     return {
       content: contentUsage,
       pdfChunks: pdfUsage,
@@ -865,7 +896,7 @@ export class ReaderPersistentCache {
           manifestUsage.entries,
       },
       cacheStorageNames: await this.#contentCacheNames(),
-      generation: this.#generation,
+      generation,
     }
   }
 
@@ -954,17 +985,13 @@ export class ReaderPersistentCache {
 
     try {
       const db = await this.#requireDb()
-      const tx = db.transaction(
-        [
-          READER_CACHE_CONTENT_STORE,
-          READER_CACHE_PDF_STORE,
-          READER_CACHE_MANIFEST_STORE,
-        ],
-        "readwrite",
-      )
+      const tx = db.transaction(BUDGET_TRANSACTION_STORES, "readwrite")
       tx.objectStore(READER_CACHE_CONTENT_STORE).clear()
       tx.objectStore(READER_CACHE_PDF_STORE).clear()
       tx.objectStore(READER_CACHE_MANIFEST_STORE).clear()
+      tx.objectStore(READER_CACHE_META_STORE).put({
+        key: CACHE_BUDGET_USAGE_KEY, value: { bytes: 0, entries: 0 },
+      })
       await transactionDone(tx)
     } catch (error) {
       failures.push({
@@ -1040,32 +1067,271 @@ export class ReaderPersistentCache {
     return record ?? null
   }
 
-  async #putContentMeta(
+  async #updateContentMeta(
     db: IDBDatabase,
-    record: ContentMetaRecord,
-  ): Promise<void> {
-    const tx = db.transaction(READER_CACHE_CONTENT_STORE, "readwrite")
-    tx.objectStore(READER_CACHE_CONTENT_STORE).put(record)
-    await transactionDone(tx)
-  }
-
-  async #deleteContentMeta(
-    db: IDBDatabase,
-    key: string,
-  ): Promise<void> {
-    const tx = db.transaction(READER_CACHE_CONTENT_STORE, "readwrite")
-    tx.objectStore(READER_CACHE_CONTENT_STORE).delete(key)
-    await transactionDone(tx)
+    expected: ContentMetaRecord,
+    generation: number,
+    lastAccess?: number,
+  ): Promise<boolean> {
+    const tx = db.transaction([READER_CACHE_META_STORE, READER_CACHE_CONTENT_STORE], "readwrite")
+    const store = tx.objectStore(READER_CACHE_CONTENT_STORE)
+    const done = transactionDone(tx)
+    const current = await this.#transactionGeneration(tx)
+    const record = await requestToPromise<ContentMetaRecord | undefined>(store.get(expected.key))
+    if (record === undefined || current !== generation ||
+        record.generation !== expected.generation || record.createdAt !== expected.createdAt) {
+      await done
+      return false
+    }
+    if (lastAccess === undefined) {
+      await this.#removeCacheRecord(tx, store, record.key, record.bytes)
+    } else if (lastAccess > record.lastAccess) {
+      store.put({ ...record, lastAccess })
+    }
+    await done
+    return true
   }
 
   async #deleteContentEntry(
     db: IDBDatabase,
     cache: Cache,
-    key: string,
+    meta: ContentMetaRecord,
+    generation: number,
   ): Promise<void> {
-    await cache.delete(contentRequest(key)).catch(() => undefined)
-    await this.#deleteContentMeta(db, key)
-    this.#removeLedgerEntry(READER_CACHE_CONTENT_STORE, key)
+    if (await this.#updateContentMeta(db, meta, generation)) {
+      if (await this.currentGeneration() === generation) {
+        await cache.delete(contentRequest(meta.key)).catch(() => undefined)
+      }
+      this.#removeLedgerEntry(READER_CACHE_CONTENT_STORE, meta.key)
+    }
+  }
+
+  async #transactionGeneration(tx: IDBTransaction): Promise<number> {
+    const record = await requestToPromise<MetaRecord | undefined>(
+      tx.objectStore(READER_CACHE_META_STORE).get(CACHE_GENERATION_KEY),
+    )
+    return typeof record?.value === "number" ? Math.floor(record.value) : this.#generation
+  }
+
+  async #sharedBudget(tx: IDBTransaction): Promise<CacheLayerUsage | undefined> {
+    const record = await requestToPromise<{ value: CacheLayerUsage } | undefined>(
+      tx.objectStore(READER_CACHE_META_STORE).get(CACHE_BUDGET_USAGE_KEY),
+    )
+    return record?.value
+  }
+
+  #setSharedBudget(tx: IDBTransaction, value: CacheLayerUsage): IDBRequest<IDBValidKey> {
+    return tx.objectStore(READER_CACHE_META_STORE).put({ key: CACHE_BUDGET_USAGE_KEY, value })
+  }
+
+  async #existingSize(store: IDBObjectStore, key: string, pdfBytes: number): Promise<number | undefined> {
+    if (store.name === READER_CACHE_PDF_STORE) {
+      // A canonical PDF key fixes the range length, so replacement needs no blob read.
+      const found = await requestToPromise(store.getKey(key))
+      return found === undefined ? undefined : pdfBytes
+    }
+    const record = await requestToPromise<{ bytes: number } | undefined>(store.get(key))
+    return record?.bytes
+  }
+
+  async #removeCacheRecord(
+    tx: IDBTransaction,
+    store: IDBObjectStore,
+    key: string,
+    bytes: number,
+  ): Promise<void> {
+    const totals = await this.#sharedBudget(tx)
+    store.delete(key)
+    if (totals !== undefined) {
+      this.#setSharedBudget(tx, {
+        bytes: Math.max(0, totals.bytes - bytes),
+        entries: Math.max(0, totals.entries - 1),
+      })
+    }
+  }
+
+  async #putCacheRecord(
+    db: IDBDatabase,
+    entry: BudgetEntry,
+    record: ContentMetaRecord | PdfChunkRecord | ManifestRecord,
+  ): Promise<boolean> {
+    const tx = db.transaction(BUDGET_TRANSACTION_STORES, "readwrite")
+    const done = transactionDone(tx)
+    try {
+      const current = await this.#transactionGeneration(tx)
+      if (record.generation !== current) {
+        await done
+        return false
+      }
+      // A legacy v1 database has no usage row. Seed it once under the same
+      // transaction as the first write so different tabs cannot race a baseline.
+      let totals = await this.#sharedBudget(tx)
+      if (totals === undefined) {
+        const existing = await collectBudgetEntries(tx)
+        totals = {
+          bytes: existing.reduce((total, item) => total + item.bytes, 0),
+          entries: existing.length,
+        }
+      }
+      const store = tx.objectStore(entry.store)
+      const previousBytes = await this.#existingSize(store, entry.key, entry.bytes)
+      const next = {
+        bytes: totals.bytes - (previousBytes ?? 0) + entry.bytes,
+        entries: totals.entries + (previousBytes === undefined ? 1 : 0),
+      }
+      if (next.bytes > this.#budget.maxBytes || next.entries > this.#budget.maxEntries) {
+        throw new PersistentBudgetExceeded("阅读缓存达到容量上限。")
+      }
+      await Promise.all([
+        requestToPromise(store.put(record)),
+        requestToPromise(this.#setSharedBudget(tx, next)),
+      ])
+      await done
+      return true
+    } catch (error) {
+      // An aborted quota transaction can reject both its write and completion.
+      await done.catch(() => undefined)
+      throw error
+    }
+  }
+
+  async #writeBudgetRecord(
+    db: IDBDatabase,
+    record: PdfChunkRecord | ManifestRecord,
+    entry: BudgetEntry,
+  ): Promise<CacheWriteResult> {
+    const generation = record.generation
+    try {
+      const written = await this.#retryQuota(db, entry, generation, () =>
+        this.#putCacheRecord(db, entry, record),
+      )
+      if (!written) return { stored: false, reason: "stale-generation" }
+    } catch (error) {
+      return { stored: false, reason: "storage-error", error: errorMessage(error) }
+    }
+    // The response no longer occupies a PDF write slot once IndexedDB commits.
+    if (entry.store === READER_CACHE_PDF_STORE) {
+      void this.#recordWrite(db, entry)
+    } else {
+      await this.#recordWrite(db, entry)
+    }
+    return { stored: true, bytes: entry.bytes, generation }
+  }
+
+  async #retryQuota(
+    db: IDBDatabase,
+    entry: BudgetEntry,
+    generation: number,
+    write: () => Promise<boolean>,
+  ): Promise<boolean> {
+    try {
+      return await write()
+    } catch (error) {
+      const overBudget = error instanceof PersistentBudgetExceeded
+      if (!overBudget && (!(error instanceof DOMException) || error.name !== "QuotaExceededError")) throw error
+      const recovered = await this.#queueBudget(() =>
+        this.#reclaimQuota(db, entry, generation, overBudget),
+      ).catch(() => false)
+      if (await this.currentGeneration() !== generation) return false
+      if (!recovered) throw error
+      return write()
+    }
+  }
+
+  async #reclaimQuota(
+    db: IDBDatabase,
+    incoming: BudgetEntry,
+    generation: number,
+    overBudget: boolean,
+  ): Promise<boolean> {
+    if (incoming.bytes > this.#budget.maxBytes) return false
+    const meta = db.transaction(READER_CACHE_META_STORE, "readonly")
+    const [current, shared] = await Promise.all([
+      this.#transactionGeneration(meta),
+      this.#sharedBudget(meta),
+      transactionDone(meta),
+    ])
+    if (current !== generation || !(await this.#ensureLedger(db))) return false
+    let totals = shared
+    if (this.#now() - this.#ledgerLoadedAt >= BUDGET_LEDGER_RESEED_MS) {
+      if (!(await this.#rebuildLedger(db, true))) return false
+      totals = { bytes: this.#ledgerBytes, entries: this.#ledger?.size ?? 0 }
+    }
+
+    const cache = await this.#requireContentCache().catch(() => null)
+    const pickCandidates = () => this.#oldestBudgetEntries()
+      .filter((entry) => (overBudget || entry.bytes > 0) &&
+        (entry.store !== incoming.store || entry.key !== incoming.key) &&
+        (entry.store !== READER_CACHE_CONTENT_STORE || cache !== null))
+      .slice(0, QUOTA_RECOVERY_ENTRY_LIMIT)
+    const existing = this.#ledger?.get(budgetEntryKey(incoming.store, incoming.key))
+    const requiredBytes = overBudget
+      ? Math.max(0, (totals?.bytes ?? this.#ledgerBytes) - (existing?.bytes ?? 0) + incoming.bytes - this.#budget.maxBytes)
+      : Math.max(1, incoming.bytes)
+    const requiredEntries = overBudget
+      ? Math.max(0, (totals?.entries ?? this.#ledger?.size ?? 0) + (existing === undefined ? 1 : 0) - this.#budget.maxEntries)
+      : 0
+    if (requiredBytes === 0 && requiredEntries === 0) return true
+
+    let candidates = pickCandidates()
+    const byteCount = (items: BudgetEntry[]) => items.reduce((total, entry) => total + entry.bytes, 0)
+    if (candidates.length < requiredEntries || byteCount(candidates) < requiredBytes) {
+      if (!(await this.#rebuildLedger(db))) return false
+      candidates = pickCandidates()
+    }
+    const availableBytes = byteCount(candidates)
+    if (candidates.length < requiredEntries || availableBytes < requiredBytes) return false
+    // Leave headroom at the configured cap so sequential reads need one LRU
+    // pass per group of blocks. Physical quota errors reclaim only the write's bytes.
+    const batchBytes = Math.min(QUOTA_RECOVERY_ENTRY_LIMIT * PDF_CHUNK_SIZE, Math.floor(this.#budget.maxBytes / 100))
+    const batchEntries = Math.min(QUOTA_RECOVERY_ENTRY_LIMIT, Math.floor(this.#budget.maxEntries / 100))
+    const wantedBytes = overBudget && requiredBytes > 0
+      ? Math.min(availableBytes, Math.max(requiredBytes, batchBytes)) : requiredBytes
+    const wantedEntries = overBudget && requiredEntries > 0
+      ? Math.min(candidates.length, Math.max(requiredEntries, batchEntries)) : requiredEntries
+    let freed = 0
+    let deleted = 0
+    for (const entry of candidates) {
+      if (await this.#evictBudgetEntry(db, entry, generation, cache).catch(() => false)) {
+        freed += entry.bytes
+        deleted += 1
+        if (freed >= wantedBytes && deleted >= wantedEntries) return true
+      }
+    }
+    return freed >= requiredBytes && deleted >= requiredEntries
+  }
+
+  #oldestBudgetEntries(): BudgetEntry[] {
+    return [...(this.#ledger?.values() ?? [])].sort((a, b) => a.lastAccess - b.lastAccess)
+  }
+
+  async #evictBudgetEntry(
+    db: IDBDatabase,
+    entry: BudgetEntry,
+    generation: number,
+    cache: Cache | null,
+  ): Promise<boolean> {
+    const tx = db.transaction([READER_CACHE_META_STORE, entry.store], "readwrite")
+    const done = transactionDone(tx)
+    const store = tx.objectStore(entry.store)
+    const current = await this.#transactionGeneration(tx)
+    if (current !== generation) {
+      await done
+      return false
+    }
+    const bytes = await this.#existingSize(store, entry.key, entry.bytes)
+    if (bytes === undefined) {
+      await done
+      this.#removeLedgerEntry(entry.store, entry.key)
+      return false
+    }
+    await this.#removeCacheRecord(tx, store, entry.key, bytes)
+    await done
+    this.#removeLedgerEntry(entry.store, entry.key)
+    if (entry.store === READER_CACHE_CONTENT_STORE && cache !== null) {
+      return await this.currentGeneration() === generation && await cache.delete(contentRequest(entry.key))
+    }
+    return true
   }
 
   /**
@@ -1074,46 +1340,26 @@ export class ReaderPersistentCache {
    */
   async #readBudgetEntries(
     db: IDBDatabase,
+    reconcileShared = false,
   ): Promise<BudgetEntry[] | null> {
     try {
-      const tx = db.transaction(
-        [
-          READER_CACHE_CONTENT_STORE,
-          READER_CACHE_PDF_STORE,
-          READER_CACHE_MANIFEST_STORE,
-        ],
-        "readonly",
-      )
-      const content = await requestToPromise<ContentMetaRecord[]>(
-        tx.objectStore(READER_CACHE_CONTENT_STORE).getAll(),
-      )
-      const chunks = await requestToPromise<PdfChunkRecord[]>(
-        tx.objectStore(READER_CACHE_PDF_STORE).getAll(),
-      )
-      const manifests = await requestToPromise<ManifestRecord[]>(
-        tx.objectStore(READER_CACHE_MANIFEST_STORE).getAll(),
-      )
-      await transactionDone(tx)
-      return [
-        ...content.map((record): BudgetEntry => ({
-          store: READER_CACHE_CONTENT_STORE,
-          key: record.key,
-          bytes: record.bytes,
-          lastAccess: record.lastAccess,
-        })),
-        ...chunks.map((record): BudgetEntry => ({
-          store: READER_CACHE_PDF_STORE,
-          key: record.key,
-          bytes: record.byteLength,
-          lastAccess: record.lastAccess,
-        })),
-        ...manifests.map((record): BudgetEntry => ({
-          store: READER_CACHE_MANIFEST_STORE,
-          key: record.bookId,
-          bytes: record.bytes,
-          lastAccess: record.lastAccess,
-        })),
-      ]
+      const tx = reconcileShared
+        ? db.transaction(BUDGET_TRANSACTION_STORES, "readwrite")
+        : db.transaction(BUDGET_STORES, "readonly")
+      const done = transactionDone(tx)
+      const projected = collectBudgetEntries(tx).then(async (entries) => {
+        if (reconcileShared) {
+          // An already-open, older client may still write v1 without the totals.
+          // Calibrate and publish under one transaction with all managed stores.
+          await requestToPromise(this.#setSharedBudget(tx, {
+            bytes: entries.reduce((total, entry) => total + entry.bytes, 0),
+            entries: entries.length,
+          }))
+        }
+        return entries
+      })
+      const [entries] = await Promise.all([projected, done])
+      return entries
     } catch {
       return null
     }
@@ -1154,8 +1400,8 @@ export class ReaderPersistentCache {
     return this.#ledger !== null
   }
 
-  async #rebuildLedger(db: IDBDatabase): Promise<boolean> {
-    const entries = await this.#readBudgetEntries(db)
+  async #rebuildLedger(db: IDBDatabase, reconcileShared = false): Promise<boolean> {
+    const entries = await this.#readBudgetEntries(db, reconcileShared)
     if (entries === null) {
       return false
     }
@@ -1252,25 +1498,12 @@ export class ReaderPersistentCache {
           this.#budgetWrites >= BUDGET_WRITE_INTERVAL ||
           now - this.#lastBudgetCheck >= BUDGET_TIME_INTERVAL_MS
         ) {
-          await this.#enforceBudgetLocked(db, false)
+          await this.#enforceBudgetLocked(db)
         }
       })
     } catch {
       // 预算记账失败不阻塞缓存写入；下次写入或 usage() 会重试。
     }
-  }
-
-  async #enforceBudget(
-    db: IDBDatabase,
-    rebuild = false,
-  ): Promise<void> {
-    await this.#queueBudget(async () => {
-      try {
-        await this.#enforceBudgetLocked(db, rebuild)
-      } catch {
-        // 预算检查失败不阻塞读取/写入。
-      }
-    })
   }
 
   #hasExpiredEntries(
@@ -1285,23 +1518,16 @@ export class ReaderPersistentCache {
     return false
   }
 
-  async #enforceBudgetLocked(
-    db: IDBDatabase,
-    rebuild: boolean,
-  ): Promise<void> {
+  async #enforceBudgetLocked(db: IDBDatabase): Promise<void> {
     const now = this.#now()
     this.#lastBudgetCheck = now
     this.#budgetWrites = 0
-    if (rebuild) {
-      if (!(await this.#rebuildLedger(db))) {
-        return
-      }
-    } else if (!(await this.#ensureLedger(db))) {
+    if (!(await this.#ensureLedger(db))) {
       return
     }
     // 账本可能落后于其它标签页；定期重建，避免长期漏记。
     if (now - this.#ledgerLoadedAt >= BUDGET_LEDGER_RESEED_MS) {
-      if (!(await this.#rebuildLedger(db))) {
+      if (!(await this.#rebuildLedger(db, true))) {
         return
       }
     }
@@ -1316,41 +1542,24 @@ export class ReaderPersistentCache {
     ) {
       return
     }
-    const entries = [...ledger.values()].sort(
-      (a, b) => a.lastAccess - b.lastAccess,
-    )
+    const entries = this.#oldestBudgetEntries()
     const cache =
       this.#cacheStorage === null
         ? null
         : await this.#requireContentCache().catch(() => null)
-    let totalBytes = this.#ledgerBytes
-    let totalEntries = ledger.size
+    const generation = await this.currentGeneration()
     for (const entry of entries) {
       const isExpired =
         now - entry.lastAccess > this.#budget.maxAgeMs
       if (
         !isExpired &&
-        totalBytes <= this.#budget.maxBytes &&
-        totalEntries <= this.#budget.maxEntries
+        this.#ledgerBytes <= this.#budget.maxBytes &&
+        ledger.size <= this.#budget.maxEntries
       ) {
         break
       }
       try {
-        if (entry.store === READER_CACHE_CONTENT_STORE) {
-          if (cache !== null) {
-            await cache
-              .delete(contentRequest(entry.key))
-              .catch(() => undefined)
-          }
-          await this.#deleteContentMeta(db, entry.key)
-        } else {
-          const tx = db.transaction(entry.store, "readwrite")
-          tx.objectStore(entry.store).delete(entry.key)
-          await transactionDone(tx)
-        }
-        totalBytes -= entry.bytes
-        totalEntries -= 1
-        this.#removeLedgerEntry(entry.store, entry.key)
+        await this.#evictBudgetEntry(db, entry, generation, cache)
       } catch {
         // 单条淘汰失败不阻塞其它条目；下次写入再重试。
       }

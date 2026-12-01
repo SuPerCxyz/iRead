@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { CheckCircle2, RotateCcw, Save, Globe2 } from "lucide-react"
+import { CheckCircle2, ChevronDown, RotateCcw, Globe2 } from "lucide-react"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -29,6 +29,7 @@ import {
 import {
   formatSettingValue,
   mergePendingIntoGlobal,
+  READER_REFLOW_TABS,
   READER_SETTING_GROUPS,
   readSettingSource,
   readSettingValue,
@@ -37,6 +38,7 @@ import {
   settingStorageValue,
   type ReaderSettingField,
   type ReaderSettingGroup,
+  type ReaderSettingSubsection,
 } from "./settings-model"
 import {
   conflictRevision,
@@ -49,6 +51,7 @@ import {
 import { readerQueryKeys } from "./query-keys"
 import { epubSettingsPatch, readerSurfaceColors, validateEpubColors } from "./epub-settings"
 import type { ReaderSettingsDraftView } from "./use-reader-settings-draft"
+import { fieldWithReaderFonts, useReaderFonts } from "../reader-fonts"
 
 interface ReaderSettingsPanelProps {
   bookId: string
@@ -56,6 +59,8 @@ interface ReaderSettingsPanelProps {
   format: BookFormat | null
   profile: ReaderProfile
   enabled: boolean
+  customFontsAvailable: boolean
+  epubWidthCapped: boolean
   pending: Record<string, unknown>
   onPendingChange: (next: Record<string, unknown>) => void
   autoSave: ReaderSettingsDraftView
@@ -115,11 +120,14 @@ export function ReaderSettingsPanel({
   format,
   profile,
   enabled,
+  customFontsAvailable,
+  epubWidthCapped,
   pending,
   onPendingChange,
   autoSave,
 }: ReaderSettingsPanelProps) {
   const queryClient = useQueryClient()
+  const fonts = useReaderFonts(customFontsAvailable)
   const settingGroups = useMemo(() => {
     if (format === "epub") {
       return READER_SETTING_GROUPS.filter((group) => group.id === "reflow")
@@ -132,17 +140,30 @@ export function ReaderSettingsPanel({
     }
     return READER_SETTING_GROUPS
   }, [format])
-  const defaultTab = settingGroups[0]?.id ?? "reflow"
-  const [tab, setTab] = useState<string>(defaultTab)
-  const activeTab = settingGroups.some((group) => group.id === tab)
-    ? tab
-    : defaultTab
+  const isEpub = format === "epub"
+  const reflowGroup = isEpub ? settingGroups[0] ?? null : null
+  const singleGroup = isEpub ? null : settingGroups[0] ?? null
+  const [tab, setTab] = useState<string>(READER_REFLOW_TABS[0]?.id ?? "font")
+  const activeTab = isEpub
+    ? READER_REFLOW_TABS.some((item) => item.id === tab)
+      ? tab
+      : READER_REFLOW_TABS[0]?.id ?? "font"
+    : "single"
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const selectTab = (next: string) => {
+    setTab(next)
+    window.requestAnimationFrame(() => {
+      scrollRef.current
+        ?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')
+        ?.scrollTo({ top: 0 })
+    })
+  }
   const [status, setStatus] = useState<SaveStatus>(() => ({
     kind: "idle",
     message:
       Object.keys(pending).length > 0
         ? "有未保存的更改。"
-        : "读取设置后可修改；保存范围由下方按钮决定。",
+        : "修改会自动保存到本书。",
   }))
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [conflict, setConflict] = useState<ConflictState | null>(null)
@@ -182,6 +203,7 @@ export function ReaderSettingsPanel({
   const pendingCount = Object.keys(pending).length
   const promotionCount = Object.keys(autoSave.promotion).length
   const saving = status.kind === "saving"
+  const showSyncRetry = autoSave.status === "error" && !unavailable && !fatalError && conflict === null
 
   const refreshAll = async () => {
     await queryClient.invalidateQueries({ queryKey: readerQueryKeys.root })
@@ -420,9 +442,11 @@ export function ReaderSettingsPanel({
       : readSettingSource(overrides.fieldSources, group.id, field.key) ??
         (bookValue === undefined ? "built-in" : "book")
     const id = `reader-setting-${group.id}-${field.key}`
+    const displayField = customFontsAvailable ? fieldWithReaderFonts(field, value, fonts.data ?? []) : field
+    const widthLimitApplies = group.id === "reflow" && field.key === "horizontalMargin" && epubWidthCapped
 
     return (
-      <Field className="iread-reader-settings__field" key={path}>
+      <Field className="iread-reader-settings__field" key={path} aria-describedby={widthLimitApplies ? `${id}-description` : undefined}>
         <div className="iread-reader-settings__field-head">
           <FieldLabel htmlFor={id}>{field.label}</FieldLabel>
           <Badge
@@ -433,13 +457,15 @@ export function ReaderSettingsPanel({
           </Badge>
         </div>
         <div className="iread-reader-settings__control">
-          {renderControl(group, field, value, unavailable || saving)}
+          {renderControl(group, displayField, value, unavailable || saving)}
           <span className="iread-reader-settings__value">
-            {formatSettingValue(field, value)}
+            {formatSettingValue(displayField, value)}
           </span>
         </div>
-        <FieldDescription className="iread-reader-settings__description">
-          {field.description}
+        <FieldDescription id={`${id}-description`} className="iread-reader-settings__description">
+          {widthLimitApplies
+            ? "当前正文宽度受上限限制。留白使可用宽度低于上限时，正文才会收窄。"
+            : field.description}
         </FieldDescription>
         {fieldErrors[path] ? <p role="alert" className="iread-reader-settings__status" data-status="error">{fieldErrors[path]}</p> : null}
       </Field>
@@ -464,13 +490,53 @@ export function ReaderSettingsPanel({
     </div>
   )
 
+  const renderTabFields = (
+    group: ReaderSettingGroup,
+    keys: string[],
+  ) => (
+    <div className="iread-reader-settings__fields">
+      {keys.map((key) => {
+        const field = group.fields.find((item) => item.key === key)
+        if (field === undefined) {
+          return null
+        }
+        return unavailable
+          ? renderUnavailableField(group, field)
+          : renderField(group, field)
+      })}
+    </div>
+  )
+
+  const renderSubsection = (
+    group: ReaderSettingGroup,
+    subsection: ReaderSettingSubsection,
+  ) => (
+    <details className="iread-reader-settings__more" key={subsection.id}>
+      <summary>
+        <span>{subsection.label}</span>
+        <ChevronDown aria-hidden="true" />
+      </summary>
+      <p className="iread-reader-settings__description">
+        {subsection.description}
+      </p>
+      {renderTabFields(group, subsection.fieldKeys)}
+    </details>
+  )
+
   return (
     <div className="iread-reader-settings">
-      <p className="iread-reader-settings__status" role="status" aria-live="polite" data-reader-autosave={autoSave.status}>
-        {autoSave.message}{!autoSave.localSaved ? " 未能写入本机，关闭前请确认服务器已保存。" : ""}
-      </p>
-      <ScrollArea className="iread-reader-settings__scroll">
-      <div className="iread-reader-settings__content">
+      <div className="iread-reader-settings__sync">
+        <p className="iread-reader-settings__status" role="status" aria-live="polite" data-reader-autosave={autoSave.status}>
+          {autoSave.message}{!autoSave.localSaved ? " 未能写入本机，关闭前请确认服务器已保存。" : ""}
+        </p>
+        {showSyncRetry ? (
+          <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => {
+            void autoSave.flush().catch(() => {})
+          }}>
+            重新同步
+          </Button>
+        ) : null}
+      </div>
       {loading ? (
         <p className="iread-reader-panel__status" role="status">
           正在读取阅读设置…
@@ -504,41 +570,64 @@ export function ReaderSettingsPanel({
         </Alert>
       ) : null}
 
-      <Tabs
-        value={activeTab}
-        onValueChange={setTab}
-        className="iread-reader-settings__tabs"
-      >
-        <TabsList className="iread-reader-settings__tabs-list">
-          {settingGroups.map((group, index) => (
-            <TabsTrigger
-              key={group.id}
-              value={group.id}
-              data-reader-panel-focus={index === 0 ? "" : undefined}
-            >
-              {group.label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-        {settingGroups.map((group) => (
-          <TabsContent
-            key={group.id}
-            value={group.id}
-            className="iread-reader-settings__tab-content"
-          >
-            <div className="iread-reader-settings__group-description">
-              {group.description}
-            </div>
-              <div className="iread-reader-settings__fields">
-                {group.fields.map((field) =>
-                  unavailable
-                    ? renderUnavailableField(group, field)
-                    : renderField(group, field),
-                )}
+      {isEpub && reflowGroup !== null ? (
+        <Tabs
+          value={activeTab}
+          onValueChange={selectTab}
+          className="iread-reader-settings__tabs"
+        >
+          <TabsList className="iread-reader-settings__tabs-list">
+            {READER_REFLOW_TABS.map((item, index) => (
+              <TabsTrigger
+                key={item.id}
+                value={item.id}
+                data-reader-panel-focus={index === 0 ? "" : undefined}
+              >
+                {item.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <div className="iread-reader-settings__scroll" ref={scrollRef}>
+            <ScrollArea className="iread-reader-settings__scroll-area">
+              <div className="iread-reader-settings__content">
+                {READER_REFLOW_TABS.map((item) => (
+                  <TabsContent
+                    key={item.id}
+                    value={item.id}
+                    className="iread-reader-settings__tab-content"
+                  >
+                    <div className="iread-reader-settings__group-description">
+                      {item.description}
+                    </div>
+                    {renderTabFields(reflowGroup, item.fieldKeys)}
+                    {item.subsections?.map((subsection) =>
+                      renderSubsection(reflowGroup, subsection),
+                    )}
+                  </TabsContent>
+                ))}
               </div>
-          </TabsContent>
-        ))}
-      </Tabs>
+            </ScrollArea>
+          </div>
+        </Tabs>
+      ) : singleGroup !== null ? (
+        <div className="iread-reader-settings__scroll" ref={scrollRef}>
+          <ScrollArea className="iread-reader-settings__scroll-area">
+            <div className="iread-reader-settings__content">
+              <div
+                className="iread-reader-settings__group-description"
+                tabIndex={-1}
+                data-reader-panel-focus
+              >
+                {singleGroup.description}
+              </div>
+              {renderTabFields(
+                singleGroup,
+                singleGroup.fields.map((field) => field.key),
+              )}
+            </div>
+          </ScrollArea>
+        </div>
+      ) : null}
 
       <div className="iread-reader-settings__footer">
         {autoSave.status === "conflict" && conflict === null ? (
@@ -547,21 +636,23 @@ export function ReaderSettingsPanel({
             <Button type="button" size="sm" onClick={() => { void autoSave.keepLocal().catch(() => {}) }}>保留本机选择并重新保存</Button>
           </div>
         ) : null}
-        <p
-          className="iread-reader-settings__status"
-          role="status"
-          aria-live="polite"
-          data-status={unavailable ? "error" : status.kind}
-        >
-          {status.kind === "saved" && !unavailable ? (
-            <CheckCircle2 aria-hidden="true" />
-          ) : null}
-          {unavailable
-            ? pendingCount > 0
-              ? "设置服务不可用；本机草稿已保留，尚未保存。"
-              : "设置服务不可用，当前不能保存。"
-            : status.message}
-        </p>
+        {unavailable || status.kind !== "idle" || conflict !== null ? (
+          <p
+            className="iread-reader-settings__status"
+            role="status"
+            aria-live="polite"
+            data-status={unavailable ? "error" : status.kind}
+          >
+            {status.kind === "saved" && !unavailable ? (
+              <CheckCircle2 aria-hidden="true" />
+            ) : null}
+            {unavailable
+              ? pendingCount > 0
+                ? "设置服务不可用；本机草稿已保留，尚未保存。"
+                : "设置服务不可用，当前不能保存。"
+              : status.message}
+          </p>
+        ) : null}
 
         {conflict === null ? null : (
           <div className="iread-reader-settings__conflict">
@@ -578,30 +669,21 @@ export function ReaderSettingsPanel({
           <Button
             type="button"
             size="sm"
-            disabled={unavailable || saving || (pendingCount === 0 && !autoSave.reset)}
-            onClick={() => {
-              void saveBook()
-            }}
-          >
-            <Save aria-hidden="true" />
-            立即保存本书
-          </Button>
-          <Button
-            type="button"
-            size="sm"
             variant="outline"
+            aria-label="设为全局默认"
             disabled={unavailable || saving || promotionCount === 0}
             onClick={() => {
               void saveGlobal()
             }}
           >
             <Globe2 aria-hidden="true" />
-            设为全局默认
+            <span className="iread-reader-settings__action-label">设为全局</span>
           </Button>
           <Button
             type="button"
             size="sm"
             variant="outline"
+            aria-label="恢复本书默认"
             disabled={
               unavailable ||
               saving ||
@@ -614,16 +696,10 @@ export function ReaderSettingsPanel({
             }}
           >
             <RotateCcw aria-hidden="true" />
-            恢复本书默认
+            <span className="iread-reader-settings__action-label">恢复默认</span>
           </Button>
         </div>
-        <p className="iread-reader-settings__note">
-          本书更改会自动保存；“设为全局默认”仅显式提交本次改动字段（自动保存成功后仍可操作），
-          不隐式删除其他书籍的本书覆盖。单书设置不会复制整份有效值。
-        </p>
       </div>
-      </div>
-      </ScrollArea>
     </div>
   )
 }

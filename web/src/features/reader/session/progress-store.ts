@@ -39,6 +39,8 @@ export interface ProgressMutation {
   fileVersion: string
   format: BookFormat
   baseRevision: string
+  restartRevision?: string
+  offline?: true
   locatorType: ReaderLocatorType
   locatorPayload: ReaderLocatorPayload
   progressPercent: number
@@ -62,6 +64,7 @@ export interface ProgressSnapshotRecord {
   locatorPayload: ReaderLocatorPayload
   progressPercent: number
   revision: string
+  restartRevision?: string
   updatedAt: string
   savedAt: string
   mutationId: string | null
@@ -113,6 +116,8 @@ export interface ProgressPersistence {
      * baseRevision，否则同一 mutationId 的重试会变成 state_conflict。
      */
     baseRevision?: string
+    restartRevision?: string
+    offline?: true
   }): Promise<SavedLocalProgress>
   markSyncing(
     bookId: string,
@@ -146,6 +151,7 @@ export interface ProgressPersistence {
   adoptServer(
     bookId: string,
     server: ReaderProgress,
+    supersededMutations?: ReadonlySet<string>,
   ): Promise<ProgressSnapshotRecord>
   /**
    * 页面卸载 beacon 已被服务器接受后确认本地队列：beacon 提交的位置
@@ -164,6 +170,7 @@ export interface ProgressPersistence {
   resolveConflictLocally(
     bookId: string,
     baseRevision: string,
+    restartRevision?: string,
   ): Promise<ProgressOutboxRecord | null>
 }
 
@@ -252,6 +259,8 @@ function parseMutation(
       fileVersion: record.fileVersion,
       format: record.format,
       baseRevision: record.baseRevision,
+      ...(isNonNegativeRevision(record.restartRevision) ? { restartRevision: record.restartRevision } : {}),
+      ...(record.offline === true ? { offline: true as const } : {}),
       locatorType: location.locatorType,
       locatorPayload: location.locatorPayload,
       progressPercent: location.progressPercent,
@@ -333,6 +342,7 @@ function parseSnapshotRecord(
       locatorPayload: location.locatorPayload,
       progressPercent: location.progressPercent,
       revision: record.revision,
+      ...(isNonNegativeRevision(record.restartRevision) ? { restartRevision: record.restartRevision } : {}),
       updatedAt: record.updatedAt,
       savedAt: record.savedAt,
       mutationId:
@@ -416,6 +426,7 @@ function mutationFromSnapshot(
     fileVersion: snapshot.fileVersion,
     format: snapshot.format,
     baseRevision,
+    ...(snapshot.restartRevision ? { restartRevision: snapshot.restartRevision } : {}),
     locatorType: snapshot.locatorType,
     locatorPayload: snapshot.locatorPayload,
     progressPercent: snapshot.progressPercent,
@@ -437,6 +448,7 @@ export function snapshotFromServer(
     locatorPayload: server.locatorPayload,
     progressPercent: server.progressPercent,
     revision: server.revision,
+    ...(server.restartRevision ? { restartRevision: server.restartRevision } : {}),
     updatedAt: server.updatedAt,
     savedAt,
     mutationId: null,
@@ -653,6 +665,8 @@ export class ReaderProgressStore implements ProgressPersistence {
     locator: ReaderLocation
     mutationId: string
     baseRevision?: string
+    restartRevision?: string
+    offline?: true
   }): Promise<SavedLocalProgress> {
     const db = await this.#requireDb()
     const nowIso = new Date(this.#now()).toISOString()
@@ -689,6 +703,7 @@ export class ReaderProgressStore implements ProgressPersistence {
       locatorPayload: input.locator.locatorPayload,
       progressPercent: input.locator.progressPercent,
       revision: baseRevision,
+      ...(input.restartRevision ? { restartRevision: input.restartRevision } : {}),
       updatedAt: snapshot?.updatedAt ?? nowIso,
       savedAt: nowIso,
       mutationId: input.mutationId,
@@ -701,6 +716,7 @@ export class ReaderProgressStore implements ProgressPersistence {
       baseRevision,
       nowIso,
     )
+    if (input.offline) mutation.offline = true
     let nextOutbox: ProgressOutboxRecord
     if (outbox === null) {
       nextOutbox = {
@@ -1061,6 +1077,7 @@ export class ReaderProgressStore implements ProgressPersistence {
   async adoptServer(
     bookId: string,
     server: ReaderProgress,
+    supersededMutations?: ReadonlySet<string>,
   ): Promise<ProgressSnapshotRecord> {
     const db = await this.#requireDb()
     const tx = db.transaction(
@@ -1068,10 +1085,24 @@ export class ReaderProgressStore implements ProgressPersistence {
       "readwrite",
     )
     const snapshot = snapshotFromServer(bookId, server)
-    tx.objectStore(PROGRESS_SNAPSHOT_STORE).put(
-      snapshot as unknown as SnapshotStoreRecord,
-    )
-    tx.objectStore(PROGRESS_OUTBOX_STORE).delete(bookId)
+    const snapshots = tx.objectStore(PROGRESS_SNAPSHOT_STORE)
+    const outbox = tx.objectStore(PROGRESS_OUTBOX_STORE)
+    if (supersededMutations) {
+      const [stored, queue] = await Promise.all([
+        requestToPromise<SnapshotStoreRecord | undefined>(snapshots.get(bookId)),
+        requestToPromise<OutboxStoreRecord | undefined>(outbox.get(bookId)),
+      ])
+      const existing = parseSnapshotRecord(stored, bookId)
+      const record = parseOutboxRecord(queue, bookId)
+      const hasNewMutation = [record?.inFlight, record?.pending, record?.queued]
+        .some(item => item && !supersededMutations.has(item.mutationId))
+      if (hasNewMutation || existing?.fileVersion === server.fileVersion && BigInt(existing.revision) > BigInt(server.revision)) {
+        await transactionDone(tx)
+        return existing ?? snapshot
+      }
+    }
+    snapshots.put(snapshot as unknown as SnapshotStoreRecord)
+    outbox.delete(bookId)
     await transactionDone(tx)
     return snapshot
   }
@@ -1079,6 +1110,7 @@ export class ReaderProgressStore implements ProgressPersistence {
   async resolveConflictLocally(
     bookId: string,
     baseRevision: string,
+    restartRevision?: string,
   ): Promise<ProgressOutboxRecord | null> {
     const db = await this.#requireDb()
     const nowIso = new Date(this.#now()).toISOString()
@@ -1106,7 +1138,7 @@ export class ReaderProgressStore implements ProgressPersistence {
     }
     const next: ProgressOutboxRecord = {
       ...record,
-      pending: { ...record.pending, baseRevision },
+      pending: { ...record.pending, baseRevision, restartRevision },
       state: "pending",
       conflict: null,
       lastError: "",

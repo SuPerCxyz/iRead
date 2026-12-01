@@ -436,18 +436,12 @@ func (s *Store) PutReadingGoal(ctx context.Context, year int, targetBooks int64,
 	return goal, true, nil
 }
 
-// FinishedBooksBetween 统计进度在区间内被更新为 finished 的书籍数。
-// reading_progress 无独立完成时间，使用最近一次进度更新时间近似。
+// FinishedBooksBetween 统计区间内有完成证据的不同书籍，独立于当前续读位置。
 func (s *Store) FinishedBooksBetween(ctx context.Context, start, end time.Time) (int64, error) {
 	var count int64
 	err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		FROM books b
-		JOIN reading_progress rp ON rp.book_id = b.id
-		LEFT JOIN book_metadata m ON m.book_id = b.id
-		WHERE `+finishedExpr+`
-		  AND julianday(rp.updated_at) >= julianday(?)
-		  AND julianday(rp.updated_at) < julianday(?)`,
+		SELECT COUNT(DISTINCT book_id) FROM reading_completions
+		WHERE julianday(completed_at) >= julianday(?) AND julianday(completed_at) < julianday(?)`,
 		formatStoreTime(start), formatStoreTime(end)).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("store: 统计年度完成书籍失败: %w", err)

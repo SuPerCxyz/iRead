@@ -1,3 +1,4 @@
+import type { ReadingCoverageSample } from "../reading-tools"
 import type {
   ReaderCapabilities,
   ReaderEngineResult,
@@ -19,7 +20,6 @@ import {
   computeComicBox,
   originalAvailable,
   preloadCandidates,
-  progressPercent,
   visiblePages,
   visualSpread,
 } from "./pagination"
@@ -165,6 +165,20 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     return this.lastLocation
   }
 
+  getReadingCoverageSample(): ReadingCoverageSample | null {
+    if (!this.root || !this.index || !this.mounted || this.pinchActive) return null
+    const viewport = this.root.getBoundingClientRect()
+    const ranges: ReadingCoverageSample["ranges"] = []
+    for (const [page, slot] of this.slots) {
+      const image = slot.image
+      if (!image?.isConnected || !image.complete || !image.naturalWidth) continue
+      const rect = image.getBoundingClientRect()
+      if (rect.right > viewport.left && rect.left < viewport.right &&
+        rect.bottom > viewport.top && rect.top < viewport.bottom) ranges.push([page, page])
+    }
+    return ranges.length ? { total: this.index.pageCount, ranges } : null
+  }
+
   getZoom(): number {
     const preview = this.pinchActive ? this.zoom * this.pinchPreview : this.zoom
     return clampZoom(preview)
@@ -226,6 +240,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     this.updateAttributes()
     if (this.mounted) {
       this.applyViewportLayout()
+      this.suppressScrollUntil = performance.now() + 500
       this.restorePinchAnchor()
     }
     this.pinchAnchor = null
@@ -283,26 +298,28 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     clientX: number
     clientY: number
   } | null {
-    for (const [page, slot] of this.slots) {
-      const rect = slot.element.getBoundingClientRect()
-      if (
-        clientX >= rect.left &&
-        clientX <= rect.right &&
-        clientY >= rect.top &&
-        clientY <= rect.bottom &&
-        rect.width > 0 &&
-        rect.height > 0
-      ) {
-        return {
-          page,
-          ratioX: (clientX - rect.left) / rect.width,
-          ratioY: (clientY - rect.top) / rect.height,
-          clientX,
-          clientY,
+    let page = this.page
+    if (this.settings.mode === "double" && this.index) {
+      for (const candidate of visualSpread(this.page, this.index.pageCount, this.settings.direction)) {
+        const bounds = this.slots.get(candidate)?.element.getBoundingClientRect()
+        if (bounds && clientX >= bounds.left && clientX <= bounds.right &&
+            clientY >= bounds.top && clientY <= bounds.bottom) {
+          page = candidate
+          break
         }
       }
     }
-    return null
+    const rect = this.slots.get(page)?.element.getBoundingClientRect()
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null
+    const x = Math.max(rect.left, Math.min(rect.right, clientX))
+    const y = Math.max(rect.top, Math.min(rect.bottom, clientY))
+    return {
+      page,
+      ratioX: (x - rect.left) / rect.width,
+      ratioY: (y - rect.top) / rect.height,
+      clientX: x,
+      clientY: y,
+    }
   }
 
   private restorePinchAnchor(): void {
@@ -817,7 +834,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
           const slot = this.slots.get(page)
           if (slot !== undefined) {
             slot.element.setAttribute(
-              "data-visible",
+              "data-nearby",
               entry.isIntersecting ? "true" : "false",
             )
             if (entry.isIntersecting && slot.image === null) {
@@ -827,7 +844,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
         }
         this.releaseFarPages()
       },
-      { root: null, rootMargin: "100% 0px" },
+      { root: this.root, rootMargin: "100% 0px" },
     )
     this.scrollObserver = observer
     for (const slot of this.slots.values()) {
@@ -1326,7 +1343,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     }
     if (this.settings.mode === "continuous") {
       for (const slot of this.slots.values()) {
-        if (slot.element.dataset.visible === "true") {
+        if (slot.element.dataset.nearby === "true" || slot.element.dataset.visible === "true") {
           keep.add(slot.page)
         }
       }
@@ -1433,7 +1450,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       payload.direction,
       payload.mode,
       payload.fit,
-      progressPercent(this.page, index.pageCount).toFixed(3),
+      location.progressPercent.toFixed(3),
     ].join(":")
     if (key === this.lastEmittedKey) {
       return
@@ -1524,11 +1541,12 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     if (
       this.settings.mode !== "continuous" ||
       this.slots.size === 0 ||
+      this.pinchActive ||
       performance.now() < this.suppressScrollUntil
     ) {
       return
     }
-    const host = this.host
+    const host = this.root
     if (host === null) {
       return
     }
@@ -1542,7 +1560,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
         rect.bottom > hostRect.top && rect.top < hostRect.bottom
       slot.element.setAttribute("data-visible", visible ? "true" : "false")
       const distance = Math.abs(rect.top - visibleTop)
-      if (rect.bottom > hostRect.top && distance < bestDistance) {
+      if (visible && distance < bestDistance) {
         bestDistance = distance
         bestPage = page
       }

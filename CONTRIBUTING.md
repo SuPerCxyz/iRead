@@ -1,82 +1,54 @@
-# 贡献与交付约定
+# 开发与贡献
 
-本文件只约束本仓库的 Git 交付与提交前检查，不改变产品行为、验收门禁或 `openspec/changes/build-iread-pwa/tasks.md` 的勾选规则。
+使用 Node.js 24、pnpm 11.25.0 和 Go 1.26。Docker 构建会安装 Office 预览和 PDF 封面所需的运行依赖。在容器外测试相应功能时，分别准备 LibreOffice Writer、中文字体和 `pdftoppm`。
 
-## 远端与分支
+## 本地运行
 
-- 远端：`ssh://git@git.soocoo.xyz:10022/superc/iRead.git`
-- **唯一工作分支：`master`。禁止创建、推送或使用 `main`。**
-- 不使用其他长期分支；需要隔离实验时使用本地临时分支或 worktree，合并回 `master` 后再推送，且不得改写已推送的 `master` 历史。
-
-首次关联远端：
-
-```bash
-git init -b master
-git remote add origin ssh://git@git.soocoo.xyz:10022/superc/iRead.git
-git add .
-git commit -m "docs: 初始化 iRead 仓库"
-git push -u origin master
-```
-
-后续提交：
-
-```bash
-git add <具体文件>
-git commit -m "<type>: <简要说明>"
-git push -u origin master
-```
-
-- 只暂存本次任务相关文件，不使用 `git add -A` 盲扫。
-- 不 force push，不 `push --force-with-lease` 覆盖远端，不重写已推送历史，不擅自 merge/rebase 他人提交。
-- 不提交密钥、Token、Cookie、私钥、真实 `.env` 或含敏感信息的日志。
-
-> 若远端已有 `master`，不要用 `git init` 后强推覆盖；先 `git clone ssh://git@git.soocoo.xyz:10022/superc/iRead.git`，或 `git fetch origin && git checkout -b master --track origin/master`。
-
-## 提交前门禁
-
-在仓库根按顺序执行；全部通过后再提交。若本机 `.git` 元数据导致 Go 报 `error obtaining VCS status`，在 Go 命令前加 `GOFLAGS=-buildvcs=false`。
+从项目根目录安装 Web 依赖：
 
 ```bash
 cd web
 pnpm install --frozen-lockfile
+pnpm build
+```
+
+另开终端，在项目的 `server` 目录启动 Go。示例使用专用开发目录和 8082 端口。
+
+```bash
+export IREAD_SETUP_TOKEN="$(openssl rand -base64 32)"
+IREAD_ADDR=127.0.0.1:8082 \
+IREAD_PUBLIC_ORIGIN=http://127.0.0.1:5173 \
+IREAD_BOOKS_DIR=../data-dev/books \
+IREAD_DB_DIR=../data-dev/db \
+IREAD_CACHE_DIR=../data-dev/cache \
+IREAD_WEB_DIR=../web/dist \
+go run ./cmd/iread
+```
+
+在 `web` 目录运行 `pnpm dev`，打开 `http://127.0.0.1:5173`。Vite 默认把 API 和健康请求转发到 8082。使用本次生成的令牌完成初始化。在专用可信开发环境中可显式使用免密码模式，生产配置会拒绝该组合。[后端配置](server/README.md#配置)
+
+## 测试
+
+```bash
+# 从项目根目录验证发布策略及规范
+python3 -B .github/scripts/test_publish_image.py
+openspec validate build-iread-pwa --strict
+
+# Web 目录
 pnpm typecheck
 pnpm lint
 pnpm check:styles
 pnpm test
-pnpm build
 
-cd ../server
-go test ./...
-go vet ./...
-gofmt -l .          # 必须无输出
-go build ./...
-
-cd ..
-openspec validate build-iread-pwa --strict
+# server 目录
+go test ./... -count=1
 ```
 
-说明：
-
-- `pnpm test:e2e` 目前只运行阶段1的 `stage1.e2e.mjs`，不覆盖阶段2–8；阶段2–8 的 E2E 脚本需按根 README“验证记录”单独执行，不作为每次提交的固定门禁。
-- `tasks.md` 的 checkbox 只由验收流程依据真实证据更新；普通代码或文档提交不得顺手勾选未验收项。
-- OpenSpec artifact 通过校验只表示文档结构有效，不代表功能完成或验收通过。
-
-## 不得提交的内容
-
-以下内容只属于本机运行数据或 QA 证据，已在 `.gitignore`/`.dockerignore` 中排除，提交前仍需用 `git status` 确认：
-
-- `data/`、`data-dev/`、`backups/`、`screenshots/`
-- `artifacts/`：本机 QA 报告与截图，**不随 Git 提交**；根 README 中的 `artifacts/...` 链接克隆后不存在
-- `.env`、`.env.*`（仅 `.env.example` 可提交）
-- `node_modules/`、`web/dist/`、`web/coverage/`、`web/*.tsbuildinfo`
-- `current.jar`、`manifest.json`、`progress.json` 等本机部署临时文件
-- 数据库文件、原始书籍、派生缓存、日志和临时导出
-
-提交前建议核对：
+浏览器用例使用合成文件和临时数据，按改动选择 `web/tests/` 中对应入口。触及 Docker 运行层时先在本机隔离构建，再运行运行时检查。
 
 ```bash
-git status --short
-git diff --cached --stat
+docker build --build-arg VERSION=0.1.0 -t iread:local-check .
+bash .github/scripts/smoke-image.sh iread:local-check 0.1.0
 ```
 
-如发现与当前任务无关的既有改动，保留原状，不要覆盖、回退、暂存或提交。
+参见[具体业务验收与环境边界](docs/verification.md)。提交时说明可观察行为、相关测试和未验证环境。用户数据、环境密钥和临时浏览器产物应留在工作区之外。

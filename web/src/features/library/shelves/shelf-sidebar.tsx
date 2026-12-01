@@ -2,32 +2,19 @@ import {
   ChevronDown,
   ChevronRight,
   FolderPlus,
-  LibraryBig,
-  MoreHorizontal,
+  Heart,
   Pencil,
   Trash2,
 } from "lucide-react"
 import { useState, type ReactNode } from "react"
+import { useNavigate } from "react-router-dom"
 
 import { Button } from "@/components/ui/button"
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet"
-import { Skeleton } from "@/components/ui/skeleton"
 
-import { QueryError } from "../components/query-error"
 import { useShelfGroupState, useShelves } from "./hooks"
-import { collectionColorKey } from "./icon-model"
-import { CollectionIcon, SystemShelfIcon } from "./icons"
+import { CollectionShelfLink, ShelfLink, ShelfStatus, SystemShelfLinks } from "./shelf-list"
 import {
-  sameShelf,
-  shelfDisplayCount,
-  shelfParamValue,
+  shelfHref,
   visibleSeries,
   type LibraryShelf,
 } from "./shelf"
@@ -35,75 +22,6 @@ import type { Collection, ShelvesSnapshot } from "./types"
 import { useShelfCollectionActions } from "./use-collection-actions"
 
 const SERIES_PREVIEW_LIMIT = 5
-
-interface ShelfSelectionProps {
-  shelf: LibraryShelf | null
-  onSelectShelf: (shelf: LibraryShelf | null) => void
-}
-
-function shelfHref(shelf: LibraryShelf | null): string {
-  if (shelf === null) {
-    return "/library"
-  }
-  return `/library?shelf=${encodeURIComponent(shelfParamValue(shelf))}`
-}
-
-function isPlainLeftClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
-  return (
-    event.button === 0 &&
-    !event.metaKey &&
-    !event.ctrlKey &&
-    !event.shiftKey &&
-    !event.altKey
-  )
-}
-
-function ShelfLink({
-  shelf,
-  current,
-  label,
-  count,
-  icon,
-  onSelect,
-}: {
-  shelf: LibraryShelf
-  current: LibraryShelf | null
-  label: string
-  count: number | null
-  icon?: ReactNode
-  onSelect: (shelf: LibraryShelf) => void
-}) {
-  const active = sameShelf(shelf, current)
-  return (
-    <li>
-      <a
-        className="iread-shelf-nav__item"
-        href={shelfHref(shelf)}
-        data-shelf={shelfParamValue(shelf)}
-        data-active={active}
-        aria-current={active ? "page" : undefined}
-        title={label}
-        onClick={(event) => {
-          if (!isPlainLeftClick(event)) {
-            return
-          }
-          event.preventDefault()
-          onSelect(shelf)
-        }}
-      >
-        <span className="iread-shelf-nav__icon">
-          {icon ?? <LibraryBig aria-hidden="true" />}
-        </span>
-        <span className="iread-shelf-nav__label">{label}</span>
-        {shelfDisplayCount(count) !== null ? (
-          <span className="iread-shelf-nav__count" data-shelf-count>
-            {shelfDisplayCount(count)}
-          </span>
-        ) : null}
-      </a>
-    </li>
-  )
-}
 
 function ShelfGroupHeader({
   id,
@@ -155,45 +73,14 @@ function CollectionRow({
   onEdit: (collection: Collection) => void
   onDelete: (collection: Collection) => void
 }) {
-  const shelf: LibraryShelf = {
-    kind: "collection",
-    collectionId: collection.collectionId,
-  }
-  const active = sameShelf(shelf, current)
   return (
-    <li className="iread-shelf-nav__row" data-active={active}>
-      <a
-        className="iread-shelf-nav__item"
-        href={shelfHref(shelf)}
-        data-shelf={shelfParamValue(shelf)}
-        data-active={active}
-        aria-current={active ? "page" : undefined}
-        title={collection.name}
-        onClick={(event) => {
-          if (!isPlainLeftClick(event)) {
-            return
-          }
-          event.preventDefault()
-          onSelect(shelf)
-        }}
-      >
-        <span
-          className="iread-shelf-nav__icon"
-          data-color={collectionColorKey(collection.color)}
-        >
-          <CollectionIcon icon={collection.icon} />
-        </span>
-        <span className="iread-shelf-nav__label">{collection.name}</span>
-        <span className="iread-shelf-nav__count" data-shelf-count>
-          {shelfDisplayCount(collection.bookCount)}
-        </span>
-      </a>
+    <CollectionShelfLink collection={collection} current={current} onSelect={onSelect} actions={
       <div className="iread-shelf-nav__actions">
         <Button
           type="button"
           size="icon-xs"
           variant="ghost"
-          aria-label={`重命名收藏「${collection.name}」`}
+          aria-label={`重命名书架「${collection.name}」`}
           onClick={() => {
             onEdit(collection)
           }}
@@ -204,7 +91,7 @@ function CollectionRow({
           type="button"
           size="icon-xs"
           variant="ghost"
-          aria-label={`删除收藏「${collection.name}」`}
+          aria-label={`删除书架「${collection.name}」`}
           onClick={() => {
             onDelete(collection)
           }}
@@ -212,7 +99,7 @@ function CollectionRow({
           <Trash2 aria-hidden="true" />
         </Button>
       </div>
-    </li>
+    } />
   )
 }
 
@@ -227,7 +114,6 @@ function ShelvesBody({
   onDelete,
   notice,
 }: {
-  /** 桌面侧栏与手机 Sheet 同时挂载，分组 id 必须按实例区分。 */
   idPrefix: string
   shelves: ShelvesSnapshot
   shelf: LibraryShelf | null
@@ -252,11 +138,65 @@ function ShelvesBody({
 
   return (
     <>
-      <nav className="iread-shelf-nav" aria-label="书架">
+      <nav className="iread-shelf-nav" aria-label="书库分组">
+        <section className="iread-shelf-group" data-group="collections">
+          <ShelfGroupHeader
+            id={`${idPrefix}-collections`}
+            title="书架"
+            open={groups.state.collections}
+            onToggle={() => {
+              groups.toggle("collections")
+            }}
+            count={shelves.collections.length}
+            action={
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                className="iread-shelf-group__action"
+                aria-label="新建书架"
+                title="新建书架"
+                onClick={onCreate}
+              >
+                <FolderPlus aria-hidden="true" />
+              </Button>
+            }
+          />
+          <div
+            className="iread-shelf-group__body"
+            id={`${idPrefix}-collections`}
+            hidden={!groups.state.collections}
+          >
+            {activeCollectionMissing ? (
+              <p className="iread-shelf-nav__note" role="status">
+                当前书架已不存在，已回到全部图书。
+              </p>
+            ) : null}
+            {shelves.collections.length === 0 ? (
+              <p className="iread-shelf-nav__note">
+                还没有手动书架。
+              </p>
+            ) : (
+              <ul className="iread-shelf-nav__list">
+                {shelves.collections.map((collection) => (
+                  <CollectionRow
+                    key={collection.collectionId}
+                    collection={collection}
+                    current={shelf}
+                    onSelect={onSelectShelf}
+                    onEdit={onEdit}
+                    onDelete={onDelete}
+                  />
+                ))}
+              </ul>
+            )}
+          </div>
+        </section>
+
         <section className="iread-shelf-group" data-group="system">
           <ShelfGroupHeader
             id={`${idPrefix}-system`}
-            title="智能范围"
+            title="智能书架"
             open={groups.state.system}
             onToggle={() => {
               groups.toggle("system")
@@ -268,72 +208,8 @@ function ShelvesBody({
             id={`${idPrefix}-system`}
             hidden={!groups.state.system}
           >
-            {shelves.system.map((item) => (
-              <ShelfLink
-                key={item.key}
-                shelf={{ kind: "system", key: item.key }}
-                current={shelf}
-                label={item.label}
-                count={item.count}
-                icon={<SystemShelfIcon shelfKey={item.key} />}
-                onSelect={onSelectShelf}
-              />
-            ))}
+            <SystemShelfLinks items={shelves.system} current={shelf} onSelect={onSelectShelf} />
           </ul>
-        </section>
-
-        <section className="iread-shelf-group" data-group="collections">
-          <ShelfGroupHeader
-            id={`${idPrefix}-collections`}
-            title="收藏"
-            open={groups.state.collections}
-            onToggle={() => {
-              groups.toggle("collections")
-            }}
-            count={shelves.collections.length}
-            action={
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                className="iread-shelf-group__action"
-                aria-label="快速新建收藏"
-                onClick={onCreate}
-              >
-                <FolderPlus aria-hidden="true" />
-              </Button>
-            }
-          />
-          {groups.state.collections ? (
-            <>
-              {activeCollectionMissing ? (
-                <p className="iread-shelf-nav__note" role="status">
-                  当前收藏已不存在，已回到全部图书。
-                </p>
-              ) : null}
-              {shelves.collections.length === 0 ? (
-                <p className="iread-shelf-nav__note">
-                  还没有收藏，点上面的 + 新建。
-                </p>
-              ) : (
-                <ul
-                  className="iread-shelf-nav__list"
-                  id={`${idPrefix}-collections`}
-                >
-                  {shelves.collections.map((collection) => (
-                    <CollectionRow
-                      key={collection.collectionId}
-                      collection={collection}
-                      current={shelf}
-                      onSelect={onSelectShelf}
-                      onEdit={onEdit}
-                      onDelete={onDelete}
-                    />
-                  ))}
-                </ul>
-              )}
-            </>
-          ) : null}
         </section>
 
         <section className="iread-shelf-group" data-group="series">
@@ -346,17 +222,18 @@ function ShelvesBody({
             }}
             count={shelves.series.length}
           />
-          {groups.state.series ? (
-            shelves.series.length === 0 ? (
+          <div
+            className="iread-shelf-group__body"
+            id={`${idPrefix}-series`}
+            hidden={!groups.state.series}
+          >
+            {shelves.series.length === 0 ? (
               <p className="iread-shelf-nav__note">
                 整理出系列后会显示在这里。
               </p>
             ) : (
               <>
-                <ul
-                  className="iread-shelf-nav__list"
-                  id={`${idPrefix}-series`}
-                >
+                <ul className="iread-shelf-nav__list">
                   {series.items.map((item) => (
                     <ShelfLink
                       key={item.name}
@@ -392,8 +269,21 @@ function ShelvesBody({
                   </button>
                 ) : null}
               </>
-            )
-          ) : null}
+            )}
+          </div>
+        </section>
+
+        <section className="iread-shelf-group" data-group="favorites" aria-label="收藏">
+          <ul className="iread-shelf-nav__list">
+            <ShelfLink
+              shelf={{ kind: "favorites" }}
+              current={shelf}
+              label="收藏"
+              count={shelves.favoritesCount}
+              icon={<Heart aria-hidden="true" />}
+              onSelect={onSelectShelf}
+            />
+          </ul>
         </section>
       </nav>
 
@@ -406,36 +296,15 @@ function ShelvesBody({
   )
 }
 
-function ShelfStatus({
-  isPending,
-  isError,
-  error,
-  onRetry,
-}: {
-  isPending: boolean
-  isError: boolean
-  error: unknown
-  onRetry: () => void
+export function ShelfNavigation({ shelf, onNavigate }: {
+  shelf: LibraryShelf | null
+  onNavigate: () => void
 }) {
-  if (isPending) {
-    return (
-      <div className="iread-shelf-sidebar__skeleton" aria-busy="true">
-        <Skeleton className="iread-shelf-sidebar__skeleton-row" />
-        <Skeleton className="iread-shelf-sidebar__skeleton-row" />
-        <Skeleton className="iread-shelf-sidebar__skeleton-row" />
-        <Skeleton className="iread-shelf-sidebar__skeleton-row" />
-      </div>
-    )
+  const navigate = useNavigate()
+  const onSelectShelf = (next: LibraryShelf | null) => {
+    navigate(shelfHref(next))
+    onNavigate()
   }
-  if (isError) {
-    return (
-      <QueryError title="无法加载书架" error={error} onRetry={onRetry} />
-    )
-  }
-  return null
-}
-
-export function ShelfSidebar({ shelf, onSelectShelf }: ShelfSelectionProps) {
   const shelvesQuery = useShelves()
   const groups = useShelfGroupState()
   const shelves = shelvesQuery.data
@@ -447,6 +316,9 @@ export function ShelfSidebar({ shelf, onSelectShelf }: ShelfSelectionProps) {
       onSelectShelf(null)
     },
     onSelectCreated: (collection) => {
+      if (!groups.state.collections) {
+        groups.toggle("collections")
+      }
       onSelectShelf({
         kind: "collection",
         collectionId: collection.collectionId,
@@ -455,21 +327,7 @@ export function ShelfSidebar({ shelf, onSelectShelf }: ShelfSelectionProps) {
   })
 
   return (
-    <aside className="iread-shelf-sidebar" aria-label="书架">
-      <div className="iread-shelf-sidebar__header">
-        <h2 className="iread-shelf-sidebar__title">书架</h2>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="iread-shelf-sidebar__create"
-          onClick={actions.openCreate}
-        >
-          <FolderPlus aria-hidden="true" />
-          新建收藏
-        </Button>
-      </div>
-
+    <div className="iread-shelf-navigation">
       {shelves === undefined ? (
         <ShelfStatus
           isPending={shelvesQuery.isPending}
@@ -481,7 +339,7 @@ export function ShelfSidebar({ shelf, onSelectShelf }: ShelfSelectionProps) {
         />
       ) : (
         <ShelvesBody
-          idPrefix="iread-shelf-desktop"
+          idPrefix="iread-shelf-navigation"
           shelves={shelves}
           shelf={shelf}
           onSelectShelf={onSelectShelf}
@@ -492,198 +350,6 @@ export function ShelfSidebar({ shelf, onSelectShelf }: ShelfSelectionProps) {
           notice={actions.notice}
         />
       )}
-
-      {actions.dialogs}
-    </aside>
-  )
-}
-
-function MobileChip({
-  shelf,
-  current,
-  label,
-  count,
-  onSelect,
-  icon,
-}: {
-  /** null 表示「全部图书」，不高亮任何具体书架。 */
-  shelf: LibraryShelf | null
-  current: LibraryShelf | null
-  label: string
-  count: number | null
-  onSelect: (shelf: LibraryShelf | null) => void
-  icon?: ReactNode
-}) {
-  const active = sameShelf(shelf, current)
-  return (
-    <a
-      className="iread-shelf-chips__chip"
-      href={shelfHref(shelf)}
-      data-shelf={shelf === null ? "all" : shelfParamValue(shelf)}
-      data-active={active}
-      aria-current={active ? "page" : undefined}
-      onClick={(event) => {
-        if (!isPlainLeftClick(event)) {
-          return
-        }
-        event.preventDefault()
-        onSelect(shelf)
-      }}
-    >
-      {icon}
-      <span>{label}</span>
-      {shelfDisplayCount(count) !== null ? (
-        <span className="iread-shelf-chips__count" data-shelf-count>
-          {shelfDisplayCount(count)}
-        </span>
-      ) : null}
-    </a>
-  )
-}
-
-export function ShelfMobileBar({ shelf, onSelectShelf }: ShelfSelectionProps) {
-  const shelvesQuery = useShelves()
-  const groups = useShelfGroupState()
-  const [sheetOpen, setSheetOpen] = useState(false)
-  const shelves = shelvesQuery.data
-  const actions = useShelfCollectionActions({
-    collectionCount: shelves?.collections.length ?? 0,
-    activeCollectionId:
-      shelf?.kind === "collection" ? shelf.collectionId : null,
-    onCollectionRemoved: () => {
-      onSelectShelf(null)
-    },
-    onSelectCreated: (collection) => {
-      onSelectShelf({
-        kind: "collection",
-        collectionId: collection.collectionId,
-      })
-    },
-  })
-
-  const closeSheet = () => {
-    setSheetOpen(false)
-    actions.clearNotice()
-  }
-
-  return (
-    <div className="iread-shelf-mobile" data-shelf-mobile>
-      <div className="iread-shelf-chips" role="group" aria-label="书架快捷筛选">
-        <MobileChip
-          shelf={null}
-          current={shelf}
-          label="全部"
-          count={null}
-          onSelect={() => {
-            onSelectShelf(null)
-          }}
-        />
-        {(shelves?.system ?? []).map((item) => (
-          <MobileChip
-            key={item.key}
-            shelf={{ kind: "system", key: item.key }}
-            current={shelf}
-            label={item.label}
-            count={item.count}
-            icon={<SystemShelfIcon shelfKey={item.key} />}
-            onSelect={onSelectShelf}
-          />
-        ))}
-        {(shelves?.collections ?? []).map((collection) => (
-          <MobileChip
-            key={collection.collectionId}
-            shelf={{
-              kind: "collection",
-              collectionId: collection.collectionId,
-            }}
-            current={shelf}
-            label={collection.name}
-            count={collection.bookCount}
-            icon={<CollectionIcon icon={collection.icon} />}
-            onSelect={onSelectShelf}
-          />
-        ))}
-      </div>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        className="iread-shelf-mobile__more"
-        onClick={() => {
-          setSheetOpen(true)
-        }}
-      >
-        <MoreHorizontal aria-hidden="true" />
-        更多
-      </Button>
-
-      <Sheet
-        open={sheetOpen}
-        onOpenChange={(open) => {
-          if (!open) {
-            closeSheet()
-          } else {
-            setSheetOpen(true)
-          }
-        }}
-      >
-        <SheetContent side="bottom" className="iread-shelf-sheet">
-          <SheetHeader>
-            <SheetTitle>全部书架</SheetTitle>
-            <SheetDescription>
-              智能范围、收藏与系列；选择后立即筛选书库。
-            </SheetDescription>
-          </SheetHeader>
-          <div className="iread-shelf-sheet__scroll">
-            {shelves !== undefined ? (
-              <ShelvesBody
-                idPrefix="iread-shelf-mobile"
-                shelves={shelves}
-                shelf={shelf}
-                onSelectShelf={(next) => {
-                  onSelectShelf(next)
-                  setSheetOpen(false)
-                }}
-                groups={groups}
-                onCreate={() => {
-                  setSheetOpen(false)
-                  actions.openCreate()
-                }}
-                onEdit={(collection) => {
-                  setSheetOpen(false)
-                  actions.openEdit(collection)
-                }}
-                onDelete={(collection) => {
-                  setSheetOpen(false)
-                  actions.requestDelete(collection)
-                }}
-                notice={actions.notice}
-              />
-            ) : (
-              <ShelfStatus
-                isPending={shelvesQuery.isPending}
-                isError={shelvesQuery.isError}
-                error={shelvesQuery.error}
-                onRetry={() => {
-                  void shelvesQuery.refetch()
-                }}
-              />
-            )}
-          </div>
-          <SheetFooter>
-            <Button
-              type="button"
-              onClick={() => {
-                setSheetOpen(false)
-                actions.openCreate()
-              }}
-            >
-              <FolderPlus aria-hidden="true" />
-              新建收藏
-            </Button>
-          </SheetFooter>
-        </SheetContent>
-      </Sheet>
 
       {actions.dialogs}
     </div>

@@ -51,9 +51,12 @@ func insertReadingTestBook(t *testing.T, db *sql.DB, book readingTestBook) {
 
 func putTestProgress(t *testing.T, database *Store, bookID string, percent float64, updatedAt time.Time) {
 	t.Helper()
-	inserted, _, err := database.PutReadingProgress(context.Background(), PutReadingProgressParams{
+	previousClock := database.now
+	database.now = func() time.Time { return updatedAt }
+	defer func() { database.now = previousClock }()
+	_, _, err := database.PutReadingProgress(context.Background(), PutReadingProgressParams{
 		BookID:           bookID,
-		FileVersion:      strings.Repeat("b", 64),
+		FileVersion:      strings.Repeat("a", 63) + bookID[:1],
 		Format:           ReaderFormatEPUB,
 		LocatorType:      "epub-cfi",
 		LocatorPayload:   json.RawMessage(`{"spineIndex":1}`),
@@ -63,11 +66,6 @@ func putTestProgress(t *testing.T, database *Store, bookID string, percent float
 	})
 	if err != nil {
 		t.Fatalf("写入进度失败: %v", err)
-	}
-	_ = inserted
-	if _, err := database.db.Exec(`UPDATE reading_progress SET updated_at = ? WHERE book_id = ?`,
-		formatStoreTime(updatedAt), bookID); err != nil {
-		t.Fatalf("调整进度时间失败: %v", err)
 	}
 }
 
@@ -557,7 +555,7 @@ func TestSeriesAndAuthorsAggregation(t *testing.T) {
 	}
 }
 
-func TestFinishedBooksBetweenUsesProgressUpdate(t *testing.T) {
+func TestFinishedBooksBetweenUsesCompletionTime(t *testing.T) {
 	database := openTestStore(t, t.TempDir())
 	ctx := context.Background()
 	bookID := strings.Repeat("1", 32)

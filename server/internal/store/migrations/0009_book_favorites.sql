@@ -1,0 +1,3 @@
+CREATE TABLE book_favorites (
+  book_id TEXT PRIMARY KEY NOT NULL REFERENCES books(id) ON DELETE CASCADE
+);

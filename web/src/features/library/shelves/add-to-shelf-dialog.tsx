@@ -1,5 +1,5 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useState } from "react"
+import { useQuery } from "@tanstack/react-query"
+import { useRef, useState, type RefObject } from "react"
 import { Check } from "lucide-react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -16,11 +16,12 @@ import { Skeleton } from "@/components/ui/skeleton"
 
 import { describeApiError } from "../errors"
 import { libraryQueryKeys } from "../query-keys"
-import { fetchBookCollections, putBookCollections } from "./api"
+import { fetchBookCollections, putCollectionBooks } from "./api"
 import { collectionDiff } from "./shelf"
 import { collectionColorKey } from "./icon-model"
 import { CollectionIcon } from "./icons"
 import { useRefreshShelves, useShelves } from "./hooks"
+import type { Collection } from "./types"
 
 interface AddToShelfDialogProps {
   bookId: string
@@ -28,6 +29,7 @@ interface AddToShelfDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onSaved?: (message: string) => void
+  restoreFocus?: (event: Event) => void
 }
 
 export function AddToShelfDialog({
@@ -36,19 +38,22 @@ export function AddToShelfDialog({
   open,
   onOpenChange,
   onSaved,
+  restoreFocus,
 }: AddToShelfDialogProps) {
+  const savingRef = useRef(false)
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="iread-shelf-dialog">
+    <Dialog open={open} onOpenChange={(next) => { if (next || !savingRef.current) onOpenChange(next) }}>
+      <DialogContent className="iread-shelf-dialog" onCloseAutoFocus={restoreFocus}>
         <DialogHeader>
-          <DialogTitle>加入书架</DialogTitle>
+          <DialogTitle>管理书架</DialogTitle>
           <DialogDescription>
-            为《{title}》选择收藏；可以多选，保存后立即生效。
+            选择《{title}》所属的书架。取消勾选会移出对应书架。
           </DialogDescription>
         </DialogHeader>
         {open ? (
           <AddToShelfLoader
             bookId={bookId}
+            savingRef={savingRef}
             onCancel={() => {
               onOpenChange(false)
             }}
@@ -66,10 +71,12 @@ export function AddToShelfDialog({
 /** 先取书架与书籍归属，再以初始值挂载多选表单，避免 effect 回写状态。 */
 function AddToShelfLoader({
   bookId,
+  savingRef,
   onCancel,
   onSaved,
 }: {
   bookId: string
+  savingRef: RefObject<boolean>
   onCancel: () => void
   onSaved: (message: string) => void
 }) {
@@ -77,9 +84,44 @@ function AddToShelfLoader({
   const collectionsQuery = useQuery({
     queryKey: libraryQueryKeys.bookCollections(bookId),
     queryFn: ({ signal }) => fetchBookCollections(bookId, signal),
+    refetchOnMount: "always",
   })
+  const [initialIds, setInitialIds] = useState<string[] | null>(null)
 
-  if (shelvesQuery.isPending || collectionsQuery.isPending) {
+  if (initialIds === null && collectionsQuery.isFetchedAfterMount && collectionsQuery.isSuccess) {
+    setInitialIds(collectionsQuery.data.map((item) => item.collectionId))
+  }
+
+  if (
+    (shelvesQuery.data === undefined && shelvesQuery.isError) ||
+    (initialIds === null && collectionsQuery.isFetchedAfterMount && collectionsQuery.isError)
+  ) {
+    return (
+      <>
+        <Alert variant="destructive">
+          <AlertDescription>
+            {describeApiError(shelvesQuery.error ?? collectionsQuery.error)}
+          </AlertDescription>
+        </Alert>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onCancel}>
+            取消
+          </Button>
+          <Button
+            type="button"
+            onClick={() => {
+              void shelvesQuery.refetch()
+              void collectionsQuery.refetch()
+            }}
+          >
+            重试
+          </Button>
+        </DialogFooter>
+      </>
+    )
+  }
+
+  if (shelvesQuery.data === undefined || initialIds === null) {
     return (
       <div className="iread-shelf-picker" aria-busy="true">
         <Skeleton className="iread-shelf-picker__skeleton" />
@@ -88,21 +130,12 @@ function AddToShelfLoader({
     )
   }
 
-  const loadError = shelvesQuery.error ?? collectionsQuery.error
-  if (loadError !== null && loadError !== undefined) {
-    return (
-      <Alert variant="destructive">
-        <AlertDescription>{describeApiError(loadError)}</AlertDescription>
-      </Alert>
-    )
-  }
-
-  const current = collectionsQuery.data ?? []
   return (
     <AddToShelfPicker
       bookId={bookId}
-      currentIds={current.map((item) => item.collectionId)}
-      collections={shelvesQuery.data?.collections ?? []}
+      currentIds={initialIds}
+      collections={shelvesQuery.data.collections}
+      savingRef={savingRef}
       onCancel={onCancel}
       onSaved={onSaved}
     />
@@ -113,21 +146,25 @@ function AddToShelfPicker({
   bookId,
   currentIds,
   collections,
+  savingRef,
   onCancel,
   onSaved,
 }: {
   bookId: string
   currentIds: string[]
-  collections: { collectionId: string; name: string; icon: string | null; color: string | null; bookCount: number }[]
+  collections: Collection[]
+  savingRef: RefObject<boolean>
   onCancel: () => void
   onSaved: (message: string) => void
 }) {
-  const queryClient = useQueryClient()
   const refreshShelves = useRefreshShelves()
-  const [selected, setSelected] = useState<Set<string>>(
-    () => new Set(currentIds),
-  )
-  const [submitError, setSubmitError] = useState<unknown | null>(null)
+  const [confirmedIds, setConfirmedIds] = useState(currentIds)
+  const [selected, setSelected] = useState(() => new Set(currentIds))
+  const [saveFailure, setSaveFailure] = useState<{
+    updated: number
+    remaining: number
+    error: unknown
+  } | null>(null)
   const [busy, setBusy] = useState(false)
 
   const toggle = (collectionId: string) => {
@@ -143,26 +180,46 @@ function AddToShelfPicker({
   }
 
   const submit = async () => {
+    if (savingRef.current) return
+    const diff = collectionDiff(confirmedIds, [...selected])
+    const changes = [
+      ...diff.add.map((id) => ({ id, include: true })),
+      ...diff.remove.map((id) => ({ id, include: false })),
+    ]
+    if (changes.length === 0) {
+      onSaved("书架归属未变化。")
+      return
+    }
+
+    savingRef.current = true
     setBusy(true)
-    setSubmitError(null)
+    setSaveFailure(null)
+    const confirmed = new Set(confirmedIds)
+    let remaining = 0
+    let firstError: unknown = null
     try {
-      const next = [...selected]
-      const diff = collectionDiff(currentIds, next)
-      if (diff.add.length === 0 && diff.remove.length === 0) {
-        onSaved("收藏归属未变化。")
-        return
+      for (const { id, include } of changes) {
+        try {
+          await putCollectionBooks(id, include ? { add: [bookId] } : { remove: [bookId] })
+          if (include) {
+            confirmed.add(id)
+          } else {
+            confirmed.delete(id)
+          }
+        } catch (error) {
+          remaining += 1
+          firstError ??= error
+        }
       }
-      const saved = await putBookCollections(bookId, next)
-      queryClient.setQueryData(libraryQueryKeys.bookCollections(bookId), saved)
+      setConfirmedIds([...confirmed])
       await refreshShelves()
-      onSaved(
-        saved.length === 0
-          ? "已移出全部收藏。"
-          : `已保存到 ${saved.length} 个收藏。`,
-      )
-    } catch (error) {
-      setSubmitError(error)
+      if (remaining > 0) {
+        setSaveFailure({ updated: changes.length - remaining, remaining, error: firstError })
+      } else {
+        onSaved("已更新书架归属。")
+      }
     } finally {
+      savingRef.current = false
       setBusy(false)
     }
   }
@@ -177,7 +234,7 @@ function AddToShelfPicker({
     >
       {collections.length === 0 ? (
         <p className="iread-shelf-picker__empty">
-          还没有收藏。先在书库左侧书架栏新建收藏，再回来加入。
+          还没有手动书架。请先在书库中新建书架。
         </p>
       ) : (
         <ul className="iread-shelf-picker__list">
@@ -193,6 +250,7 @@ function AddToShelfPicker({
                     type="checkbox"
                     className="iread-shelf-picker__checkbox"
                     checked={checked}
+                    disabled={busy}
                     onChange={() => {
                       toggle(collection.collectionId)
                     }}
@@ -219,9 +277,12 @@ function AddToShelfPicker({
         </ul>
       )}
 
-      {submitError !== null ? (
+      {saveFailure !== null ? (
         <Alert variant="destructive">
-          <AlertDescription>{describeApiError(submitError)}</AlertDescription>
+          <AlertDescription>
+            已更新 {saveFailure.updated} 个书架，{saveFailure.remaining} 个待重试。
+            {describeApiError(saveFailure.error, { fallback: "无法保存书架归属。" })}
+          </AlertDescription>
         </Alert>
       ) : null}
 
@@ -235,7 +296,7 @@ function AddToShelfPicker({
           取消
         </Button>
         <Button type="submit" disabled={busy || collections.length === 0}>
-          {busy ? "保存中" : "保存"}
+          {busy ? "保存中" : saveFailure === null ? "保存" : "重试未完成项"}
         </Button>
       </DialogFooter>
     </form>

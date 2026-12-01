@@ -1,0 +1,4 @@
+CREATE TABLE reading_closes (
+  book_id TEXT NOT NULL PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+  closed_at TEXT NOT NULL
+);

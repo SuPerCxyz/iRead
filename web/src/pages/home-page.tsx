@@ -1,19 +1,23 @@
 import { BookOpen } from "lucide-react"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useSyncExternalStore } from "react"
 import { Link } from "react-router-dom"
 
 import { PageEmpty } from "@/components/app/page-empty"
-import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
-import { fetchBookDetail, fetchBookListPage } from "@/features/library/api"
+import { fetchBookListPage } from "@/features/library/api"
 import { BookCard } from "@/features/library/components/book-card"
 import { BookCover } from "@/features/library/components/book-cover"
-import { bookAuthorsFor } from "@/features/library/components/book-info"
 import { BookGridSkeleton } from "@/features/library/components/book-grid-skeleton"
 import { QueryError } from "@/features/library/components/query-error"
+import { BOOK_FORMAT_NAMES } from "@/features/library/formats"
 import { useLoginOnAuthError } from "@/features/library/hooks"
 import { libraryQueryKeys } from "@/features/library/query-keys"
+import { readerQueryKeys } from "@/features/reader/shell/query-keys"
+import { readingQueryKeys } from "@/features/reading/query-keys"
+import { knownReadingCloses, onReadingClosesChange } from "@/features/reading/reading-closes"
+import { fetchRecentReading, mergeRecentReading, type RecentReadingBook } from "@/features/reading/recent-reading"
 import {
   formatProgressPercent,
   type BookSummary,
@@ -30,34 +34,20 @@ import {
   useHomeYearReadingStats,
 } from "@/features/reading/home-stats"
 import {
-  formatReadingDuration,
-  formatReadingRelativeTime,
   readingDateInTimeZone,
   readingYearInTimeZone,
-  remainingReadingCopy,
-  type ReadingBookStat,
 } from "@/features/reading/types"
 import { useUploads } from "@/features/uploads/context"
 
 const RECENT_LIMIT = 12
-const CONTINUE_PROGRESS_LIMIT = 3
-
-function continueBookFrom(books: BookSummary[]): BookSummary | null {
-  return (
-    books.find(
-      (book) =>
-        book.progress !== null && book.readingCapabilities.canRead,
-    ) ?? null
-  )
-}
+const closeTimeFormat = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+})
 
 function ContinueReadingSkeleton() {
   return (
-    <div
-      className="iread-home__continue iread-home__continue--skeleton"
-      aria-busy="true"
-      aria-label="正在加载继续阅读"
-    >
+    <div className="iread-home__continue iread-home__continue--skeleton" aria-hidden="true">
       <Skeleton className="iread-home__continue-skeleton-cover" />
       <div className="iread-home__continue-skeleton-body">
         <Skeleton className="iread-home__continue-skeleton-line" />
@@ -68,114 +58,47 @@ function ContinueReadingSkeleton() {
   )
 }
 
-function ContinueReading({
-  book,
-  bookStat,
-  pageCount,
-  nowMs,
-}: {
-  book: BookSummary
-  bookStat: ReadingBookStat | undefined
-  pageCount: number | null
-  nowMs: number
-}) {
+function ContinueReading({ book, lastClosedAt }: RecentReadingBook) {
   const progress = book.progress
-  if (progress === null) {
-    return null
-  }
-  const authors = bookAuthorsFor(book).join("、")
-  const lastRead = formatReadingRelativeTime(progress.updatedAt, nowMs)
-  const remaining = remainingReadingCopy(progress.progressPercent, pageCount)
+  const readAction = progress === null ? "开始阅读" : "继续阅读"
+  const readPath = `/read/${encodeURIComponent(book.bookId)}`
+  const source = { from: "/", scrollY: 0 }
+
   return (
-    <section
-      className="iread-home__continue-section"
-      aria-labelledby="home-continue-title"
-    >
-      <div className="iread-home__continue" data-book-id={book.bookId}>
-        <div className="iread-home__continue-cover">
-          <Link
-            className="iread-home__continue-cover-link"
-            to={`/read/${encodeURIComponent(book.bookId)}`}
-            state={{ from: "/", scrollY: 0 }}
-            aria-label={`继续阅读《${book.title}》`}
-          >
-            <BookCover book={book} variant="grid" ratio="2:3" />
-          </Link>
-        </div>
-        <div className="iread-home__continue-main">
-          <h2
-            className="iread-home__eyebrow"
-            id="home-continue-title"
-          >
-            继续阅读
-          </h2>
-          <Link
-            className="iread-home__continue-info-link"
-            to={`/books/${encodeURIComponent(book.bookId)}`}
-            state={{ from: "/", scrollY: 0 }}
-            aria-label={`查看《${book.title}》详情`}
-          >
-            <h3 className="iread-home__continue-title" title={book.title}>
-              {book.title}
-            </h3>
-          </Link>
-          {authors.length > 0 ? (
-            <p className="iread-home__continue-authors" title={authors}>
-              {authors}
-            </p>
-          ) : null}
+    <Link className="iread-home__continue" to={readPath} state={source}
+      data-book-id={book.bookId} aria-label={`${readAction}《${book.title}》`}>
+      <div className="iread-home__continue-cover">
+        <BookCover book={book} variant="grid" ratio="2:3" />
+      </div>
+      <div className="iread-home__continue-main">
+        <h3 className="iread-home__continue-title" title={book.title}>{book.title}</h3>
+        {progress !== null ? (
           <div className="iread-home__continue-progress">
-            <Progress
-              value={progress.progressPercent}
-              aria-label={`${book.title} 阅读进度`}
-            />
+            <Progress value={progress.progressPercent} aria-valuenow={progress.progressPercent} aria-label={`${book.title} 阅读进度`} />
             <span>{formatProgressPercent(progress.progressPercent)}</span>
           </div>
-          <p className="iread-home__continue-remaining" data-home-remaining>
-            {remaining.label}
-          </p>
-        </div>
-        <div className="iread-home__continue-content">
-          <Button asChild size="xs" variant="secondary">
-            <Link
-              to={`/read/${encodeURIComponent(book.bookId)}`}
-              state={{ from: "/", scrollY: 0 }}
-              aria-label={`继续阅读《${book.title}》`}
-            >
-              继续阅读
-            </Link>
-          </Button>
-        </div>
-        <dl className="iread-home__continue-stats">
-          <div>
-            <dt>上次阅读</dt>
-            <dd data-home-last-read>{lastRead ?? "—"}</dd>
-          </div>
-          <div>
-            <dt>本书累计</dt>
-            <dd data-home-book-total>
-              {bookStat === undefined
-                ? "—"
-                : formatReadingDuration(bookStat.seconds)}
-            </dd>
-          </div>
-          <div>
-            <dt>已读次数</dt>
-            <dd data-home-session-count>—</dd>
-          </div>
+        ) : <p className="iread-home__continue-unrecorded">未保存进度</p>}
+        <dl className="iread-home__continue-closed">
+          <dt>最后关闭</dt>
+          <dd data-home-last-closed>
+            {lastClosedAt === null ? "未记录" : (
+              <time dateTime={lastClosedAt}>{closeTimeFormat.format(new Date(lastClosedAt))}</time>
+            )}
+          </dd>
         </dl>
       </div>
-    </section>
+    </Link>
   )
 }
 
 export function HomePage() {
   const { openUpload } = useUploads()
+  const queryClient = useQueryClient()
+  const localCloses = useSyncExternalStore(onReadingClosesChange, knownReadingCloses)
 
   const now = new Date()
   const today = readingDateInTimeZone(now, HOME_STATS_TIME_ZONE)
   const year = readingYearInTimeZone(now, HOME_STATS_TIME_ZONE)
-  const nowMs = now.getTime()
 
   const recentAdded = useQuery({
     queryKey: libraryQueryKeys.books({ limit: RECENT_LIMIT }),
@@ -184,32 +107,17 @@ export function HomePage() {
   })
 
   const recentRead = useQuery({
-    queryKey: libraryQueryKeys.books({
-      limit: CONTINUE_PROGRESS_LIMIT,
-      sort: "recent-read",
-    }),
-    queryFn: ({ signal }) =>
-      fetchBookListPage(
-        { limit: CONTINUE_PROGRESS_LIMIT, sort: "recent-read" },
-        signal,
-      ),
+    queryKey: readingQueryKeys.recent,
+    queryFn: ({ signal }) => fetchRecentReading(signal),
+    staleTime: 0,
   })
+  const recentReading = mergeRecentReading(recentRead.data ?? [], localCloses, (bookId) =>
+    queryClient.getQueryData<BookSummary>(readerQueryKeys.book(bookId)) ??
+    queryClient.getQueryData<BookSummary>(libraryQueryKeys.book(bookId)) ??
+    recentAdded.data?.books.find((book) => book.bookId === bookId))
 
   const stats = useHomeReadingStats()
   const yearStats = useHomeYearReadingStats()
-
-  const continueBook =
-    recentRead.data === undefined
-      ? null
-      : continueBookFrom(recentRead.data.books)
-  const continueBookId = continueBook?.bookId ?? null
-
-  // 剩余页数只使用真实元数据；拿不到页数时回退为剩余百分比。
-  const continueDetail = useQuery({
-    queryKey: libraryQueryKeys.book(continueBookId ?? ""),
-    queryFn: ({ signal }) => fetchBookDetail(continueBookId ?? "", signal),
-    enabled: continueBookId !== null,
-  })
 
   useLoginOnAuthError(
     recentAdded.error ??
@@ -218,12 +126,6 @@ export function HomePage() {
       yearStats.error,
   )
 
-  const continueBookStat =
-    continueBook === null || yearStats.data === undefined
-      ? undefined
-      : yearStats.data.byBook.find(
-          (item) => item.bookId === continueBook.bookId,
-        )
   const books = recentAdded.data?.books.slice(0, RECENT_LIMIT) ?? []
 
   return (
@@ -233,10 +135,26 @@ export function HomePage() {
       </h1>
 
       <div className="iread-page__content iread-home__content">
+        {recentRead.isPending || recentRead.isError || recentReading.length > 0 ? (
+          <section className="iread-home__section" aria-labelledby="home-continue-title">
+            <h2 className="iread-home__section-title" id="home-continue-title">最近阅读</h2>
+            {recentRead.isError ? (
+              <QueryError title="无法加载最近阅读" error={recentRead.error} onRetry={() => { void recentRead.refetch() }} />
+            ) : null}
+            {recentReading.length > 0 ? (
+              <div className="iread-home__continue-section">
+                {recentReading.map((entry) => <ContinueReading key={entry.book.bookId} {...entry} />)}
+              </div>
+            ) : recentRead.isPending ? (
+              <div className="iread-home__continue-section" aria-busy="true" aria-label="正在加载最近阅读">
+                <ContinueReadingSkeleton />
+              </div>
+            ) : null}
+          </section>
+        ) : null}
         {recentAdded.isPending ? (
           <>
             <div className="iread-home__dashboard" aria-busy="true">
-              <ContinueReadingSkeleton />
               <div className="iread-home__widgets">
                 {Array.from({ length: 4 }, (_, index) => (
                   <div className="iread-home-widget" key={index}>
@@ -266,7 +184,7 @@ export function HomePage() {
           <PageEmpty
             icon={BookOpen}
             title="从第一本书开始"
-            description="上传 EPUB、PDF、CBZ 或 CBR 后，最近添加会显示在这里。"
+            description={`上传 ${BOOK_FORMAT_NAMES} 后，最近添加会显示在这里。`}
             actions={[
               {
                 label: "上传图书",
@@ -282,18 +200,6 @@ export function HomePage() {
         ) : (
           <>
             <div className="iread-home__dashboard">
-              {recentRead.isPending ? (
-                <ContinueReadingSkeleton />
-              ) : continueBook !== null ? (
-                <ContinueReading
-                  book={continueBook}
-                  bookStat={continueBookStat}
-                  pageCount={
-                    continueDetail.data?.metadata?.pageCount ?? null
-                  }
-                  nowMs={nowMs}
-                />
-              ) : null}
               <div
                 className="iread-home__widgets"
                 role="group"

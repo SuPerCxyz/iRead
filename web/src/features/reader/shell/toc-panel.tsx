@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useState, type ReactNode, type RefObject } from "react"
 import { ListTree } from "lucide-react"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -6,13 +6,28 @@ import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { describeApiError } from "@/features/library/errors"
-import { cn } from "@/lib/utils"
+import type { View } from "@/vendor/foliate-js/view.js"
 
-import type { PdfOutlineEntry } from "../pdf"
+import { ManifestEpubBook } from "../epub/book"
+import type { PdfChapterTarget, PdfOutlineEntry, PdfReaderEngine } from "../pdf"
+import { chapterNodeKey, type ChapterFavoriteTarget } from "../reading-entries"
 import type { ReaderBookmark, ReaderLocation, ReaderManifest, ReaderTocItem } from "../types"
 import { ReaderBookmarksPanel } from "./bookmarks-panel"
+import { PdfPageThumbnails } from "./pdf-page-thumbnails"
 import { isNotFoundError } from "./reader-api"
-import { findCurrentTocEntry, flattenPdfOutline, flattenToc } from "./toc"
+import {
+  epubTocHasTarget,
+  findCurrentPdfOutlineId,
+  findCurrentTocEntry,
+  findEpubTocEntryInRange,
+  flattenPdfOutline,
+  flattenToc,
+  locationForTocEntry,
+  tocItemHasTarget,
+  type FlatTocEntry,
+} from "./toc"
+import { ReaderTocTree } from "./toc-tree"
+import type { useChapterFavorites } from "./use-chapter-favorites"
 
 function safePdfOutlineUrl(value: string): string | null {
   try {
@@ -32,16 +47,25 @@ function safePdfOutlineUrl(value: string): string | null {
 
 interface ReaderTocPanelProps {
   bookId: string
+  tocOnly?: boolean
   manifest: ReaderManifest | null
+  open: boolean
   manifestPending: boolean
   manifestError: unknown
   location: ReaderLocation | null
+  tocLocation: ReaderLocation | null
+  epubHostRef: RefObject<HTMLDivElement | null>
+  engineReady: boolean
   onRetryManifest: () => void
   onSelectTocItem: (item: ReaderTocItem) => void
   pdfOutline: PdfOutlineEntry[] | null
   pdfOutlinePending: boolean
   pdfOutlineError: string | null
-  onSelectPdfOutlinePage: (page: number) => void
+  onSelectPdfOutlineTarget: (target: PdfChapterTarget) => void
+  pdfEngine?: PdfReaderEngine | null
+  onSelectPdfPage?: (page: number) => void
+  fallbackRange?: ReactNode
+  chapterFavorites?: ReturnType<typeof useChapterFavorites>
   bookmarks: ReaderBookmark[] | null
   bookmarksPending: boolean
   bookmarksError: unknown
@@ -50,20 +74,30 @@ interface ReaderTocPanelProps {
   onRetryBookmarks: () => void
   onLoadMoreBookmarks: () => void
   onJumpToBookmark: (location: ReaderLocation) => void
+  annotations?: ReactNode
 }
 
 export function ReaderTocPanel({
   bookId,
+  tocOnly,
   manifest,
+  open,
   manifestPending,
   manifestError,
   location,
+  tocLocation,
+  epubHostRef,
+  engineReady,
   onRetryManifest,
   onSelectTocItem,
   pdfOutline,
   pdfOutlinePending,
   pdfOutlineError,
-  onSelectPdfOutlinePage,
+  onSelectPdfOutlineTarget,
+  pdfEngine,
+  onSelectPdfPage,
+  fallbackRange,
+  chapterFavorites,
   bookmarks,
   bookmarksPending,
   bookmarksError,
@@ -72,19 +106,89 @@ export function ReaderTocPanel({
   onRetryBookmarks,
   onLoadMoreBookmarks,
   onJumpToBookmark,
+  annotations,
 }: ReaderTocPanelProps) {
+  const favoriteFor = (target: ChapterFavoriteTarget) => {
+    if (!chapterFavorites) return null
+    const saved = chapterFavorites.keys.has(chapterNodeKey(target))
+    return { saved, disabled: !chapterFavorites.ready || chapterFavorites.mutation.isPending,
+      toggle: () => {
+        if (manifest) chapterFavorites.mutation.mutate({ target, saved: !saved, version: manifest.fileVersion })
+      } }
+  }
   const [tab, setTab] = useState("toc")
-  const currentRef = useRef<HTMLButtonElement | null>(null)
+  const [previousOpen, setPreviousOpen] = useState(open)
+  const [expanded, setExpanded] = useState(() => new Map<string, boolean>())
+  const [visibleToc, setVisibleToc] = useState<{
+    location: ReaderLocation
+    entries: FlatTocEntry[]
+    id: string | null
+  } | null>(null)
+  if (previousOpen !== open) {
+    setPreviousOpen(open)
+    if (open) setExpanded(new Map())
+  }
+  const setBranchExpanded = (key: string, next: boolean) => {
+    setExpanded((previous) => new Map(previous).set(key, next))
+  }
 
   const entries = useMemo(
     () => flattenToc(manifest?.toc ?? []),
     [manifest],
   )
   const currentEntry = useMemo(
-    () => findCurrentTocEntry(manifest, entries, location),
-    [manifest, entries, location],
+    () => findCurrentTocEntry(manifest, entries, tocLocation, true),
+    [manifest, entries, tocLocation],
   )
+  useEffect(() => {
+    if (!open || tab !== "toc" || !engineReady || manifest?.format !== "epub" ||
+      tocLocation !== location || location?.locatorType !== "epub-cfi") return
+
+    const view = epubHostRef.current?.querySelector<View>("foliate-view")
+    if (!(view?.book instanceof ManifestEpubBook) || !view.book.matchesManifest(manifest)) return
+    const position = location.locatorPayload
+    if (manifest.formatData.spine[position.spineIndex]?.resourceId !== position.resourceId) return
+
+    let frame: number | null = null
+    const refresh = () => {
+      if (frame !== null) return
+      frame = window.requestAnimationFrame(() => {
+        frame = null
+        const last = view.lastLocation
+        const range = last?.range
+        const doc = view.isConnected && last?.cfi === position.cfi
+          ? view.renderer.getContents().find((content) => content.index === position.spineIndex)?.doc
+          : undefined
+        const id = range && doc &&
+          doc.body.contains(range.startContainer) && doc.body.contains(range.endContainer)
+          ? findEpubTocEntryInRange(entries, position, doc, range)
+          : null
+        setVisibleToc((previous) => previous?.id === id && previous.location === location && previous.entries === entries
+          ? previous
+          : { location, entries, id })
+      })
+    }
+    view.addEventListener("load", refresh)
+    view.addEventListener("relocate", refresh)
+    refresh()
+    return () => {
+      view.removeEventListener("load", refresh)
+      view.removeEventListener("relocate", refresh)
+      if (frame !== null) window.cancelAnimationFrame(frame)
+    }
+  }, [engineReady, entries, epubHostRef, location, manifest, open, tab, tocLocation])
+  const visibleTocId = engineReady && location === tocLocation &&
+    visibleToc?.location === location && visibleToc.entries === entries
+    ? visibleToc.id
+    : null
   const isPdf = manifest?.format === "pdf"
+  const pdfPageCount =
+    isPdf && pdfEngine !== null && pdfEngine !== undefined
+      ? pdfEngine.getPageCount()
+      : manifest?.format === "pdf"
+        ? manifest.formatData.pageCount
+        : 0
+  const showPages = isPdf && pdfEngine !== null && pdfEngine !== undefined && pdfPageCount > 0 && onSelectPdfPage !== undefined
   const pdfEntries = useMemo(
     () => flattenPdfOutline(pdfOutline ?? []),
     [pdfOutline],
@@ -93,58 +197,19 @@ export function ReaderTocPanel({
     location !== null && location.locatorType === "pdf-page"
       ? location.locatorPayload.page
       : null
-  const currentPdfOutlineId = useMemo(() => {
-    if (currentPage === null) {
-      return null
-    }
-    let matched: string | null = null
-    for (const row of pdfEntries) {
-      if (row.entry.page !== null && row.entry.page <= currentPage) {
-        matched = row.id
-      }
-    }
-    return matched
-  }, [currentPage, pdfEntries])
-
-  useEffect(() => {
-    if (tab !== "toc") {
-      return
-    }
-    const scrollCurrentIntoView = () => {
-      const node = currentRef.current
-      if (node === null) {
-        return
-      }
-      const viewport = node.closest<HTMLElement>(
-        '[data-slot="scroll-area-viewport"]',
-      )
-      if (viewport === null) {
-        node.scrollIntoView({ block: "nearest" })
-        return
-      }
-      const nodeRect = node.getBoundingClientRect()
-      const viewportRect = viewport.getBoundingClientRect()
-      const outside =
-        nodeRect.top < viewportRect.top ||
-        nodeRect.bottom > viewportRect.bottom
-      if (outside) {
-        viewport.scrollTop +=
-          nodeRect.top -
-          viewportRect.top -
-          viewport.clientHeight / 2 +
-          nodeRect.height / 2
-      }
-    }
-    const frame = window.requestAnimationFrame(scrollCurrentIntoView)
-    const timer = window.setTimeout(scrollCurrentIntoView, 380)
-    return () => {
-      window.cancelAnimationFrame(frame)
-      window.clearTimeout(timer)
-    }
-  }, [tab, currentEntry?.id, entries.length])
+  const currentPdfOutlineId = useMemo(
+    () => findCurrentPdfOutlineId(pdfEntries, currentPage),
+    [currentPage, pdfEntries],
+  )
 
   const tocError = manifestError !== null
   const tocUnavailable = tocError && manifest === null
+  const hasTocTarget = useMemo(() => {
+    if (manifest?.format === "epub") return epubTocHasTarget(manifest, entries)
+    if (isPdf && manifest) return entries.some(({ item }) => tocItemHasTarget(manifest, item)) ||
+      pdfEntries.some(({ entry }) => entry.page !== null && entry.page >= 1 && entry.page <= pdfPageCount)
+    return false
+  }, [entries, isPdf, manifest, pdfEntries, pdfPageCount])
   const tocErrorMessage = isNotFoundError(manifestError)
     ? "阅读清单接口尚未接入（后端未实现），当前无法加载目录。"
     : describeApiError(manifestError, { fallback: "无法加载目录。" })
@@ -162,12 +227,14 @@ export function ReaderTocPanel({
         >
           目录
         </TabsTrigger>
-        <TabsTrigger
+        {showPages ? <TabsTrigger value="pages" data-reader-panel-focus={tab === "pages" ? "" : undefined}>页面</TabsTrigger> : null}
+        {!tocOnly ? <TabsTrigger
           value="bookmarks"
           data-reader-panel-focus={tab === "bookmarks" ? "" : undefined}
         >
           书签
-        </TabsTrigger>
+        </TabsTrigger> : null}
+        {annotations ? <TabsTrigger value="annotations" data-reader-panel-focus={tab === "annotations" ? "" : undefined}>标注</TabsTrigger> : null}
       </TabsList>
 
       <TabsContent value="toc" className="iread-reader-panel__tab-content">
@@ -202,30 +269,38 @@ export function ReaderTocPanel({
             </div>
           ) : (
             <div className="flex flex-col gap-3">
-              {entries.length > 0 ? (
-                <ul className="iread-reader-toc__list">
-                  {entries.map((entry) => {
-                    const isCurrent = currentEntry?.id === entry.id
-                    return (
-                      <li key={entry.id}>
-                        <Button
-                          ref={isCurrent ? currentRef : undefined}
-                          type="button"
-                          variant="ghost"
-                          className={cn(
-                            "iread-reader-toc__item",
-                            isCurrent && "iread-reader-toc__item--current",
-                          )}
-                          data-level={Math.min(6, entry.level + 1)}
-                          aria-current={isCurrent ? "location" : undefined}
-                          onClick={() => onSelectTocItem(entry.item)}
-                        >
-                          {entry.item.title}
-                        </Button>
-                      </li>
-                    )
-                  })}
-                </ul>
+              {chapterFavorites && (chapterFavorites.query.isError || chapterFavorites.mutation.isError) ? (
+                <Alert variant="destructive">
+                  <AlertTitle>无法更新章节收藏</AlertTitle>
+                  <AlertDescription>
+                    {describeApiError(chapterFavorites.mutation.error ?? chapterFavorites.query.error)}
+                    <Button size="sm" variant="outline" onClick={() => {
+                      if (chapterFavorites.mutation.isError && chapterFavorites.mutation.variables) {
+                        chapterFavorites.mutation.mutate(chapterFavorites.mutation.variables)
+                      } else {
+                        void chapterFavorites.query.refetch()
+                      }
+                    }}>重试</Button>
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+              {manifest !== null && entries.length > 0 ? (
+                <ReaderTocTree
+                  items={manifest.toc}
+                  currentId={currentPdfOutlineId === null ? visibleTocId ?? currentEntry?.id ?? null : null}
+                  open={open && tab === "toc"}
+                  source="manifest"
+                  expanded={expanded}
+                  onExpandedChange={setBranchExpanded}
+                  destinationFor={(item) => tocItemHasTarget(manifest, item)
+                    ? { kind: "jump", onSelect: () => onSelectTocItem(item) }
+                    : null}
+                  favoriteFor={(item, path) => {
+                    if (manifest.format !== "epub" || !manifest.formatData.spine.some(section => section.resourceId === item.resourceId) ||
+                      !locationForTocEntry(manifest, item, null)) return null
+                    return favoriteFor({ source: "epub-toc", path })
+                  }}
+                />
               ) : null}
 
               {isPdf ? (
@@ -245,69 +320,52 @@ export function ReaderTocPanel({
                     >
                       {pdfOutlineError}
                     </p>
-                  ) : pdfEntries.length === 0 ? (
+                  ) : pdfOutline === null || pdfOutline.length === 0 ? (
                     <div className="iread-reader-panel__empty">
                       <ListTree aria-hidden="true" />
                       <p>这份 PDF 没有内置目录。</p>
                     </div>
                   ) : (
-                    <ul className="iread-reader-toc__list">
-                      {pdfEntries.map((row) => {
-                        const isCurrent = currentPdfOutlineId === row.id
-                        const externalUrl =
-                          row.entry.page === null && row.entry.url !== null
-                            ? safePdfOutlineUrl(row.entry.url)
-                            : null
-                        return (
-                          <li key={`pdf-${row.id}`}>
-                            {externalUrl !== null ? (
-                              <a
-                                className="iread-reader-toc__item iread-reader-toc__external"
-                                data-level={Math.min(6, row.level + 1)}
-                                data-reader-pdf-outline-url={externalUrl}
-                                href={externalUrl}
-                                target="_blank"
-                                rel="noreferrer noopener"
-                                aria-label={`打开 PDF 目录外部链接：${row.entry.title}`}
-                              >
-                                {row.entry.title}
-                              </a>
-                            ) : (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                className={cn(
-                                  "iread-reader-toc__item",
-                                  isCurrent && "iread-reader-toc__item--current",
-                                )}
-                                data-level={Math.min(6, row.level + 1)}
-                                data-reader-pdf-outline-page={
-                                  row.entry.page ?? undefined
-                                }
-                                aria-current={isCurrent ? "location" : undefined}
-                                disabled={row.entry.page === null}
-                                onClick={() => {
-                                  if (row.entry.page !== null) {
-                                    onSelectPdfOutlinePage(row.entry.page)
-                                  }
-                                }}
-                              >
-                                {row.entry.title}
-                              </Button>
-                            )}
-                          </li>
-                        )
-                      })}
-                    </ul>
+                    <ReaderTocTree
+                      items={pdfOutline}
+                      currentId={currentPdfOutlineId}
+                      open={open && tab === "toc"}
+                      source="pdf"
+                      expanded={expanded}
+                      onExpandedChange={setBranchExpanded}
+                      destinationFor={(entry) => {
+                        const page = entry.page
+                        if (page !== null) {
+                          return { kind: "jump", pdfPage: page, onSelect: () => onSelectPdfOutlineTarget(entry.destination ?? { page }) }
+                        }
+                        const externalUrl = entry.url === null ? null : safePdfOutlineUrl(entry.url)
+                        return externalUrl === null ? null : { kind: "external", href: externalUrl }
+                      }}
+                      favoriteFor={(entry, path, titles) => entry.destination
+                        ? favoriteFor({ source: "pdf-outline", path, titles, locator: entry.destination }) : null}
+                    />
                   )}
                 </section>
               ) : null}
             </div>
           )}
+          {open && tab === "toc" && !manifestPending && !tocUnavailable && !pdfOutlinePending && !hasTocTarget ? fallbackRange : null}
         </ScrollArea>
       </TabsContent>
 
-      <TabsContent value="bookmarks" className="iread-reader-panel__tab-content">
+      {showPages ? (
+        <TabsContent value="pages" className="iread-reader-panel__tab-content">
+          <PdfPageThumbnails
+            engine={pdfEngine}
+            pageCount={pdfPageCount}
+            currentPage={currentPage}
+            open={open && tab === "pages"}
+            onSelectPage={onSelectPdfPage}
+          />
+        </TabsContent>
+      ) : null}
+
+      {!tocOnly ? <TabsContent value="bookmarks" className="iread-reader-panel__tab-content">
         <ScrollArea className="iread-reader-panel__scroll">
           {manifest === null ? (
             <p className="iread-reader-panel__status" role="status">
@@ -329,7 +387,12 @@ export function ReaderTocPanel({
             />
           )}
         </ScrollArea>
-      </TabsContent>
+      </TabsContent> : null}
+      {annotations ? (
+        <TabsContent value="annotations" className="iread-reader-panel__tab-content">
+          <ScrollArea className="iread-reader-panel__scroll">{annotations}</ScrollArea>
+        </TabsContent>
+      ) : null}
     </Tabs>
   )
 }

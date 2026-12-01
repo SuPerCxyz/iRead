@@ -178,13 +178,22 @@ var requiredTables = []string{
 	"bookmarks",
 	"book_reader_overrides",
 	"reading_sessions",
+	"reading_annotations",
+	"reading_chapter_favorites",
+	"reading_coverage",
 	"collections",
 	"collection_books",
+	"book_favorites",
 	"smart_scopes",
 	"reading_goals",
 	"metadata_providers",
 	"metadata_field_priority",
 	"metadata_cache",
+	"book_manual_metadata_fields",
+	"reading_closes",
+	"reading_completions",
+	"reading_restarts",
+	"book_reviews",
 }
 
 // Check 执行轻量真实查询，供健康检查使用；只返回表级错误，不泄露数据库路径。
@@ -427,23 +436,64 @@ func migrateFS(ctx context.Context, db *sql.DB, migrationFS fs.FS) error {
 			return fmt.Errorf("读取迁移 %s 失败: %w", name, err)
 		}
 
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("开始迁移事务失败: %w", err)
+		if err := applyMigration(ctx, db, name, version, script); err != nil {
+			return err
 		}
-		if _, err := tx.ExecContext(ctx, string(script)); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("执行迁移 %s 失败: %w", name, err)
+	}
+	return nil
+}
+
+func applyMigration(ctx context.Context, db *sql.DB, name string, version int, script []byte) (result error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("取得迁移连接失败: %w", err)
+	}
+	defer conn.Close()
+
+	// 重建父表时避免 DROP 的级联删除。同一连接在退出前恢复原外键设置。
+	const documentFormatMigration = 15
+	if version == documentFormatMigration {
+		var foreignKeys int
+		if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
+			return fmt.Errorf("读取迁移连接外键状态失败: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`,
-			version, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("登记迁移 %s 失败: %w", name, err)
+		if foreignKeys == 1 {
+			if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys=OFF"); err != nil {
+				return fmt.Errorf("准备文档格式迁移失败: %w", err)
+			}
+			defer func() {
+				restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				if _, err := conn.ExecContext(restoreCtx, "PRAGMA foreign_keys=ON"); err != nil {
+					result = errors.Join(result, fmt.Errorf("恢复迁移连接外键失败: %w", err))
+				}
+			}()
 		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("提交迁移 %s 失败: %w", name, err)
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开始迁移事务失败: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, string(script)); err != nil {
+		return fmt.Errorf("执行迁移 %s 失败: %w", name, err)
+	}
+	if version == documentFormatMigration {
+		var mismatch int
+		err := tx.QueryRowContext(ctx, "SELECT 1 FROM pragma_foreign_key_check LIMIT 1").Scan(&mismatch)
+		if !errors.Is(err, sql.ErrNoRows) {
+			if err != nil {
+				return fmt.Errorf("迁移 %s 外键检查失败: %w", name, err)
+			}
+			return fmt.Errorf("迁移 %s 存在不完整的书库关联", name)
 		}
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+		version, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return fmt.Errorf("登记迁移 %s 失败: %w", name, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交迁移 %s 失败: %w", name, err)
 	}
 	return nil
 }

@@ -108,11 +108,14 @@ async function stopServer(child) {
   }
 }
 
-async function waitForStatus(page, text, timeout = 10000) {
-  await page
-    .getByTestId("reader-defaults-status")
-    .filter({ hasText: text })
-    .waitFor({ timeout })
+async function waitForReaderRevision(page, revision) {
+  await page.locator('[data-testid="reader-defaults-record"][data-revision="' + revision + '"]')
+    .waitFor({ state: "attached", timeout: 10000 })
+}
+
+async function waitForReaderDirty(page, dirty) {
+  await page.locator('[data-testid="reader-defaults"][data-settings-dirty="' + dirty + '"]')
+    .waitFor({ timeout: 10000 })
 }
 
 async function fieldLabels(format) {
@@ -252,11 +255,8 @@ async function main() {
       }
     })
     await openSettings(page, baseUrl)
-    await page
-      .getByTestId("reader-defaults-record")
-      .filter({ hasText: "版本 0" })
-      .waitFor({ timeout: 10000 })
-    await page.getByText("从未保存", { exact: false }).first().waitFor()
+    await waitForReaderRevision(page, "0")
+    assert.equal((await api.get(SETTINGS_PATH)).payload.data.revision, "0")
 
     logStep("EPUB 默认字段、单位/范围与 built-in 来源")
     const epubLabels = await fieldLabels("epub")
@@ -271,7 +271,7 @@ async function main() {
       "段间距",
       "首行缩进",
       "对齐",
-      "左右页边距",
+      "最小左右留白",
       "上下页边距",
       "正文最大宽度",
       "翻页方式",
@@ -354,10 +354,10 @@ async function main() {
       .locator('[data-reader-format="epub"]')
       .waitFor({ state: "visible" })
     await page.getByRole("slider", { name: "字号" }).press("ArrowRight")
-    await waitForStatus(page, "有未保存的更改")
+    await waitForReaderDirty(page, true)
     assert.equal(readerWrites.length, 0, "编辑不应自动保存")
     await page.getByRole("button", { name: "保存为全局默认" }).click()
-    await waitForStatus(page, "已保存为全局默认（版本 1）")
+    await waitForReaderRevision(page, "1")
     const saved1 = await api.get(SETTINGS_PATH)
     assert.equal(saved1.status, 200)
     assert.equal(saved1.payload?.data?.revision, "1")
@@ -389,11 +389,7 @@ async function main() {
     await conflict
       .getByRole("button", { name: "载入服务器设置", exact: true })
       .click()
-    await page
-      .getByTestId("reader-defaults-record")
-      .filter({ hasText: "版本 2" })
-      .waitFor({ timeout: 10000 })
-    await waitForStatus(page, "已载入服务器当前全局默认（版本 2）")
+    await waitForReaderRevision(page, "2")
     assert.equal(
       await page
         .locator('[data-setting-path="reflow.fontSize"] .iread-reader-settings__value')
@@ -424,7 +420,7 @@ async function main() {
     await page
       .getByRole("button", { name: "保留本机并重试", exact: true })
       .click()
-    await waitForStatus(page, "已保存为全局默认（版本 4）")
+    await waitForReaderRevision(page, "4")
     assert.equal(readerWrites.length, writesBeforeRetry + 1)
     assert.equal(readerWrites[readerWrites.length - 1].baseRevision, "3")
     assert.equal(
@@ -438,10 +434,10 @@ async function main() {
     logStep("恢复内置默认：先改草稿，再显式保存空 value")
     const writesBeforeReset = readerWrites.length
     await page.getByRole("button", { name: "恢复内置默认" }).click()
-    await waitForStatus(page, "已恢复内置默认")
+    await waitForReaderDirty(page, true)
     assert.equal(readerWrites.length, writesBeforeReset, "恢复默认不应自动保存")
     await page.getByRole("button", { name: "保存为全局默认" }).click()
-    await waitForStatus(page, "已保存为全局默认（版本 5）")
+    await waitForReaderRevision(page, "5")
     const reset = await api.get(SETTINGS_PATH)
     assert.equal(reset.payload?.data?.revision, "5")
     assert.deepEqual(reset.payload?.data?.value, {})
@@ -472,10 +468,7 @@ async function main() {
     })
     await page.reload({ waitUntil: "domcontentloaded" })
     await page.getByTestId("reader-defaults").waitFor({ timeout: 10000 })
-    await page
-      .getByTestId("reader-defaults-record")
-      .filter({ hasText: "版本 6" })
-      .waitFor({ timeout: 10000 })
+    await waitForReaderRevision(page, "6")
     await page.getByTestId("reader-defaults-contrast").waitFor({
       timeout: 10000,
     })
@@ -500,10 +493,7 @@ async function main() {
     await page.unroute("**/api/v1/settings/reader")
     await page.reload({ waitUntil: "domcontentloaded" })
     await page.getByTestId("reader-defaults").waitFor({ timeout: 10000 })
-    await page
-      .getByTestId("reader-defaults-record")
-      .filter({ hasText: "版本 5" })
-      .waitFor({ timeout: 10000 })
+    await waitForReaderRevision(page, "5")
 
     logStep("编辑出低对比度：前端阻止保存，修正后写入 revision 6")
     await page.getByRole("slider", { name: "字号" }).press("ArrowRight")
@@ -532,7 +522,7 @@ async function main() {
     await saveAfterFix.waitFor({ state: "visible" })
     assert.equal(await saveAfterFix.isDisabled(), false)
     await saveAfterFix.click()
-    await waitForStatus(page, "已保存为全局默认（版本 6）")
+    await waitForReaderRevision(page, "6")
     const fixed = await api.get(SETTINGS_PATH)
     assert.equal(fixed.payload?.data?.revision, "6")
     assert.equal(fixed.payload?.data?.value?.reflow?.background, "#ffffff")
@@ -561,10 +551,7 @@ async function main() {
       console.error("[E2E][mobile pageerror]", error)
     })
     await openSettings(mobile, baseUrl)
-    await mobile
-      .getByTestId("reader-defaults-record")
-      .filter({ hasText: "版本 6" })
-      .waitFor({ timeout: 10000 })
+    await waitForReaderRevision(mobile, "6")
     assert.equal(
       await mobile.getByRole("tablist", { name: "阅读格式" }).isVisible(),
       false,
@@ -601,10 +588,7 @@ async function main() {
     logStep("PDF 手动缩放：150% 保存/重开，改回 100% 后无未保存")
     await page.reload({ waitUntil: "domcontentloaded" })
     await page.getByTestId("reader-defaults").waitFor({ timeout: 10000 })
-    await page
-      .getByTestId("reader-defaults-record")
-      .filter({ hasText: "版本 6" })
-      .waitFor({ timeout: 10000 })
+    await waitForReaderRevision(page, "6")
     await page.getByRole("tab", { name: "PDF", exact: true }).click()
     await page
       .locator('[data-reader-format="pdf"]')
@@ -620,21 +604,18 @@ async function main() {
         .innerText(),
       "150%",
     )
-    await waitForStatus(page, "有未保存的更改")
+    await waitForReaderDirty(page, true)
     const pdfSave = page.getByRole("button", { name: "保存为全局默认" })
     assert.equal(await pdfSave.isDisabled(), false)
     await pdfSave.click()
-    await waitForStatus(page, "已保存为全局默认（版本 7）")
+    await waitForReaderRevision(page, "7")
     const pdfSaved = await api.get(SETTINGS_PATH)
     assert.equal(pdfSaved.status, 200)
     assert.equal(pdfSaved.payload?.data?.value?.pdf?.manualScale, 1.5)
 
     await page.reload({ waitUntil: "domcontentloaded" })
     await page.getByTestId("reader-defaults").waitFor({ timeout: 10000 })
-    await page
-      .getByTestId("reader-defaults-record")
-      .filter({ hasText: "版本 7" })
-      .waitFor({ timeout: 10000 })
+    await waitForReaderRevision(page, "7")
     await page.getByRole("tab", { name: "PDF", exact: true }).click()
     await page
       .locator('[data-reader-format="pdf"]')
@@ -663,18 +644,15 @@ async function main() {
       ),
       "100",
     )
-    await waitForStatus(page, "有未保存的更改")
+    await waitForReaderDirty(page, true)
     await page.getByRole("button", { name: "保存为全局默认" }).click()
-    await waitForStatus(page, "已保存为全局默认（版本 8）")
+    await waitForReaderRevision(page, "8")
     const pdfReset = await api.get(SETTINGS_PATH)
     assert.equal(pdfReset.payload?.data?.value?.pdf?.manualScale, 1)
 
     await page.reload({ waitUntil: "domcontentloaded" })
     await page.getByTestId("reader-defaults").waitFor({ timeout: 10000 })
-    await page
-      .getByTestId("reader-defaults-record")
-      .filter({ hasText: "版本 8" })
-      .waitFor({ timeout: 10000 })
+    await waitForReaderRevision(page, "8")
     await page.getByRole("tab", { name: "PDF", exact: true }).click()
     await page
       .locator('[data-reader-format="pdf"]')
@@ -690,14 +668,10 @@ async function main() {
 
     await pdfScaleRestored.press("ArrowRight")
     assert.equal(await pdfScaleRestored.getAttribute("aria-valuenow"), "105")
-    await waitForStatus(page, "有未保存的更改")
+    await waitForReaderDirty(page, true)
     await pdfScaleRestored.press("ArrowLeft")
     assert.equal(await pdfScaleRestored.getAttribute("aria-valuenow"), "100")
-    assert.equal(
-      (await page.getByTestId("reader-defaults-status").innerText()).trim(),
-      "没有未保存的更改；保存按钮已禁用。",
-      "改回当前保存值后不应继续显示未保存",
-    )
+    await waitForReaderDirty(page, false)
     assert.equal(
       await page
         .locator('[data-setting-path="pdf.manualScale"] [data-pending="true"]')

@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"iread/server/internal/bookfiles"
+	"iread/server/internal/formats"
 )
 
 // 支持的漫画格式，必须与 book_manifests.format 的 CHECK 约束一致。
@@ -29,13 +31,13 @@ const (
 
 // 归档与图片安全预算，与阶段2上传校验及阶段6决策保持一致。
 const (
-	MaxArchiveEntries           = 20_000
-	MaxTotalUncompressed  int64 = 4 << 30
-	MaxEntryUncompressed  int64 = 1 << 30
-	CompressionRatioBytes int64 = 16 << 20
-	MaxCompressionRatio   int64 = 100
-	MaxImagePixels        int64 = 100_000_000
-	MaxImageSide                = 32_767
+	MaxArchiveEntries     = formats.MaxArchiveEntries
+	MaxTotalUncompressed  = formats.MaxTotalUncompressed
+	MaxEntryUncompressed  = formats.MaxEntryUncompressed
+	CompressionRatioBytes = formats.CompressionRatioBytes
+	MaxCompressionRatio   = formats.MaxCompressionRatio
+	MaxImagePixels        = formats.MaxImagePixels
+	MaxImageSide          = formats.MaxImageSide
 
 	// MaxOriginalBytes 是 original 变体允许的单页解压字节上限（64 MiB）。
 	MaxOriginalBytes int64 = 64 << 20
@@ -50,9 +52,8 @@ const (
 	// DefaultOperationTimeout 是单次索引/提取的预算，调用方更短的 deadline 优先。
 	DefaultOperationTimeout = 60 * time.Second
 	// MaxFileSize 与上传原件上限一致。
-	MaxFileSize int64 = 1 << 30
+	MaxFileSize = formats.MaxFileSize
 
-	maxArchivePathBytes = 1024
 	maxImageHeaderBytes = 4 << 20
 	// maxCachedPageBytes 控制单页是否进入 solid 解码缓存；过大页直接流式读取。
 	maxCachedPageBytes int64 = 16 << 20
@@ -350,7 +351,6 @@ func Reason(err error) string {
 
 type indexedPage struct {
 	path      string
-	zipName   string
 	ordinal   int
 	width     int
 	height    int
@@ -360,7 +360,6 @@ type indexedPage struct {
 
 type entryRef struct {
 	path    string
-	zipName string
 	ordinal int
 }
 
@@ -372,7 +371,7 @@ func indexFromPages(pages []indexedPage) *entryIndex {
 	index := &entryIndex{byResource: make(map[string]entryRef, len(pages))}
 	for _, page := range pages {
 		index.byResource[ResourceID(page.path)] = entryRef{
-			path: page.path, zipName: page.zipName, ordinal: page.ordinal,
+			path: page.path, ordinal: page.ordinal,
 		}
 	}
 	return index
@@ -434,7 +433,6 @@ func buildManifest(source Source, pages []indexedPage) (Manifest, error) {
 	if len(pages) == 0 {
 		return Manifest{}, ErrInvalidArchive
 	}
-	sortPages(pages)
 	seen := make(map[string]struct{}, len(pages))
 	result := make([]Page, 0, len(pages))
 	for position, page := range pages {
@@ -484,7 +482,7 @@ func validateSource(source Source) error {
 	if source.Format != FormatCBZ && source.Format != FormatCBR {
 		return ErrUnsupportedFormat
 	}
-	if _, err := safeStorageRelPath(source.StorageRelPath); err != nil {
+	if _, err := bookfiles.LocalPath(source.StorageRelPath); err != nil {
 		return ErrStorageUnavailable
 	}
 	return nil
@@ -544,44 +542,10 @@ func shortHash(value string) string {
 	return hex.EncodeToString(sum[:])[:32]
 }
 
-// safeStorageRelPath 只接受 books 根内的相对路径；登记路径由 bookId、哈希与
-// 扩展名组成，不应出现反斜杠、百分号编码或 ".."。
-func safeStorageRelPath(rel string) (string, error) {
-	if rel == "" || filepath.IsAbs(rel) || strings.ContainsRune(rel, 0) ||
-		strings.Contains(rel, `\`) || strings.Contains(rel, "%") {
-		return "", errors.New("comic: unsafe storage path")
-	}
-	for _, segment := range strings.Split(rel, "/") {
-		if segment == ".." || segment == "" {
-			return "", errors.New("comic: unsafe storage path")
-		}
-	}
-	cleaned := filepath.Clean(rel)
-	if cleaned == "." || cleaned == ".." || filepath.IsAbs(cleaned) ||
-		strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
-		return "", errors.New("comic: unsafe storage path")
-	}
-	return cleaned, nil
-}
-
 // openStorageFile 在 books 根内安全打开原件；错误信息不包含宿主路径。
 func openStorageFile(booksDir, storageRelPath string) (*os.File, int64, error) {
-	rel, err := safeStorageRelPath(storageRelPath)
+	file, info, err := bookfiles.Open(booksDir, storageRelPath)
 	if err != nil {
-		return nil, 0, ErrStorageUnavailable
-	}
-	root, err := os.OpenRoot(booksDir)
-	if err != nil {
-		return nil, 0, ErrStorageUnavailable
-	}
-	file, err := root.Open(filepath.FromSlash(rel))
-	_ = root.Close()
-	if err != nil {
-		return nil, 0, ErrStorageUnavailable
-	}
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		_ = file.Close()
 		return nil, 0, ErrStorageUnavailable
 	}
 	size := info.Size()
@@ -605,58 +569,6 @@ func normalizeContextError(ctx context.Context, err error) error {
 
 func withOperationTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, DefaultOperationTimeout)
-}
-
-func hasMacOSXSegment(archivePath string) bool {
-	for _, segment := range strings.Split(archivePath, "/") {
-		if segment == "__MACOSX" {
-			return true
-		}
-	}
-	return false
-}
-
-func isComicImagePath(archivePath string) bool {
-	base := path.Base(archivePath)
-	if strings.HasPrefix(base, "._") || hasMacOSXSegment(archivePath) {
-		return false
-	}
-	switch strings.ToLower(path.Ext(base)) {
-	case ".jpg", ".jpeg", ".png", ".gif":
-		return true
-	default:
-		return false
-	}
-}
-
-// normalizeArchivePath 拒绝绝对路径、盘符、NUL、超长与 ".." 段，返回清理后
-// 的、以 "/" 分隔的归档路径。反斜杠按 ZIP/RAR 常见写法统一为 "/"。
-func normalizeArchivePath(name string) (string, error) {
-	if name == "" || strings.ContainsRune(name, 0) || len(name) > maxArchivePathBytes {
-		return "", ErrUnsafeArchive
-	}
-	normalized := strings.ReplaceAll(name, `\`, "/")
-	if strings.HasPrefix(normalized, "/") {
-		return "", ErrUnsafeArchive
-	}
-	if len(normalized) >= 2 && isASCIILetter(normalized[0]) && normalized[1] == ':' {
-		return "", ErrUnsafeArchive
-	}
-	for _, segment := range strings.Split(normalized, "/") {
-		if segment == ".." {
-			return "", ErrUnsafeArchive
-		}
-	}
-	cleaned := path.Clean(normalized)
-	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") ||
-		strings.HasPrefix(cleaned, "/") {
-		return "", ErrUnsafeArchive
-	}
-	return cleaned, nil
-}
-
-func isASCIILetter(value byte) bool {
-	return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z')
 }
 
 func compressionRatioExceeded(uncompressed, compressed uint64) bool {

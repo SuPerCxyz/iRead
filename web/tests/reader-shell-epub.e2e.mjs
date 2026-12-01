@@ -140,7 +140,7 @@ const CHAPTERS = [
     title: "第二章",
     body: `<h1 id="chapter2">第二章</h1>
       <p id="chapter2-mid">第二章中段：用于验证目录跳转、字号重排与翻页。</p>
-      ${Array.from({ length: 14 }, (_, index) => `<p>第二章长段落 ${index + 1}。字号重排后应仍停留在本章附近。</p>`).join("\n")}`,
+      ${Array.from({ length: 100 }, (_, index) => `<p>第二章长段落 ${index + 1}。字号重排后应仍停留在本章附近。</p>`).join("\n")}`,
   },
   {
     file: "chapter3.xhtml",
@@ -852,6 +852,11 @@ async function main() {
       timeout: 10_000,
     })
 
+    await desktop.getByRole("tab", { name: "主题" }).click()
+    await desktop
+      .locator(".iread-reader-settings__more summary")
+      .filter({ hasText: "兼容性" })
+      .click()
     await desktop.locator("#reader-setting-reflow-publisherCSSMode").click()
     await desktop
       .getByRole("option", { name: "不加载出版方样式", exact: true })
@@ -949,19 +954,21 @@ async function main() {
     assert.notEqual(await positionText(desktop), beforeTurnPosition, "翻页后位置文本未变化")
 
     logStep("桌面：滚轮与上下键直接翻页/滚动，且不移动文本插入点")
-    // 先把落点固定在首章首页：第三章在本用例中被人为置为 500，
-    // 若从第二章末页开始滚轮，翻页会跨到一个必然失败的章节，
-    // 无法区分“滚轮没生效”和“下一章加载失败”。
+    // 第二章提供足够的章内分页，输入用例从有前后余量的页面开始。
     await desktop.getByRole("button", { name: "目录与书签" }).click()
     const wheelToc = desktop.locator('[data-reader-panel="toc"]')
     await wheelToc.waitFor({ timeout: 5_000 })
     await desktop
-      .locator(".iread-reader-toc__item", { hasText: "第一章" })
+      .locator(".iread-reader-toc__item", { hasText: "第二章" })
       .first()
       .click()
     await wheelToc.waitFor({ state: "hidden" })
-    await waitForEpubText(desktop, "第一章正文")
+    await waitForEpubText(desktop, "第二章中段")
     await desktop.waitForTimeout(500)
+    await desktop.evaluate(async () => {
+      const renderer = document.querySelector("[data-reader-epub] foliate-view").renderer
+      await renderer.goTo({ index: 1, anchor: 0.3 })
+    })
     const readerState = () =>
       desktop.evaluate(() => {
         const view = document.querySelector("[data-reader-epub] foliate-view")
@@ -1007,6 +1014,7 @@ async function main() {
       y: readerBox.y + readerBox.height / 2,
     }
     const beforeReaderInput = await readerState()
+    assert.ok(beforeReaderInput.page > 1 && beforeReaderInput.page < beforeReaderInput.pages - 2, "滚轮起点须有前后页")
     assert.equal(beforeReaderInput.flow, "paginated", "默认应为分页模式")
     assert.equal(
       beforeReaderInput.barText.includes("正在读取"),
@@ -1043,6 +1051,8 @@ async function main() {
         "滚轮翻页不得移动文本插入点",
       )
     }
+    // 分页引擎将 200ms 内的滚轮事件合成一次手势。
+    await desktop.waitForTimeout(240)
     await desktop.mouse.wheel(0, -120)
     await desktop.waitForFunction(
       (previous) => {
@@ -1117,18 +1127,16 @@ async function main() {
         prevented: { ...window.__ireadKeyProbe.prevented },
         selectionChanges: window.__ireadKeyProbe.selectionChanges,
       }))
-    // 夹具每章约一页，且第三章被强制 500；每次按键前回到第一章，
-    // 保证向下只进入第二章，不把“下一章加载失败”误判为按键无效。
-    const anchorToFirstChapter = async () => {
+    const anchorToLongChapter = async () => {
       await desktop.getByRole("button", { name: "目录与书签" }).click()
       const panel = desktop.locator('[data-reader-panel="toc"]')
       await panel.waitFor({ timeout: 5_000 })
       await desktop
-        .locator(".iread-reader-toc__item", { hasText: "第一章" })
+        .locator(".iread-reader-toc__item", { hasText: "第二章" })
         .first()
         .click()
       await panel.waitFor({ state: "hidden" })
-      await waitForEpubText(desktop, "第一章正文")
+      await waitForEpubText(desktop, "第二章中段")
       await desktop.waitForTimeout(300)
       await desktop.evaluate(() => {
         document.querySelector("[data-reader-epub] foliate-view")?.renderer?.focusView?.()
@@ -1136,7 +1144,7 @@ async function main() {
       // 换章会重建 iframe/文档，埋点必须重新绑定到当前文档。
       await installKeyProbe()
     }
-    await anchorToFirstChapter()
+    await anchorToLongChapter()
     await desktop.mouse.click(readerCenter.x, readerCenter.y)
     await desktop.waitForTimeout(150)
     await desktop.evaluate(() => {
@@ -1166,6 +1174,8 @@ async function main() {
       0,
       `ArrowDown 触发了 ${arrowProbe.selectionChanges} 次 selectionchange（插入点移动）`,
     )
+    // 前进与后退是两次独立操作，避开分页器合并同一手势的短锁。
+    await desktop.waitForTimeout(260)
     await desktop.keyboard.press("ArrowUp")
     await desktop.waitForFunction(
       (previous) => {
@@ -1181,7 +1191,7 @@ async function main() {
       ["PageDown", "PageUp"],
       ["Space", "Shift+Space"],
     ]) {
-      await anchorToFirstChapter()
+      await anchorToLongChapter()
       await resetKeyProbe()
       const before = await readerState()
       await desktop.keyboard.press(key)
@@ -1207,6 +1217,7 @@ async function main() {
       )
       const after = await readerState()
       await resetKeyProbe()
+      await desktop.waitForTimeout(260)
       await desktop.keyboard.press(backKey)
       await desktop.waitForFunction(
         (previous) => {
@@ -1233,7 +1244,7 @@ async function main() {
       path: path.join(SCREENSHOT_DIR, "desktop-epub-wheel-keyboard.png"),
     })
 
-    logStep("桌面：滚动模式下滚轮/键盘连续滚动且可跨章")
+    logStep("桌面：滚动模式下滚轮/键盘在同章内连续滚动")
     // 本页对第三章注入了 500 故障；滚动到章末会无法进入下一章。
     // 使用独立 browser context（干净的资源缓存）验证连续滚动与跨章，
     // 避免第二个页面把第三章写入与主页面共享的持久缓存、破坏故障注入。
@@ -1269,12 +1280,11 @@ async function main() {
       timeout: 20_000,
     })
     await scrollPage.waitForTimeout(800)
-    // 夹具每章只有一屏左右，从首章开始才能观察连续滚动/跨章推进。
     await scrollPage.getByRole("button", { name: "目录与书签" }).click()
     const scrollToc = scrollPage.locator('[data-reader-panel="toc"]')
     await scrollToc.waitFor({ timeout: 5_000 })
     await scrollPage
-      .locator(".iread-reader-toc__item", { hasText: "第一章" })
+      .locator(".iread-reader-toc__item", { hasText: "第二章" })
       .first()
       .click()
     await scrollToc.waitFor({ state: "hidden" })
@@ -1305,6 +1315,7 @@ async function main() {
     await scrollPage.getByRole("button", { name: "阅读设置" }).click()
     const scrollSettings = scrollPage.locator('[data-reader-panel="settings"]')
     await scrollSettings.waitFor({ timeout: 5_000 })
+    await scrollSettings.getByRole("tab", { name: "翻页" }).click()
     await scrollSettings.getByLabel("翻页方式").click()
     await scrollPage.getByRole("option", { name: "滚动", exact: true }).click()
     await scrollSettings
@@ -1352,19 +1363,11 @@ async function main() {
     )
     await scrollPage.mouse.move(scrollCenter.x, scrollCenter.y)
     const scrollStart = await scrollState()
-    const scrollLastIndex = await scrollPage.evaluate(
-      () =>
-        (document.querySelector("[data-reader-epub] foliate-view")?.renderer
-          ?.sections?.length ?? 1) - 1,
-    )
     const scrollTrace = [scrollStart]
     let progressEvents = 0
     for (let step = 0; step < 8; step += 1) {
       const before = await scrollState()
       await scrollPage.mouse.wheel(0, 160)
-      // 夹具章节很短（一屏就到底），foliate 的 scroll 防抖会把容器
-      // 锚点复位一次；因此这里以“scrollTop 变化或换章”判定本次生效，
-      // 不要求每一步 scrollTop 严格单调。
       const deadline = Date.now() + 2_500
       let next = before
       while (Date.now() < deadline) {
@@ -1373,22 +1376,15 @@ async function main() {
           next.scrollTop !== null &&
           before.scrollTop !== null &&
           next.scrollTop !== before.scrollTop
-        const crossed =
-          next.index !== null &&
-          before.index !== null &&
-          next.index !== before.index
-        if (moved || crossed) {
+        assert.equal(next.index, scrollStart.index, "滚轮不能离开当前章节")
+        if (moved) {
           progressEvents += 1
           break
         }
         await scrollPage.waitForTimeout(60)
       }
       scrollTrace.push(next)
-      // 已经到全书末尾后继续滚轮属于合法 no-op，提前结束循环。
-      if (
-        (next.index ?? 0) >= scrollLastIndex &&
-        (next.scrollTop ?? 0) >= (next.scrollMax ?? 0)
-      ) {
+      if ((next.scrollTop ?? 0) >= (next.scrollMax ?? 0)) {
         break
       }
     }
@@ -1398,7 +1394,11 @@ async function main() {
         .map((state) => `${state.index}:${state.scrollTop}`)
         .join(" -> ")}`,
     )
-    const scrollEnd = scrollTrace[scrollTrace.length - 1]
+    await scrollPage.waitForFunction((before) => {
+      const text = document.querySelector(".iread-reader-shell__position-text")?.textContent?.trim()
+      return Boolean(text && text !== before)
+    }, scrollStart.position, { timeout: 5_000 })
+    const scrollEnd = await scrollState()
     assert.notEqual(
       `${scrollEnd.index}:${scrollEnd.scrollTop}`,
       `${scrollStart.index}:${scrollStart.scrollTop}`,
@@ -1468,11 +1468,8 @@ async function main() {
         keyboardScrolled.scrollTop !== null &&
         keyboardScrollStart.scrollTop !== null &&
         keyboardScrolled.scrollTop !== keyboardScrollStart.scrollTop
-      const crossed =
-        keyboardScrolled.index !== null &&
-        keyboardScrollStart.index !== null &&
-        keyboardScrolled.index !== keyboardScrollStart.index
-      if (moved || crossed) {
+      assert.equal(keyboardScrolled.index, keyboardScrollStart.index, "键盘滚动必须留在本章")
+      if (moved) {
         break
       }
       await scrollPage.waitForTimeout(80)
@@ -1509,11 +1506,8 @@ async function main() {
         backScrolled.scrollTop !== null &&
         keyboardScrollBack.scrollTop !== null &&
         backScrolled.scrollTop !== keyboardScrollBack.scrollTop
-      const crossed =
-        backScrolled.index !== null &&
-        keyboardScrollBack.index !== null &&
-        backScrolled.index !== keyboardScrollBack.index
-      if (moved || crossed) {
+      assert.equal(backScrolled.index, keyboardScrollBack.index, "键盘滚动必须留在本章")
+      if (moved) {
         break
       }
       await scrollPage.waitForTimeout(80)
@@ -1527,6 +1521,29 @@ async function main() {
       keyboardScrollBefore.scrollTop !== null,
       "滚动模式必须能读取容器 scrollTop",
     )
+    for (const end of [true, false]) {
+      await scrollPage.evaluate((end) => {
+        const renderer = document.querySelector("[data-reader-epub] foliate-view").renderer
+        const container = renderer.getContents()[0].doc.defaultView.frameElement.parentElement.parentElement
+        container.scrollTop = end ? container.scrollHeight : 0
+        renderer.focusView()
+      }, end)
+      await scrollPage.waitForFunction((end) => {
+        const renderer = document.querySelector("[data-reader-epub] foliate-view").renderer
+        const container = renderer.getContents()[0].doc.defaultView.frameElement.parentElement.parentElement
+        const position = end ? container.scrollHeight - container.clientHeight : 0
+        return Math.abs(container.scrollTop - position) <= 2
+      }, end)
+      // 等待 Foliate 的 relocate 防抖结束，端点后的输入才是独立手势。
+      await scrollPage.waitForTimeout(300)
+      const edge = await scrollState()
+      await scrollPage.keyboard.press(end ? "PageDown" : "PageUp")
+      await scrollPage.waitForTimeout(400)
+      const after = await scrollState()
+      assert.equal(after.index, edge.index, "章首尾输入不能跨章")
+      const edgeOffset = end ? after.scrollMax : 0
+      assert.ok(Math.abs(after.scrollTop - edgeOffset) <= 2)
+    }
     await scrollPage.screenshot({
       path: path.join(SCREENSHOT_DIR, "desktop-epub-scroll-mode.png"),
     })
@@ -1535,6 +1552,7 @@ async function main() {
     await scrollPage.getByRole("button", { name: "阅读设置" }).click()
     const restoreSettings = scrollPage.locator('[data-reader-panel="settings"]')
     await restoreSettings.waitFor({ timeout: 5_000 })
+    await restoreSettings.getByRole("tab", { name: "翻页" }).click()
     await restoreSettings.getByLabel("翻页方式").click()
     await scrollPage.getByRole("option", { name: "分页", exact: true }).click()
     await restoreSettings
@@ -1785,7 +1803,7 @@ async function main() {
     await mobile.getByRole("button", { name: "阅读设置" }).click()
     const mobileSettings = mobile.locator('[data-reader-panel="settings"]')
     await mobileSettings.waitFor({ timeout: 5000 })
-    await mobile.getByRole("tab", { name: "EPUB 文字" }).click()
+    await mobile.getByRole("tab", { name: "字体" }).click()
     await mobile.screenshot({
       path: path.join(SCREENSHOT_DIR, "mobile-settings.png"),
     })
@@ -2078,6 +2096,7 @@ async function main() {
     await mobile.getByRole("button", { name: "阅读设置" }).click()
     const scrollModeSettings = mobile.locator('[data-reader-panel="settings"]')
     await scrollModeSettings.waitFor({ timeout: 5_000 })
+    await scrollModeSettings.getByRole("tab", { name: "翻页" }).click()
     await scrollModeSettings.getByLabel("翻页方式").click()
     await mobile.getByRole("option", { name: "滚动", exact: true }).click()
     await scrollModeSettings

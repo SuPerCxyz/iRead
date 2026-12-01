@@ -59,7 +59,7 @@ const shells = parseShelves({
 })
 
 describe("shelf URL contract", () => {
-  it("parses system, collection and series shelves", () => {
+  it("parses the four library shelf kinds", () => {
     expect(parseShelfParam("system:reading")).toEqual({
       kind: "system",
       key: "reading",
@@ -72,6 +72,8 @@ describe("shelf URL contract", () => {
       kind: "series",
       name: "银河帝国",
     })
+    expect(parseShelfParam("favorites")).toEqual({ kind: "favorites" })
+    expect(shelfParamValue({ kind: "favorites" })).toBe("favorites")
   })
 
   it("keeps colons inside series names and rejects unknown shelves", () => {
@@ -186,7 +188,7 @@ describe("collection names", () => {
   })
 
   it("explains invalid names for the form", () => {
-    expect(collectionNameError("")).toBe("收藏名称不能为空。")
+    expect(collectionNameError("")).toBe("书架名称不能为空。")
     expect(collectionNameError("名".repeat(101))).toContain("100")
     expect(collectionNameError("坏\u0000名")).toContain("无效字符")
     expect(collectionNameError("正常")).toBeNull()
@@ -214,7 +216,8 @@ describe("shelf counts and titles", () => {
     expect(shelfDisplayCount(0)).toBe("0")
     expect(shelfDisplayCount(12)).toBe("12")
     expect(shelfTitle({ kind: "collection", collectionId: COLLECTION_ID }, undefined))
-      .toBe("收藏")
+      .toBe("书架")
+    expect(shelfTitle({ kind: "favorites" }, undefined)).toBe("收藏")
   })
 
   it("previews a limited number of series with the hidden total", () => {
@@ -256,29 +259,21 @@ describe("collection multi-select diff", () => {
 
 describe("shelf group collapse persistence", () => {
   it("round-trips the localStorage payload", () => {
-    const state = { system: false, collections: true, series: false }
+    const state = { system: true, collections: false, series: true }
     expect(parseShelfGroupState(serializeShelfGroupState(state))).toEqual(state)
   })
 
-  it("falls back to expanded groups for invalid payloads", () => {
-    expect(parseShelfGroupState(null)).toEqual({
-      system: true,
-      collections: true,
-      series: true,
-    })
-    expect(parseShelfGroupState("not-json")).toEqual({
-      system: true,
-      collections: true,
-      series: true,
-    })
-    expect(parseShelfGroupState('{"version":2,"groups":{}}')).toEqual({
-      system: true,
-      collections: true,
-      series: true,
-    })
+  it("opens only manual shelves by default", () => {
+    const defaults = { system: false, collections: true, series: false }
+    for (const input of [null, "not-json", '{"version":3,"groups":{}}', '{"version":2,"groups":{}}']) {
+      expect(parseShelfGroupState(input)).toEqual(defaults)
+    }
+  })
+
+  it("applies the new defaults to legacy preferences while retaining the manual shelf state", () => {
     expect(
-      parseShelfGroupState('{"version":1,"groups":{"system":false}}'),
-    ).toEqual({ system: false, collections: true, series: true })
+      parseShelfGroupState('{"version":1,"groups":{"system":true,"series":true,"collections":false}}'),
+    ).toEqual({ system: false, collections: false, series: false })
   })
 })
 
@@ -292,13 +287,15 @@ describe("shelves DTO parsing", () => {
     expect(parsed.system[0].count).toBe(0)
     expect(parsed.collections[0].description).toBe("说明")
     expect(parsed.collections[0].icon).toBeNull()
+    expect(parsed.favoritesCount).toBe(0)
+    expect(parseShelves({ ...parsed, favoritesCount: 3 }).favoritesCount).toBe(3)
     expect(() =>
       parseShelves({
         system: [{ key: "unknown", label: "?", count: 0 }],
         collections: [],
         series: [],
       }),
-    ).toThrowError(/智能范围/)
+    ).toThrowError(/智能书架/)
   })
 
   it("parses book collection chips and rejects malformed payloads", () => {

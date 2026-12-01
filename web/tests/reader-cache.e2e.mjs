@@ -17,6 +17,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { chromium } from "playwright"
+import { checkPersistentReaderStorage } from "./reader-persistent-storage-check.mjs"
 
 const WEB_ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)))
 const CHROME_PATH = process.env.CHROME_PATH || undefined
@@ -172,6 +173,11 @@ async function main() {
     })
     await page.goto(`${base}/`, { waitUntil: "domcontentloaded" })
     await resetBrowserState(page)
+
+    if (process.env.IREAD_CACHE_E2E_PERSISTENT_ONLY === "1") {
+      await checkPersistentReaderStorage(page)
+      return
+    }
 
     logStep("CacheStorage/IndexedDB：EPUB 资源、PDF 206 块、manifest")
     const cacheResult = await evaluate(page, async () => {
@@ -663,6 +669,7 @@ async function main() {
     assert.ok(l1Result.mobileL1 > 0)
 
     logStep("L3 预算：增量账本、写入节流、读取 lastAccess 节流与 LRU")
+    await checkPersistentReaderStorage(page)
     const budgetResult = await evaluate(page, async () => {
       const {
         PDF_CHUNK_SIZE,

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"iread/server/internal/jobs"
+	"iread/server/internal/reader/document"
 	"iread/server/internal/store"
 )
 
@@ -23,6 +25,7 @@ func TestServerRegistersCacheRoutes(t *testing.T) {
 		{filepath.Join(cacheDir, "covers", "book-integration", "1", "grid.jpg"), 20},
 		{filepath.Join(cacheDir, "covers", "book-integration", "1", "detail.jpg"), 12},
 		{filepath.Join(cacheDir, "comic", "book-integration", "v1", "page-1.jpg"), 5},
+		{filepath.Join(cacheDir, document.CacheKind, "book-integration", "v1", "preview.pdf"), 11},
 		{filepath.Join(cacheDir, "keep", "unrelated.bin"), 7},
 	} {
 		if err := os.MkdirAll(filepath.Dir(file.path), 0o750); err != nil {
@@ -38,13 +41,12 @@ func TestServerRegistersCacheRoutes(t *testing.T) {
 		t.Fatalf("GET cache/usage = %d body=%s", usageRecorder.Code, usageRecorder.Body.String())
 	}
 	usage := decodeData[cacheUsageDTO](t, usageRecorder)
-	if usage.DerivedBytes != 37 || usage.Entries != 3 {
+	if usage.DerivedBytes != 48 || usage.Entries != 4 {
 		t.Fatalf("cache/usage = %+v", usage)
 	}
-	if usage.ByKind.Covers.Bytes != 32 || usage.ByKind.Covers.Entries != 2 ||
-		usage.ByKind.Comic.Bytes != 5 || usage.ByKind.Comic.Entries != 1 {
-		t.Fatalf("cache/usage byKind = %+v", usage.ByKind)
-	}
+	requireCacheKind(t, usage, jobs.CacheKindCovers, 32, 2)
+	requireCacheKind(t, usage, jobs.CacheKindComic, 5, 1)
+	requireCacheKind(t, usage, document.CacheKind, 11, 1)
 	if usage.Task != nil {
 		t.Fatalf("初始 task 应为 null: %+v", usage.Task)
 	}

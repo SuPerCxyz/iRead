@@ -1,3 +1,4 @@
+import type { ReadingCoverageSample } from "../reading-tools"
 import type { ReaderEngine, ReaderEngineResult } from "../shell/engine"
 import type {
   ComicDirection,
@@ -65,6 +66,7 @@ export interface ComicReaderEngineOptions {
 }
 
 export interface ComicReaderEngine extends ReaderEngine {
+  getReadingCoverageSample(): ReadingCoverageSample | null
   getSettings(): ComicReaderSettings
   applySettings(patch: Partial<ComicReaderSettings>): ComicReaderSettings
   getLocation(): ReaderLocation | null

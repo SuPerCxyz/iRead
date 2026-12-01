@@ -368,7 +368,7 @@ export class ComicPageLoader {
     }
   }
 
-  private async fetchPageBlob(
+  async fetchPageBlob(
     page: number,
     variant: ComicVariant,
     signal: AbortSignal,

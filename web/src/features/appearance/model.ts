@@ -3,10 +3,13 @@ import { evaluateCustomAccent } from "./color"
 export const THEME_MODES = ["system", "light", "dark"] as const
 export type ThemeMode = (typeof THEME_MODES)[number]
 
-export const LIGHT_PRESETS = ["template", "paper", "white"] as const
+export const THEME_PALETTES = ["rice", "sage", "ink"] as const
+export const THEME_PALETTE_LABELS = { rice: "米纸", sage: "雾绿", ink: "夜蓝" } as const
+
+export const LIGHT_PRESETS = ["template", "paper", "white", ...THEME_PALETTES] as const
 export type LightPreset = (typeof LIGHT_PRESETS)[number]
 
-export const DARK_PRESETS = ["template", "gray", "midnight"] as const
+export const DARK_PRESETS = ["template", "gray", "midnight", ...THEME_PALETTES] as const
 export type DarkPreset = (typeof DARK_PRESETS)[number]
 
 export const ACCENT_PRESETS = ["default", "blue", "green"] as const

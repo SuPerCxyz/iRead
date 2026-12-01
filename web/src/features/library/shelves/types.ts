@@ -10,11 +10,12 @@ export const SHELF_SYSTEM_KEYS = [
 ] as const
 export type ShelfSystemKey = (typeof SHELF_SYSTEM_KEYS)[number]
 
-/** 书库当前书架：内置智能范围、手动收藏或系列。 */
+/** 书库当前选择。 */
 export type LibraryShelf =
   | { kind: "system"; key: ShelfSystemKey }
   | { kind: "collection"; collectionId: string }
   | { kind: "series"; name: string }
+  | { kind: "favorites" }
 
 export interface ShelfScope {
   key: ShelfSystemKey
@@ -43,6 +44,7 @@ export interface ShelvesSnapshot {
   system: ShelfScope[]
   collections: Collection[]
   series: SeriesSummary[]
+  favoritesCount: number
 }
 
 function protocolError(message: string): never {
@@ -90,36 +92,36 @@ function readNullableString(
 
 function parseShelfSystemKey(value: string): ShelfSystemKey {
   if (!(SHELF_SYSTEM_KEYS as readonly string[]).includes(value)) {
-    protocolError("服务器返回的智能范围无效。")
+    protocolError("服务器返回的智能书架无效。")
   }
   return value as ShelfSystemKey
 }
 
 export function parseShelfScope(value: unknown): ShelfScope {
   if (!isRecord(value)) {
-    protocolError("服务器返回的智能范围无效。")
+    protocolError("服务器返回的智能书架无效。")
   }
   return {
-    key: parseShelfSystemKey(readString(value, "key", "智能范围")),
-    label: readString(value, "label", "智能范围名称"),
-    count: readCount(value, "count", "智能范围数量"),
+    key: parseShelfSystemKey(readString(value, "key", "智能书架")),
+    label: readString(value, "label", "智能书架名称"),
+    count: readCount(value, "count", "智能书架数量"),
   }
 }
 
 export function parseCollection(value: unknown): Collection {
   if (!isRecord(value)) {
-    protocolError("服务器返回的收藏无效。")
+    protocolError("服务器返回的书架无效。")
   }
   return {
-    collectionId: readString(value, "collectionId", "收藏编号"),
-    name: readString(value, "name", "收藏名称"),
-    description: readNullableString(value, "description", "收藏描述"),
-    icon: readNullableString(value, "icon", "收藏图标"),
-    color: readNullableString(value, "color", "收藏颜色"),
-    sortOrder: readCount(value, "sortOrder", "收藏排序"),
-    bookCount: readCount(value, "bookCount", "收藏书籍数量"),
-    createdAt: readString(value, "createdAt", "收藏创建时间"),
-    updatedAt: readString(value, "updatedAt", "收藏更新时间"),
+    collectionId: readString(value, "collectionId", "书架编号"),
+    name: readString(value, "name", "书架名称"),
+    description: readNullableString(value, "description", "书架描述"),
+    icon: readNullableString(value, "icon", "书架图标"),
+    color: readNullableString(value, "color", "书架颜色"),
+    sortOrder: readCount(value, "sortOrder", "书架排序"),
+    bookCount: readCount(value, "bookCount", "书架书籍数量"),
+    createdAt: readString(value, "createdAt", "书架创建时间"),
+    updatedAt: readString(value, "updatedAt", "书架更新时间"),
   }
 }
 
@@ -138,10 +140,10 @@ export function parseShelves(value: unknown): ShelvesSnapshot {
     protocolError("服务器返回的书架信息无效。")
   }
   if (!Array.isArray(value.system)) {
-    protocolError("服务器返回的智能范围列表无效。")
+    protocolError("服务器返回的智能书架列表无效。")
   }
   if (!Array.isArray(value.collections)) {
-    protocolError("服务器返回的收藏列表无效。")
+    protocolError("服务器返回的书架列表无效。")
   }
   if (!Array.isArray(value.series)) {
     protocolError("服务器返回的系列列表无效。")
@@ -150,23 +152,26 @@ export function parseShelves(value: unknown): ShelvesSnapshot {
     system: value.system.map(parseShelfScope),
     collections: value.collections.map(parseCollection),
     series: value.series.map(parseSeries),
+    favoritesCount: value.favoritesCount === undefined
+      ? 0
+      : readCount(value, "favoritesCount", "收藏数量"),
   }
 }
 
 export function parseBookCollections(value: unknown): Collection[] {
   if (!isRecord(value) || !Array.isArray(value.collections)) {
-    protocolError("服务器返回的书籍收藏无效。")
+    protocolError("服务器返回的书架归属无效。")
   }
   return value.collections.map(parseCollection)
 }
 
 export function parseCollectionBooks(value: unknown): string[] {
   if (!isRecord(value) || !Array.isArray(value.bookIds)) {
-    protocolError("服务器返回的收藏书籍无效。")
+    protocolError("服务器返回的书架书籍无效。")
   }
   return value.bookIds.map((item) => {
     if (typeof item !== "string") {
-      protocolError("服务器返回的收藏书籍编号无效。")
+      protocolError("服务器返回的书架书籍编号无效。")
     }
     return item
   })

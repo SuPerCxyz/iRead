@@ -1,3 +1,4 @@
+import type { EpubSearchMatch, ReaderAnnotation, ReaderSelection, ReadingCoverageSample } from "../reading-tools"
 import type {
   ReaderEngine,
   ReaderEngineResult,
@@ -17,6 +18,7 @@ export const EPUB_FONT_FAMILIES = [
   "chinese-system",
 ] as const
 export type EpubFontFamily = (typeof EPUB_FONT_FAMILIES)[number]
+export const EPUB_CUSTOM_FONT_NAME = "iReadCustomFont"
 
 export const EPUB_ALIGNS = ["start", "justify"] as const
 export type EpubAlign = (typeof EPUB_ALIGNS)[number]
@@ -35,6 +37,7 @@ export type EpubPublisherCssMode = (typeof EPUB_PUBLISHER_CSS_MODES)[number]
 
 export interface EpubReaderSettings {
   fontFamily: EpubFontFamily
+  customFontUrl: string | null
   fontSize: number
   fontWeight: number
   lineHeight: number
@@ -56,6 +59,7 @@ export interface EpubReaderSettings {
 
 export const EPUB_DEFAULT_SETTINGS: EpubReaderSettings = {
   fontFamily: "publisher",
+  customFontUrl: null,
   fontSize: 16,
   fontWeight: 400,
   lineHeight: 1.6,
@@ -80,6 +84,7 @@ export interface EpubReaderEngineOptions {
   initialLocation?: ReaderLocation | null
   /** Shell 每本书创建的会话缓存运行时；省略时引擎直连网络。 */
   cache?: ReaderCacheRuntime | null
+  fetchImpl?: typeof fetch
 }
 
 export type EpubContentInput =
@@ -92,7 +97,24 @@ export type EpubContentInput =
       clientY: number
     }
 
+export type EpubRangePreview = { location: ReaderLocation } & (
+  | { kind: "text"; text: string; clipped: boolean }
+  | { kind: "image"; blob: Blob }
+)
+
 export interface EpubReaderEngine extends ReaderEngine {
+  subscribeSelection(listener: (selection: ReaderSelection | null) => void): () => void
+  getSelection(): ReaderSelection | null
+  navigateToAnnotation(item: ReaderAnnotation): Promise<ReaderEngineResult>
+  navigateToChapter(location: ReaderLocation): Promise<ReaderEngineResult>
+  verifyChapterTarget(location: ReaderLocation): Promise<ReaderEngineResult>
+  getRestartPosition(): ReaderLocation | null
+  setReadingAnnotations(items: ReaderAnnotation[]): void
+  getReadingCoverageSample(): ReadingCoverageSample | null
+  previewRangePage(page: number, signal: AbortSignal): Promise<EpubRangePreview>
+  searchText(query: string, signal: AbortSignal): AsyncGenerator<{
+    matches: EpubSearchMatch[]; found: number; completed: number; total: number; failed: boolean
+  }>
   subscribeContentInput(listener: (input: EpubContentInput) => void): () => void
   readonly format: "epub"
   readonly capabilities: ReaderCapabilities
@@ -101,6 +123,8 @@ export interface EpubReaderEngine extends ReaderEngine {
    */
   applySettings(settings: Partial<EpubReaderSettings>): void
   getSettings(): EpubReaderSettings
+  getScrollExtent(): number
+  hasChapterError(index: number | null): boolean
   /** 最近一次 relocate 上报的稳定位置；尚未渲染时为 null。 */
   getLocation(): ReaderLocation | null
   /**

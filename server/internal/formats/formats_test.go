@@ -56,6 +56,9 @@ func TestValidateEmptyAndExtension(t *testing.T) {
 	valid := buildEPUB(t)
 	path := writeTempFile(t, "book.epub", valid)
 	result, err = Validate(context.Background(), path, "txt")
+	requireReason(t, result, err, ReasonMIMEMismatch)
+
+	result, err = Validate(context.Background(), path, "html")
 	requireReason(t, result, err, ReasonExtensionNotAllowed)
 
 	result, err = Validate(context.Background(), path, "")

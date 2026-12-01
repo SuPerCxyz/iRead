@@ -527,12 +527,8 @@ async function main() {
     await desktop.keyboard.press("s")
     const tocPanel = desktop.locator('[data-reader-panel="toc"]')
     await tocPanel.waitFor({ timeout: 5000 })
-    assert.equal(await desktop.getByRole("dialog").count(), 1)
-    assert.equal(
-      await desktop.locator('[data-slot="sheet-content"]').count(),
-      1,
-      "桌面目录应使用 Sheet",
-    )
+    assert.equal(await desktop.getByRole("dialog").count(), 0)
+    assert.equal(await tocPanel.getAttribute("data-reader-sidebar"), "left", "宽屏目录应当位于左侧")
     const tocItems = desktop.locator(".iread-reader-toc__item")
     assert.equal(await tocItems.count(), CHAPTER_COUNT)
     const currentToc = desktop.locator(
@@ -564,17 +560,11 @@ async function main() {
     await desktop.screenshot({
       path: path.join(SCREENSHOT_DIR, "desktop-toc.png"),
     })
-    for (let index = 0; index < 6; index += 1) {
-      await desktop.keyboard.press("Tab")
-      assert.equal(
-        await desktop.evaluate(
-          () =>
-            document.activeElement?.closest("[data-reader-panel]") !== null,
-        ),
-        true,
-        "焦点应被限制在面板内",
-      )
-    }
+    await desktop.waitForFunction(() => document.activeElement?.closest('[data-reader-panel="toc"]'))
+    await tocPanel.getByRole("button", { name: "固定目录", exact: true }).focus()
+    await desktop.keyboard.press("Shift+Tab")
+    assert.ok(await desktop.evaluate(() => Boolean(document.activeElement?.closest(".iread-reader-shell__topbar"))),
+      "桌面目录不限制焦点，可以用键盘回到顶栏")
     await desktop.keyboard.press("Escape")
     await tocPanel.waitFor({ state: "hidden" })
     assert.equal(
@@ -781,7 +771,7 @@ async function main() {
       (await desktop.evaluate(
         () => document.activeElement?.textContent?.trim() ?? "",
       )),
-      "EPUB 文字",
+      "字体",
       "设置面板初始焦点应在首个分组 Tab",
     )
     const fontRow = settingsPanel
@@ -789,7 +779,12 @@ async function main() {
       .filter({ hasText: "字号" })
     await fontRow.getByText("全局", { exact: true }).waitFor()
     const settingsTabs = settingsPanel.getByRole("tab")
-    assert.equal(await settingsTabs.count(), 1, "EPUB 设置只应显示一个分组 Tab")
+    assert.equal(await settingsTabs.count(), 4, "EPUB 设置应显示四个分组 Tab")
+    assert.deepEqual(
+      await settingsTabs.allTextContents(),
+      ["字体", "排版", "翻页", "主题"],
+      "EPUB 设置 Tab 顺序应稳定",
+    )
     assert.equal(
       await desktop.getByRole("tab", { name: "PDF 布局" }).count(),
       0,
@@ -800,6 +795,7 @@ async function main() {
       0,
       "EPUB 设置不应显示漫画 Tab",
     )
+    await settingsPanel.getByRole("tab", { name: "翻页" }).click()
     const bookAnimationRow = settingsPanel
       .locator(".iread-reader-settings__field")
       .filter({ hasText: "翻页动画" })
@@ -821,7 +817,7 @@ async function main() {
       return result.payload.data
     }
 
-    // 当前已确认行为：本书更改自动保存；“立即保存本书”可显式 flush。
+    // 本书更改由阅读器自动保存。
     const beforeAutosave = await readBookOverrides()
     await desktop.getByLabel("翻页动画").click()
     await desktop.getByRole("option", { name: "无" }).click()
@@ -847,19 +843,15 @@ async function main() {
 
     await desktop.getByLabel("翻页动画").click()
     await desktop.getByRole("option", { name: "轻量" }).click()
-    await desktop
-      .getByRole("button", { name: "立即保存本书" })
-      .click()
     await settingsPanel
-      .locator('[data-status="saved"]')
-      .filter({ hasText: "本书设置已保存。" })
+      .locator('[data-reader-autosave="saved"]')
       .waitFor({ timeout: 10000 })
-    const overridesAfterImmediate = await readBookOverrides()
+    const updatedOverrides = await readBookOverrides()
     assert.equal(
-      Number(overridesAfterImmediate.revision),
+      Number(updatedOverrides.revision),
       Number(overridesAfterAutosave.revision) + 1,
     )
-    assert.equal(overridesAfterImmediate.overrides.reflow.animation, "light")
+    assert.equal(updatedOverrides.overrides.reflow.animation, "light")
 
     await desktop.getByRole("button", { name: "设为全局默认" }).click()
     await desktop
@@ -1455,6 +1447,8 @@ async function main() {
       "手机工具栏应保持可操作",
     )
 
+    await mobile.touchscreen.tap(195, 420)
+    await mobile.locator('.iread-reader-shell[data-toolbars="hidden"]').waitFor()
     await mobile.setViewportSize({ width: 844, height: 390 })
     await mobile.waitForFunction(
       () =>
@@ -1472,6 +1466,8 @@ async function main() {
         .textContent()) ?? "",
       /位置 \d+%/,
     )
+    await mobile.locator('.iread-reader-shell[data-toolbars="visible"]').waitFor()
+    assert.equal(await mobile.getByRole("button", { name: "阅读设置" }).isVisible(), true)
     await mobile.setViewportSize({ width: 390, height: 844 })
     await mobile.waitForFunction(
       () =>
@@ -1492,7 +1488,7 @@ async function main() {
       0,
       "EPUB 设置不应显示 PDF 布局 Tab",
     )
-    await mobile.getByRole("tab", { name: "EPUB 文字" }).click()
+    await mobile.getByRole("tab", { name: "字体" }).click()
     await mobileSettings.getByText("全局", { exact: true }).first().waitFor()
     await mobile.waitForTimeout(300)
     await mobile.screenshot({

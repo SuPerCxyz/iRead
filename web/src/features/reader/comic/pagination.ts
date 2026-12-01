@@ -89,6 +89,7 @@ export function adjacentPage(
   if (step > 0 && clampPage(page, total) === 1) {
     return clampPage(2, total)
   }
+  if (step > 0 && pages.includes(total)) return page
   return clampPage(start + step * 2, total)
 }
 
@@ -199,7 +200,8 @@ export function comicLocation(
   return {
     locatorType: "comic-page",
     locatorPayload: payload,
-    progressPercent: progressPercent(normalized, total),
+    progressPercent: settings.mode === "double" && spreadForPage(normalized, total).includes(total)
+      ? 100 : progressPercent(normalized, total),
   }
 }
 

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"math"
 	"os"
-	"path/filepath"
 	"strings"
 
+	"iread/server/internal/bookfiles"
+	"iread/server/internal/formats"
+	"iread/server/internal/reader/document"
 	"iread/server/internal/store"
 	"iread/server/internal/titles"
 )
@@ -19,6 +21,7 @@ type phaseReporter func(phase string, completed int64) error
 type extraction struct {
 	Title         *string
 	Subtitle      *string
+	Description   *string
 	Language      *string
 	Publisher     *string
 	PublishedAt   *string
@@ -54,12 +57,6 @@ func (m *Manager) indexBook(ctx context.Context, task store.Task) (store.BookInd
 		return store.BookIndexData{}, newIndexError(
 			ErrorCodeInternal, "书籍索引版本已达上限", false, nil)
 	}
-	path, err := bookFilePath(m.booksDir, source.StorageRelPath)
-	if err != nil {
-		return store.BookIndexData{}, newIndexError(
-			ErrorCodeBookUnavailable, "原件路径不可用", false, err)
-	}
-
 	report := func(phase string, completed int64) error {
 		return m.reportPhase(ctx, task.ID, phase, completed)
 	}
@@ -72,19 +69,7 @@ func (m *Manager) indexBook(ctx context.Context, task store.Task) (store.BookInd
 		format = strings.ToLower(strings.TrimSpace(source.Extension))
 	}
 
-	var result extraction
-	switch format {
-	case "epub":
-		result, err = extractEPUB(ctx, path, source.DisplayTitle, report)
-	case "pdf":
-		result, err = extractPDF(ctx, path, source.DisplayTitle, report, m.pdfCoverMode, m.logger)
-	case "cbz":
-		result, err = extractCBZ(ctx, path, source.DisplayTitle, report)
-	case "cbr":
-		result, err = m.extractCBR(ctx, source, path, report)
-	default:
-		err = newIndexError(ErrorCodeUnsupported, "不支持的图书格式", false, nil)
-	}
+	result, err := m.extractOriginal(ctx, source, format, report)
 	if err != nil {
 		return store.BookIndexData{}, err
 	}
@@ -138,6 +123,7 @@ func (m *Manager) indexBook(ctx context.Context, task store.Task) (store.BookInd
 	return store.BookIndexData{
 		Title:            title,
 		Subtitle:         result.Subtitle,
+		Description:      result.Description,
 		Language:         result.Language,
 		Publisher:        result.Publisher,
 		PublishedAt:      result.PublishedAt,
@@ -152,21 +138,55 @@ func (m *Manager) indexBook(ctx context.Context, task store.Task) (store.BookInd
 	}, nil
 }
 
-// bookFilePath 只接受相对 books 根的 storage_rel_path，拒绝绝对路径、NUL 和越界。
-func bookFilePath(booksDir, relPath string) (string, error) {
-	if strings.TrimSpace(relPath) == "" || strings.ContainsRune(relPath, 0) {
-		return "", errors.New("原件相对路径无效")
+func (m *Manager) extractOriginal(ctx context.Context, source store.BookSource, format string, report phaseReporter) (extraction, error) {
+	if format == formats.FormatCBR {
+		// The RAR reader owns the rooted descriptors for its streaming sessions.
+		if _, err := bookfiles.LocalPath(source.StorageRelPath); err != nil {
+			return extraction{}, newIndexError(ErrorCodeBookUnavailable, "原件路径不可用", false, err)
+		}
+		return m.extractCBR(ctx, source, report)
 	}
-	normalized := filepath.FromSlash(strings.ReplaceAll(relPath, `\`, "/"))
-	if filepath.IsAbs(normalized) {
-		return "", errors.New("原件路径不得为绝对路径")
+	file, info, err := bookfiles.Open(m.booksDir, source.StorageRelPath)
+	switch {
+	case errors.Is(err, bookfiles.ErrInvalidPath):
+		return extraction{}, newIndexError(ErrorCodeBookUnavailable, "原件路径不可用", false, err)
+	case err != nil:
+		return extraction{}, fileUnavailable(err)
 	}
-	full := filepath.Join(booksDir, normalized)
-	relative, err := filepath.Rel(booksDir, full)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", errors.New("原件路径越界")
+	defer file.Close()
+	switch format {
+	case formats.FormatEPUB:
+		return extractEPUB(ctx, file, info.Size(), source.DisplayTitle, report)
+	case formats.FormatPDF:
+		return extractPDF(ctx, file, source.DisplayTitle, report, m.pdfCoverMode, m.logger)
+	case formats.FormatCBZ:
+		return extractCBZ(ctx, file, info.Size(), source.DisplayTitle, report)
+	case formats.FormatMarkdown, formats.FormatTXT:
+		return extraction{}, nil
+	case formats.FormatDOCX, formats.FormatDOC, formats.FormatRTF, formats.FormatODT:
+		return m.extractOfficeDocument(ctx, source, file)
+	default:
+		return extraction{}, newIndexError(ErrorCodeUnsupported, "不支持的图书格式", false, nil)
 	}
-	return full, nil
+}
+
+func (m *Manager) extractOfficeDocument(ctx context.Context, source store.BookSource, file *os.File) (extraction, error) {
+	preview, err := document.Convert(ctx, m.cacheDir, source.BookID, source.SHA256, source.IndexVersion+1, file, source.Format)
+	switch {
+	case err == nil:
+		pageCount := int64(preview.Pages)
+		return extraction{PageCount: &pageCount}, nil
+	case ctx.Err() != nil:
+		return extraction{}, ctx.Err()
+	case errors.Is(err, document.ErrConversionSize):
+		return extraction{}, newIndexError("document_preview_too_large", "文档超过预览大小限制，可下载原件", false, nil)
+	case errors.Is(err, document.ErrWriterUnavailable):
+		return extraction{}, newIndexError("document_writer_unavailable", "服务器暂无法转换文档，可稍后重试", true, nil)
+	case errors.Is(err, context.DeadlineExceeded):
+		return extraction{}, newIndexError("document_conversion_timeout", "文档预览转换超时，可重试或下载原件", true, nil)
+	default:
+		return extraction{}, newIndexError("document_conversion_failed", "文档预览转换失败，可重试或下载原件", true, nil)
+	}
 }
 
 func fileUnavailable(cause error) error {
@@ -175,15 +195,4 @@ func fileUnavailable(cause error) error {
 
 func invalidBookFile(cause error) error {
 	return newIndexError(ErrorCodeInvalidFile, "图书容器损坏或无法解析", false, cause)
-}
-
-func statBookFile(path string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return fileUnavailable(err)
-	}
-	if !info.Mode().IsRegular() {
-		return fileUnavailable(errors.New("原件不是普通文件"))
-	}
-	return nil
 }

@@ -13,6 +13,19 @@ import (
 	"iread/server/internal/store"
 )
 
+func TestEPUBDescriptionExtractsReadablePlainText(t *testing.T) {
+	var book epubPackage
+	raw := []byte(`<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata>
+		<dc:description><![CDATA[<p>真实 &amp; 可读简介</p><script>不应出现</script><p>第二段</p>]]></dc:description>
+	</metadata></package>`)
+	if err := decodeStrictXML(raw, &book); err != nil {
+		t.Fatal(err)
+	}
+	if got := epubDescription(&book); got == nil || *got != "真实 & 可读简介\n第二段" {
+		t.Fatalf("EPUB description extraction = %v", got)
+	}
+}
+
 func TestManagerIndexesEPUBWithNavAndCover(t *testing.T) {
 	env := newJobsEnv(t)
 	data := buildEPUB(t, epubSampleOptions{

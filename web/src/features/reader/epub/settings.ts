@@ -2,6 +2,7 @@ import {
   EPUB_ALIGNS,
   EPUB_ANIMATIONS,
   EPUB_COLUMNS,
+  EPUB_CUSTOM_FONT_NAME,
   EPUB_DEFAULT_SETTINGS,
   EPUB_FONT_FAMILIES,
   EPUB_PAGINATIONS,
@@ -11,6 +12,7 @@ import {
 
 export interface EpubLayout {
   maxInlineSize: number
+  inlineWidthCapped: boolean
   maxBlockSize: number | null
   margin: number
   columns: number
@@ -68,6 +70,9 @@ export function mergeSettings(
   patch: Partial<EpubReaderSettings>,
 ): EpubReaderSettings {
   const next: EpubReaderSettings = { ...current }
+  if (patch.customFontUrl !== undefined) {
+    next.customFontUrl = safeFontUrl(patch.customFontUrl)
+  }
   if (patch.fontFamily !== undefined) {
     next.fontFamily = enumValue(
       patch.fontFamily,
@@ -177,9 +182,10 @@ export function computeLayout(
   height: number,
 ): EpubLayout {
   const safeWidth = Math.max(MIN_TEXT_WIDTH, Math.round(width))
-  const safeHeight = Math.max(MIN_TEXT_WIDTH, Math.round(height))
+  const viewportHeight = Math.max(0, Math.round(height))
+  const safeHeight = Math.max(MIN_TEXT_WIDTH, viewportHeight)
   const horizontal = (safeWidth * settings.horizontalMargin) / 100
-  const vertical = (safeHeight * settings.verticalMargin) / 100
+  const vertical = (viewportHeight * settings.verticalMargin) / 100
   const available = Math.max(
     MIN_TEXT_WIDTH,
     safeWidth - horizontal * 2,
@@ -192,6 +198,7 @@ export function computeLayout(
     }
   }
   inline = clamp(Math.round(inline), MIN_TEXT_WIDTH, MAX_INLINE_WIDTH)
+  const inlineWidthCapped = inline < Math.round(available)
   const canUseTwoColumns =
     settings.columns === "2" &&
     settings.pagination === "pagination" &&
@@ -201,6 +208,7 @@ export function computeLayout(
   }
   return {
     maxInlineSize: inline,
+    inlineWidthCapped,
     maxBlockSize:
       settings.pagination === "pagination"
         ? Math.max(MIN_TEXT_WIDTH, Math.round(safeHeight - vertical * 2))
@@ -211,7 +219,14 @@ export function computeLayout(
   }
 }
 
+function safeFontUrl(url: string | null): string | null {
+  return url !== null && /^blob:[^\s"'\\;{}()]+$/.test(url) ? url : null
+}
+
 function fontFamilyValue(settings: EpubReaderSettings): string | null {
+  if (safeFontUrl(settings.customFontUrl) !== null) {
+    return `"${EPUB_CUSTOM_FONT_NAME}", system-ui, sans-serif`
+  }
   if (settings.fontFamily === "system-sans") {
     return 'system-ui, -apple-system, "Segoe UI", sans-serif'
   }
@@ -239,6 +254,45 @@ const TEXT_BLOCK_SELECTOR =
 const HEADING_SELECTOR =
   ":root:root body h1, :root:root body h2, :root:root body h3, :root:root body h4, :root:root body h5, :root:root body h6"
 
+/**
+ * 分页模式下承载正文的块级包装。出版方常见的 `div.section { overflow: hidden }`
+ * 会把它变成滚动容器/独立格式化上下文，使整章成为不可拆分的 monolithic 块：
+ * foliate 的多栏分页只能排进第一栏，其余内容被裁掉（典型表现是整本书只剩 1 页）。
+ *
+ * 基础规则只覆盖 `body` 和它的直接子级，并排除图片、表格、代码等自身需要
+ * overflow/固定高度的内容元素；它们是滚动模式与横向溢出的必要容器。
+ */
+const PAGINATION_ROOT_SELECTOR = [
+  ":root:root body",
+  ":root:root body > :not(img):not(image):not(svg):not(video):not(canvas):not(iframe):not(table):not(hr):not(pre):not(code)",
+].join(", ")
+
+/**
+ * 深层正文包装（如 `<body><div class="page"><div class="section">`）用
+ * `:has(p)` 精确命中：只有真正包含正文段落的块级容器才取消分栏阻断属性，
+ * 代码块、表格包装、图片容器不会被误伤。`:has()` 单独成条规则，避免旧内核
+ * 因不识别该选择器而连带丢弃上面的基础规则。
+ */
+const PAGINATION_TEXT_WRAPPER_SELECTOR =
+  ":root:root body :is(div, section, article, main, aside, header, footer, nav):has(p)"
+
+/**
+ * 分页模式必须让正文在栏间连续拆分：取消滚动容器、尺寸包含、合成层、
+ * 固定高度和脱离文档流的定位/浮动。`:root:root` 用于压过出版方的
+ * class 选择器；仅在分页模式注入，滚动模式保留出版方原样。
+ */
+const PAGINATION_CONTAINER_DECLARATIONS = [
+  "overflow: visible !important",
+  "overflow-x: visible !important",
+  "overflow-y: visible !important",
+  "contain: none !important",
+  "will-change: auto !important",
+  "height: auto !important",
+  "max-height: none !important",
+  "float: none !important",
+  "position: static !important",
+]
+
 /** 标题随用户字号缩放，避免出版方绝对字号把标题固定在旧的正文基准上。 */
 const HEADING_FONT_SIZES: [string, string][] = [
   ["h1", "2em"],
@@ -265,6 +319,10 @@ export function buildReaderCss(settings: EpubReaderSettings): string {
     "table { max-width: 100%; }",
   ]
   const family = fontFamilyValue(settings)
+  const fontUrl = safeFontUrl(settings.customFontUrl)
+  if (fontUrl !== null) {
+    rules.push(`@font-face { font-family: "${EPUB_CUSTOM_FONT_NAME}"; src: url("${fontUrl}"); }`)
+  }
   if (family !== null) {
     rules.push(`body { font-family: ${family} !important; }`)
   }
@@ -314,11 +372,19 @@ export function buildReaderCss(settings: EpubReaderSettings): string {
   rules.push(
     `:root:root body p { text-align: ${settings.align} !important; }`,
   )
-  if (settings.pagination === "scroll") {
+  // 分页模式：解除出版方把正文包装成滚动容器/monolithic 块的属性。
+  // 滚动模式不需要多栏拆分，保持出版方原样。
+  if (settings.pagination === "pagination") {
     rules.push(
-      `body { padding-block: ${settings.verticalMargin}vh !important; }`,
+      `${PAGINATION_ROOT_SELECTOR} ${declarationBlock(PAGINATION_CONTAINER_DECLARATIONS)}`,
+    )
+    rules.push(
+      `${PAGINATION_TEXT_WRAPPER_SELECTOR} ${declarationBlock(PAGINATION_CONTAINER_DECLARATIONS)}`,
     )
   }
+  // 滚动模式的上下留白由 foliate paginator 依据外层视口换算出的 margin
+  // 直接设置到章节 iframe 外层；不要再向内容 body 注入 padding-block。
+  // 章节 iframe 的 vh 等于整章高度，旧的 4vh 会造成上千像素空白。
   if (settings.background !== null) {
     rules.push(
       `html, body { background-color: ${settings.background} !important; }`,

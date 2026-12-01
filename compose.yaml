@@ -31,6 +31,7 @@ services:
       # 写在 .env 中会经 env_file 传入容器。容器/反向代理首次启动前至少设置
       # IREAD_PUBLIC_ORIGIN 与 IREAD_SETUP_TOKEN（或在初始化前阻断 setup 外部访问）。
       # 默认 public origin 为 http://127.0.0.1:8080；索引 worker 上限为 1。
+      # 在线翻译地址与可选令牌也通过 .env 中的 IREAD_TRANSLATION_URL、IREAD_TRANSLATION_TOKEN 传入。
       IREAD_LOG_LEVEL: ${IREAD_LOG_LEVEL:-info}
       IREAD_LOG_FORMAT: ${IREAD_LOG_FORMAT:-text}
       # PDF 首屏封面：auto（默认，容器内含 pdftoppm）或 off。

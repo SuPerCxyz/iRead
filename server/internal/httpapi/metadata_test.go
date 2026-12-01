@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"image"
+	"image/png"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,7 +15,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"iread/server/internal/library"
 	"iread/server/internal/metadataservice"
@@ -54,7 +55,6 @@ func newMetadataHTTPEnv(t *testing.T, upstream *httptest.Server) *metadataHTTPEn
 		Logger:     logger,
 		Auto:       true,
 		HTTPClient: client,
-		Now:        func() time.Time { return time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC) },
 	})
 	if err != nil {
 		_ = database.Close()
@@ -199,7 +199,8 @@ func TestMetadataProviderEndpoints(t *testing.T) {
 	updated := env.request(http.MethodPut, "/api/v1/metadata-providers/"+envelope.Data.ID, map[string]any{
 		"name": "renamed", "baseUrl": "https://example.com/api", "enabled": false, "priority": 9,
 	})
-	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), "renamed") {
+	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), "renamed") ||
+		!strings.Contains(updated.Body.String(), `"authHeader":"X-Api-Key"`) || !strings.Contains(updated.Body.String(), `"hasAuthValue":true`) {
 		t.Fatalf("更新 status = %d body=%s", updated.Code, updated.Body.String())
 	}
 
@@ -209,6 +210,100 @@ func TestMetadataProviderEndpoints(t *testing.T) {
 	}
 	if again := env.request(http.MethodDelete, "/api/v1/metadata-providers/"+envelope.Data.ID, nil); again.Code != http.StatusNotFound {
 		t.Fatalf("重复删除 status = %d", again.Code)
+	}
+}
+
+func TestMetadataProviderReconfigurationUsesNewConnection(t *testing.T) {
+	oldRequests, newRequests := make(chan string, 8), make(chan string, 8)
+	upstream := func(requests chan<- string, header, publisher string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests <- r.Header.Get(header)
+			json.NewEncoder(w).Encode(map[string]any{"results": []map[string]string{{
+				"publisher": publisher, "subtitle": "upstream subtitle",
+			}}})
+		}))
+	}
+	oldSource, newSource := upstream(oldRequests, "X-Old-Auth", "Old Publisher"), upstream(newRequests, "X-New-Auth", "New Publisher")
+	defer oldSource.Close()
+	defer newSource.Close()
+	env := newMetadataHTTPEnv(t, nil)
+	request := func(method, path string, body any, want int) string {
+		t.Helper()
+		response := env.request(method, path, body)
+		if response.Code != want {
+			t.Fatalf("%s %s status = %d, want %d: %s", method, path, response.Code, want, response.Body)
+		}
+		if strings.Contains(response.Body.String(), "fixture-secret") {
+			t.Fatal("provider response returned a credential")
+		}
+		return response.Body.String()
+	}
+	providerPath := "/api/v1/metadata-providers"
+	create := map[string]any{
+		"name": "Fixture", "baseUrl": oldSource.URL, "authHeader": "X-Old-Auth",
+		"authValue": "old-fixture-secret", "allowPrivate": true,
+	}
+	created := request(http.MethodPost, providerPath, create, http.StatusCreated)
+	var envelope struct {
+		Data struct{ ID string } `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(created), &envelope); err != nil || envelope.Data.ID == "" {
+		t.Fatalf("invalid created provider: %v", err)
+	}
+	providerPath += "/" + envelope.Data.ID
+
+	bookID := strings.Repeat("e", 32)
+	env.insertBook(bookID, "Cache fixture")
+	bookPath := "/api/v1/books/" + bookID + "/metadata/"
+	request(http.MethodPatch, bookPath+"manual", map[string]any{"subtitle": nil}, http.StatusOK)
+	for range 2 {
+		cached := request(http.MethodGet, bookPath+"candidates", nil, http.StatusOK)
+		if !strings.Contains(cached, "Old Publisher") {
+			t.Fatalf("old provider did not seed the cache: %s", cached)
+		}
+	}
+	if len(oldRequests) != 1 || <-oldRequests != "old-fixture-secret" {
+		t.Fatal("expected exactly one authenticated request to seed the cache")
+	}
+
+	for _, patch := range []map[string]any{
+		{"name": "Fixture", "baseUrl": newSource.URL, "allowPrivate": true},
+		{"name": "Fixture", "baseUrl": oldSource.URL, "authHeader": "X-New-Auth", "allowPrivate": true},
+	} {
+		rejected := request(http.MethodPut, providerPath, patch, http.StatusUnprocessableEntity)
+		if !strings.Contains(rejected, "credential_update_required") {
+			t.Fatalf("missing credential update message: %s", rejected)
+		}
+	}
+	if len(newRequests) != 0 || !strings.Contains(request(http.MethodGet, bookPath+"candidates", nil, http.StatusOK), "Old Publisher") || len(oldRequests) != 0 {
+		t.Fatal("rejected edits changed the existing connection or its cache")
+	}
+
+	updated := map[string]any{
+		"name": "Fixture", "baseUrl": newSource.URL, "authHeader": "X-New-Auth",
+		"authValue": "new-fixture-secret", "allowPrivate": true,
+	}
+	request(http.MethodPut, providerPath, updated, http.StatusOK)
+	refresh := request(http.MethodPost, bookPath+"refresh", nil, http.StatusOK)
+	if !strings.Contains(refresh, `"filledFields":["publisher"]`) || !strings.Contains(refresh, `"metadataSource":"Fixture"`) {
+		t.Fatalf("new provider did not fill only the unprotected field: %s", refresh)
+	}
+	if len(newRequests) != 1 || <-newRequests != "new-fixture-secret" {
+		t.Fatal("refresh did not query the new connection with its own credential")
+	}
+	var publisher string
+	if err := env.db.QueryRow(`SELECT publisher FROM book_metadata WHERE book_id = ?`, bookID).Scan(&publisher); err != nil || publisher != "New Publisher" {
+		t.Fatalf("did not store the new publisher: %q, %v", publisher, err)
+	}
+
+	updated["authValue"] = ""
+	cleared := request(http.MethodPut, providerPath, updated, http.StatusOK)
+	if !strings.Contains(cleared, `"hasAuthValue":false`) {
+		t.Fatal("explicit clear did not remove the credential")
+	}
+	request(http.MethodGet, bookPath+"candidates", nil, http.StatusOK)
+	if len(newRequests) != 1 || <-newRequests != "" {
+		t.Fatal("the updated configuration still reused a prior authorization or result")
 	}
 }
 
@@ -341,6 +436,95 @@ func TestMetadataCandidatesAndRefreshEndpoints(t *testing.T) {
 	method := env.request(http.MethodGet, "/api/v1/books/"+bookID+"/metadata/refresh", nil)
 	if method.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("错误方法 status = %d", method.Code)
+	}
+}
+
+func TestMetadataRefreshReportsCoverCandidateAndReplaceFlag(t *testing.T) {
+	var imageData bytes.Buffer
+	if err := png.Encode(&imageData, image.NewRGBA(image.Rect(0, 0, 800, 1200))); err != nil {
+		t.Fatal(err)
+	}
+	var upstream *httptest.Server
+	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []any{map[string]any{
+					"title":    "远端书名",
+					"coverUrl": upstream.URL + "/cover.png",
+				}},
+			})
+		case "/cover.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(imageData.Bytes())
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	env := newMetadataHTTPEnv(t, upstream)
+	provider := env.request(http.MethodPost, "/api/v1/metadata/providers", map[string]any{
+		"name": "covermock", "baseUrl": upstream.URL, "enabled": true, "priority": 1, "allowPrivate": true,
+	})
+	if provider.Code != http.StatusCreated {
+		t.Fatalf("provider status = %d body=%s", provider.Code, provider.Body.String())
+	}
+	bookID := strings.Repeat("d", 32)
+	env.insertBook(bookID, "本地书名")
+	if _, err := env.db.Exec(`UPDATE book_metadata SET cover_resource_id = 'cover:1', cover_source = 'old' WHERE book_id = ?`, bookID); err != nil {
+		t.Fatal(err)
+	}
+
+	refresh := env.request(http.MethodPost, "/api/v1/books/"+bookID+"/metadata/refresh", nil)
+	if refresh.Code != http.StatusOK {
+		t.Fatalf("refresh status = %d body=%s", refresh.Code, refresh.Body.String())
+	}
+	var refreshBody struct {
+		Data struct {
+			CoverFilled    bool `json:"coverFilled"`
+			CoverCandidate *struct {
+				URL    string `json:"url"`
+				Source string `json:"source"`
+			} `json:"coverCandidate"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(refresh.Body.Bytes(), &refreshBody); err != nil {
+		t.Fatal(err)
+	}
+	if refreshBody.Data.CoverFilled || refreshBody.Data.CoverCandidate == nil ||
+		refreshBody.Data.CoverCandidate.URL == "" || refreshBody.Data.CoverCandidate.Source != "covermock" {
+		t.Fatalf("refresh = %s", refresh.Body.String())
+	}
+
+	apply := env.request(http.MethodPost, "/api/v1/books/"+bookID+"/metadata/apply", map[string]any{
+		"source":   refreshBody.Data.CoverCandidate.Source,
+		"coverUrl": refreshBody.Data.CoverCandidate.URL, "replaceCover": true,
+	})
+	if apply.Code != http.StatusOK || !strings.Contains(apply.Body.String(), `"coverFilled":true`) {
+		t.Fatalf("apply status = %d body=%s", apply.Code, apply.Body.String())
+	}
+
+	detail := env.request(http.MethodGet, "/api/v1/books/"+bookID, nil)
+	if detail.Code != http.StatusOK {
+		t.Fatalf("detail status = %d body=%s", detail.Code, detail.Body.String())
+	}
+	var detailBody struct {
+		Data struct {
+			Cover *struct {
+				Href string `json:"href"`
+			} `json:"cover"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(detail.Body.Bytes(), &detailBody); err != nil {
+		t.Fatal(err)
+	}
+	if detailBody.Data.Cover == nil || !strings.Contains(detailBody.Data.Cover.Href, "&u=cover%3A1%3A") {
+		t.Fatalf("替换后封面地址应带缓存版本: %s", detail.Body.String())
+	}
+	cover := env.request(http.MethodGet, detailBody.Data.Cover.Href, nil)
+	if cover.Code != http.StatusOK {
+		t.Fatalf("封面读取 status = %d body=%s", cover.Code, cover.Body.String())
 	}
 }
 

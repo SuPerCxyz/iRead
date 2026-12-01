@@ -145,7 +145,7 @@ export function describeCacheTaskCompletion(task: BackgroundTask): string {
   }
   return (
     task.error?.message ??
-    "部分缓存未能清理，可重试。影响范围：封面缓存（covers）与漫画页缓存（comic）。"
+    "部分派生缓存未能清理，可重试。"
   )
 }
 
@@ -311,4 +311,4 @@ export const OFFLINE_SCOPE_NOTE =
   "离线只保证已缓存的应用外壳与有限已授权内容，不承诺整本图书离线可读，也不会在后台持续下载大书。"
 
 export const CLEAR_SCOPE_NOTE =
-  "只删除可重建的封面与漫画页派生缓存，不删除原件、阅读进度、阅读偏好、书签或全局设置。"
+  "可清理封面、漫画页与文档预览。清理后，Office 文档可从详情重新生成预览。"

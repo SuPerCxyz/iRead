@@ -39,6 +39,8 @@ type AuthContextRecord struct {
 	UsedAt    *time.Time
 }
 
+var ErrPreAuthExpired = errors.New("预认证上下文已失效")
+
 // GetAdmin 返回单管理员凭据；未初始化时 found=false。
 func (s *Store) GetAdmin(ctx context.Context) (AdminRecord, bool, error) {
 	var record AdminRecord
@@ -119,11 +121,37 @@ func (s *Store) CreateAdminSession(ctx context.Context, passwordHash string, now
 
 // CreateSession 创建新会话；可同时撤销旧会话并删除预认证上下文。
 func (s *Store) CreateSession(ctx context.Context, session SessionRecord, revokeSessionID, preAuthID string) error {
+	return s.createSession(ctx, session, revokeSessionID, preAuthID, false)
+}
+
+// CreateOIDCSession 在签发会话时原子消费仍有效的预认证上下文。
+func (s *Store) CreateOIDCSession(ctx context.Context, session SessionRecord, preAuthID string) error {
+	return s.createSession(ctx, session, "", preAuthID, true)
+}
+
+func (s *Store) createSession(ctx context.Context, session SessionRecord, revokeSessionID, preAuthID string, requirePreAuth bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("开始会话事务失败: %w", err)
 	}
 	defer func() { _ = rollbackAuthTx(tx) }()
+
+	if requirePreAuth {
+		result, err := tx.ExecContext(ctx, `
+			DELETE FROM auth_contexts WHERE id = ? AND used_at IS NULL AND expires_at > ?`,
+			preAuthID, formatAuthTime(session.CreatedAt))
+		if err != nil {
+			return fmt.Errorf("消费登录上下文失败: %w", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("读取登录上下文结果失败: %w", err)
+		}
+		if affected != 1 {
+			return ErrPreAuthExpired
+		}
+		preAuthID = ""
+	}
 
 	if revokeSessionID != "" {
 		if _, err := tx.ExecContext(ctx, `

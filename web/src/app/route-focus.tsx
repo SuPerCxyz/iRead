@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react"
-import { useLocation } from "react-router-dom"
+import { useLocation, useNavigationType } from "react-router-dom"
 
 function isEditableElement(element: Element | null): boolean {
   if (!(element instanceof HTMLElement)) {
@@ -13,25 +13,37 @@ function isEditableElement(element: Element | null): boolean {
 
 export function RouteFocus() {
   const location = useLocation()
-  const lastKey = useRef(location.key)
+  const navigationType = useNavigationType()
+  const focusLibrarySearch =
+    navigationType === "PUSH" &&
+    location.pathname === "/library" &&
+    location.state?.focusLibrarySearch === true
+  const { key, pathname, hash } = location
+  const lastRoute = useRef({ key, pathname, hash })
 
   useEffect(() => {
-    if (lastKey.current === location.key) {
+    const previous = lastRoute.current
+    if (previous.key === key) {
       return
     }
-    lastKey.current = location.key
+    lastRoute.current = { key, pathname, hash }
 
-    if (isEditableElement(document.activeElement)) {
+    // 搜索和筛选在同一页替换查询参数，保留当前控件的焦点。
+    if (navigationType === "REPLACE" && previous.pathname === pathname && previous.hash === hash) {
+      return
+    }
+    if (!focusLibrarySearch && isEditableElement(document.activeElement)) {
       return
     }
 
     const frame = window.requestAnimationFrame(() => {
-      const heading = document.querySelector<HTMLElement>("[data-route-heading]")
-      heading?.focus({ preventScroll: true })
+      const search = focusLibrarySearch ? document.getElementById("library-search") : null
+      const target = search ?? document.querySelector<HTMLElement>("[data-route-heading]")
+      target?.focus({ preventScroll: true })
     })
 
     return () => window.cancelAnimationFrame(frame)
-  }, [location.key])
+  }, [focusLibrarySearch, hash, key, navigationType, pathname])
 
   return null
 }

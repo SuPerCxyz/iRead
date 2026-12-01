@@ -1,4 +1,6 @@
 import type { BackgroundTask } from "@/features/library/types"
+import { bookFormatForExtension } from "@/features/library/formats"
+import { indexTaskStatus } from "@/features/library/index-task"
 
 import type {
   UploadDTO,
@@ -15,7 +17,6 @@ export const MAX_UPLOAD_FILES = 50
 export const MAX_UPLOAD_BYTES = 2 ** 30
 export const UPLOAD_CONCURRENCY = 2
 export const UPLOAD_SNAPSHOT_KEY = "iread.upload.queue.v1"
-export const ACCEPTED_EXTENSIONS = [".epub", ".pdf", ".cbz", ".cbr"] as const
 
 export interface FileLike {
   name: string
@@ -116,12 +117,10 @@ export function prepareUploadSelection<T extends FileLike>(
       continue
     }
     const extension = fileExtension(file.name)
-    if (
-      !(ACCEPTED_EXTENSIONS as readonly string[]).includes(extension)
-    ) {
+    if (bookFormatForExtension(extension) === null) {
       rejections.push({
         fileName: file.name,
-        message: "仅支持 EPUB、PDF、CBZ、CBR 文件。",
+        message: "请上传支持的电子书、漫画或文档文件。",
       })
       continue
     }
@@ -301,20 +300,7 @@ export function uploadStatusText(item: UploadItem): string {
           ? "已保存，可在详情查看状态"
           : "已保存，等待整理"
       }
-      switch (item.task.state) {
-        case "queued":
-        case "running":
-          return item.task.cancellationRequested
-            ? "已保存，正在取消整理"
-            : "已保存，正在整理"
-        case "succeeded":
-          return "已保存，整理完成"
-        case "failed":
-          return "已保存，整理失败"
-        case "cancelled":
-          return "已保存，整理已取消"
-      }
-      return "已保存，等待整理"
+      return `已保存，${indexTaskStatus(item.task).label}`
     case "duplicate":
       return "书库中已有此文件"
     case "failed":
@@ -338,6 +324,14 @@ export function uploadPhaseBadgeVariant(
     case "expired":
       return "destructive"
     case "saved":
+      // 已保存但整理仍在进行时用轻量徽标，避免把“上传完成”误读为“整理完成”。
+      if (item.task?.state === "failed") {
+        return "destructive"
+      }
+      if (item.task?.state === "succeeded") {
+        return "default"
+      }
+      return "secondary"
     case "duplicate":
       return "default"
     case "cancelled":
@@ -400,18 +394,6 @@ export function isUploadInProgress(item: UploadItem): boolean {
     item.phase === "creating" ||
     item.phase === "uploading" ||
     item.phase === "verifying"
-  )
-}
-
-export function taskProgressPercent(
-  task: UploadTaskStatus,
-): number | null {
-  if (task.totalUnits === null || task.totalUnits <= 0) {
-    return null
-  }
-  return Math.min(
-    100,
-    Math.max(0, (task.completedUnits / task.totalUnits) * 100),
   )
 }
 

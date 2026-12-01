@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 
 import {
@@ -17,27 +17,34 @@ import { useReturnNavigation } from "@/app/use-return-navigation"
 import { useAppearance } from "@/features/appearance/context"
 import { useLoginOnAuthError } from "@/features/library/hooks"
 import { fetchBookDetail } from "@/features/library/api"
+import { describeApiError } from "@/features/library/errors"
+import type { BookDetail } from "@/features/library/types"
 import { useIsMobile } from "@/hooks/use-mobile"
 
 import {
   EpubReaderError,
   type EpubReaderSettings,
 } from "../epub"
+import { computeLayout, defaultSettings } from "../epub/settings"
 import { isComicReaderError, type ComicReaderSettings } from "../comic"
 import type {
+  PdfChapterTarget,
   PdfLayoutMode,
   PdfOutlineEntry,
   PdfViewSettings,
 } from "../pdf"
 import { DEFAULT_PDF_VIEW } from "../pdf/model"
 import {
+  isReaderFormat,
   locatorPage,
   pageForProgressPercent,
+  sameReaderLocation,
+  type PdfReaderManifest,
   type PdfViewState,
   type ReaderLocation,
   type ReaderTocItem,
 } from "../types"
-import { flattenToc, locationForTocEntry } from "./toc"
+import { flattenToc, locationForTocEntry, pdfSectionTitles, tocNodeAt } from "./toc"
 import {
   localReaderSnapshotStore,
   snapshotFromLocation,
@@ -51,11 +58,7 @@ import {
   createReaderCacheRuntime,
   type ReaderCacheRuntime,
 } from "../session/reader-cache-runtime"
-import {
-  INITIAL_READER_SHELL_STATE,
-  readerShellReducer,
-  type ReaderExitPhase,
-} from "../session/reader-session"
+import type { ReaderExitPhase, ReaderPanelId } from "../session/reader-session"
 import {
   createReaderEngine,
   isComicReaderEngine,
@@ -73,7 +76,19 @@ import {
   readerSurfaceColors,
   type ReaderSurfaceColors,
 } from "./epub-settings"
+import { chapterFavoritesKey, getChapterFavorite } from "../reading-entries"
+import { ReadingNoteDialog } from "../reading-note-dialog"
+import type { AnnotationField, ReaderAnnotation, ReaderSelection } from "../reading-tools"
+import { ReaderAnnotationsPanel } from "./annotations-panel"
+import { ReaderSelectionTools } from "./selection-tools"
+import { useReaderSelection } from "./use-reader-selection"
+import { useReaderAnnotations } from "./use-reader-annotations"
+import { useReaderRestart } from "./use-reader-restart"
+import { useChapterFavorites } from "./use-chapter-favorites"
 import { ReaderPanelFrame } from "./reader-panel"
+import { ReaderFormatRange } from "./reader-format-range"
+import { useReaderPanels, type PanelNavigation } from "./use-reader-panels"
+import { ReaderEpubSearchPanel } from "./epub-search-panel"
 import { ReaderPdfSearchPanel } from "./pdf-search-panel"
 import {
   legacyPdfViewPatch,
@@ -90,11 +105,16 @@ import {
   initialLocationForManifest,
   isInteractiveTarget,
   isTextInputTarget,
+  isToolbarButtonTarget,
   pageLocationForManifest,
   readerPageCount,
   readerScrollKeyDirection,
   readerScrollKeyIsScreen,
 } from "./reader-shell-model"
+import {
+  readerArrowScrollStep,
+  readerScreenScrollStep,
+} from "./reader-scroll"
 import { ReaderTocPanel } from "./toc-panel"
 import { ReaderSettingsPanel } from "./settings-panel"
 import {
@@ -109,13 +129,29 @@ import {
   fetchReaderManifest,
 } from "./reader-api"
 import { useReaderProgress } from "./use-reader-progress"
+import { useReadingCoverage } from "./use-reading-coverage"
 import { useReadingSession } from "./use-reading-session"
+import { useReadingClose } from "./use-reading-close"
 import { useReaderSettingsDraft } from "./use-reader-settings-draft"
 import { useReaderProfile } from "../settings/reader-profile"
 import { readerQueryKeys } from "./query-keys"
+import { authorizedBookFetch } from "@/features/offline/access"
+import { offlineBookFetch } from "@/features/offline/pack"
+import type { OfflineBook } from "@/features/offline/pack-store"
+import { DOWNLOADED_BOOKS_PATH } from "@/features/offline/routes"
+import { customReaderFontId, useReaderFont } from "../reader-fonts"
+import { readSettingValue } from "./settings-model"
 
 interface ReaderShellProps {
   bookId: string
+  preview?: boolean
+  documentPreview?: { book: BookDetail; manifest: PdfReaderManifest; refresh: () => void }
+  offlineBook?: OfflineBook
+  offlineRequested?: boolean
+  annotationId?: number | null
+  chapterId?: number | null
+  restartId?: string
+  onRestartAccepted?: () => void
 }
 
 const PDF_LAYOUT_ORDER: PdfLayoutMode[] = [
@@ -136,16 +172,38 @@ function progressPositionLabel(location: ReaderLocation | null): string {
   return page === null ? `书内位置 ${percent}` : `第 ${page} 页 · ${percent}`
 }
 
-export function ReaderShell({ bookId }: ReaderShellProps) {
-  const { goBack, label: exitLabel } = useReturnNavigation()
+function scheduleDeepLink(callback: () => void): () => void {
+  let current = true
+  queueMicrotask(() => {
+    if (current) callback()
+  })
+  return () => { current = false }
+}
+
+export function ReaderShell({ bookId, preview = false, documentPreview, offlineBook, offlineRequested, annotationId, chapterId, restartId, onRestartAccepted }: ReaderShellProps) {
+  const offline = offlineBook !== undefined
+  const readOnlyTools = preview || offline
+  const { goBack, label } = useReturnNavigation(
+    preview ? `/books/${encodeURIComponent(bookId)}` : offlineRequested ? DOWNLOADED_BOOKS_PATH : undefined,
+    { fallbackSourceOnly: offline },
+  )
+  const exitLabel = preview ? "返回书籍详情" : label
+  const [acceptedRestart, setAcceptedRestart] = useState<string | null>(null)
+  const restartPending = restartId !== undefined && acceptedRestart !== restartId
+  const openingFromStart = useRef(restartPending || preview)
   const isMobile = useIsMobile()
   const readerProfile = useReaderProfile()
   const appearance = useAppearance()
-  const [shell, dispatch] = useReducer(
-    readerShellReducer,
-    INITIAL_READER_SHELL_STATE,
-  )
-  const [searchOpen, setSearchOpen] = useState(false)
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const {
+    shell, dispatch, sidebars, tocOpen, searchOpen, modalOpen, dockedToc, pinned,
+    tocTriggerRef, settingsTriggerRef, searchTriggerRef, tocCloseFocusRef, searchCloseFocusRef,
+    openPanel, closePanel, togglePin, startNavigation, isCurrentNavigation, finishNavigation,
+  } = useReaderPanels(stageRef)
+  useEffect(() => {
+    if (!isMobile) dispatch({ type: "show-toolbars" })
+  }, [dispatch, isMobile])
+  const [jumpOrigin, setJumpOrigin] = useState<{ engine: ReaderEngine; location: ReaderLocation } | null>(null)
   const [sessionLocation, setSessionLocation] = useState<ReaderLocation | null>(
     null,
   )
@@ -154,6 +212,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
   const [exitMessage, setExitMessage] = useState<string | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
   const [engineReady, setEngineReady] = useState(false)
+  const [pdfOpenFailed, setPdfOpenFailed] = useState(false)
   const [settingsBootstrapKey, setSettingsBootstrapKey] = useState<string | null>(null)
   const [pdfDocumentInfo, setPdfDocumentInfo] = useState<{ engine: ReaderEngine; bookId: string; fileVersion: string; pageCount: number } | null>(null)
   const [engineError, setEngineError] = useState<{
@@ -172,6 +231,12 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
   const [readerZoom, setReaderZoom] = useState(1)
   const [pdfOutline, setPdfOutline] = useState<PdfOutlineEntry[] | null>(null)
   const [pdfOutlineError, setPdfOutlineError] = useState<string | null>(null)
+  const [tocJump, setTocJump] = useState<{
+    bookId: string
+    fileVersion: string
+    actual: ReaderLocation
+    target: ReaderLocation
+  } | null>(null)
   const [canFullscreen] = useState(
     () =>
       typeof document !== "undefined" &&
@@ -179,14 +244,11 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
       typeof document.documentElement.requestFullscreen === "function",
   )
 
-  const stageRef = useRef<HTMLDivElement | null>(null)
+  const userNavigatedRef = useRef(false)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
   const epubHostRef = useRef<HTMLDivElement | null>(null)
   const pdfHostRef = useRef<HTMLDivElement | null>(null)
   const comicHostRef = useRef<HTMLDivElement | null>(null)
-  const tocTriggerRef = useRef<HTMLButtonElement | null>(null)
-  const settingsTriggerRef = useRef<HTMLButtonElement | null>(null)
-  const searchTriggerRef = useRef<HTMLButtonElement | null>(null)
   const exitStartedRef = useRef(false)
   const lastRestoredRef = useRef<string | null>(null)
   const lastViewportRef = useRef("")
@@ -225,38 +287,48 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
   const mountBarrierRef = useRef<Promise<void>>(Promise.resolve())
 
   const bookQuery = useQuery({
-    queryKey: readerQueryKeys.book(bookId),
-    queryFn: ({ signal }) => fetchBookDetail(bookId, signal),
+    queryKey: documentPreview ? [...readerQueryKeys.book(bookId), "document"] :
+      offlineBook ? [...readerQueryKeys.book(bookId), "offline", offlineBook.id] : readerQueryKeys.book(bookId),
+    queryFn: ({ signal }) => offlineBook ? Promise.resolve(offlineBook.book) : fetchBookDetail(bookId, signal),
+    networkMode: offline ? "always" : undefined,
+    enabled: documentPreview === undefined,
     retry: false,
   })
   const manifestQuery = useQuery({
-    queryKey: readerQueryKeys.manifest(bookId),
-    queryFn: ({ signal }) => fetchReaderManifest(bookId, signal),
+    queryKey: documentPreview ? [...readerQueryKeys.manifest(bookId), "document"] :
+      offlineBook ? [...readerQueryKeys.manifest(bookId), "offline", offlineBook.id] : readerQueryKeys.manifest(bookId),
+    queryFn: ({ signal }) => offlineBook ? Promise.resolve(offlineBook.manifest) : fetchReaderManifest(bookId, signal),
+    networkMode: offline ? "always" : undefined,
+    enabled: documentPreview === undefined,
     retry: false,
   })
-  const manifest = manifestQuery.data ?? null
+  const manifest = documentPreview?.manifest ?? manifestQuery.data ?? null
+  const manifestPending = manifest === null && manifestQuery.isPending
   const activeFileVersion = manifest?.fileVersion ?? null
   const rememberedFileVersion = useMemo(
     () =>
-      activeFileVersion === null
+      readOnlyTools || activeFileVersion === null
         ? null
         : readRememberedFileVersion(bookId),
-    [activeFileVersion, bookId],
+    [activeFileVersion, bookId, readOnlyTools],
   )
   const previousFileVersion =
     rememberedFileVersion !== null &&
     rememberedFileVersion !== activeFileVersion
       ? rememberedFileVersion
       : null
-  const readerSettingsEnabled =
+  const readerSettingsEnabled = documentPreview === undefined && !offline && (
     manifest?.format === "epub" ||
     manifest?.format === "pdf" ||
     manifest?.format === "cbz" ||
-    manifest?.format === "cbr"
+    manifest?.format === "cbr")
   const progress = useReaderProgress({
     bookId,
     manifest,
-    enabled: manifest !== null,
+    enabled: manifest !== null && !preview,
+    restartPending,
+    offline,
+    offlineProgress: offlineBook?.progress,
   })
   const {
     pending: progressPending,
@@ -288,9 +360,10 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
   })
   const settingsDraft = useReaderSettingsDraft(
     bookId,
-    activeFileVersion,
+    offline ? null : activeFileVersion,
     settingsQuery.data,
     readerProfile,
+    !readOnlyTools,
   )
   const settingsDraftValues = settingsDraft.values
   const settingsPending =
@@ -313,7 +386,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     },
     initialPageParam: null as string | null,
     getNextPageParam: (lastPage) => lastPage.nextCursor,
-    enabled: activeFileVersion !== null,
+    enabled: !readOnlyTools && activeFileVersion !== null,
     retry: false,
   })
 
@@ -337,10 +410,10 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
   })
 
   useEffect(() => {
-    if (activeFileVersion !== null) {
+    if (!readOnlyTools && activeFileVersion !== null) {
       rememberFileVersion(bookId, activeFileVersion)
     }
-  }, [activeFileVersion, bookId])
+  }, [activeFileVersion, bookId, readOnlyTools])
 
   useLoginOnAuthError(
     bookQuery.error ??
@@ -351,24 +424,29 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
       oldBookmarksQuery.error,
   )
 
-  const format = manifest?.format ?? bookQuery.data?.format ?? null
+  const book = documentPreview?.book ?? bookQuery.data
+  const format = manifest?.format ?? (isReaderFormat(book?.format) ? book.format : null)
+  const isDocumentPreview = documentPreview !== undefined
   const cacheRuntime = useMemo<ReaderCacheRuntime | null>(
     () =>
-      activeFileVersion === null
+      activeFileVersion === null || isDocumentPreview
         ? null
         : createReaderCacheRuntime({
             bookId,
             fileVersion: activeFileVersion,
           }),
-    [activeFileVersion, bookId],
+    [activeFileVersion, bookId, isDocumentPreview],
   )
   const handlePdfOpenStateChange = useCallback(
-    (state: "ready" | "error", detail: { pageCount: number }) => {
+    (state: "loading" | "ready" | "error", detail: { pageCount: number }) => {
+      setPdfOpenFailed(state === "error")
       if (state !== "ready") {
+        setEngineReady(false)
         return
       }
       // PDF 引擎内部重试不经过 React 的错误分支；打开成功后清除可能残留
       // 的底部提示与旧错误，避免成功后仍显示上一次失败的信息。
+      setEngineReady(true)
       setNotice(null)
       setEngineError(null)
       // 首次失败时 Shell 记录到的是 0 页；重试成功后必须刷新，否则底部
@@ -386,6 +464,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     },
     [],
   )
+  const fetchBookResource = useMemo(() => offlineBook ? offlineBookFetch(offlineBook) : authorizedBookFetch, [offlineBook])
   const engine = useMemo<ReaderEngine | null>(
     () =>
       format === null
@@ -393,13 +472,14 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
         : createReaderEngine(format, {
             onBack: goBack,
             cache: cacheRuntime,
+            fetchImpl: fetchBookResource,
             onOpenStateChange: handlePdfOpenStateChange,
           }),
-    [cacheRuntime, format, goBack, handlePdfOpenStateChange],
+    [cacheRuntime, fetchBookResource, format, goBack, handlePdfOpenStateChange],
   )
   const currentDocumentInfo = engineReady && pdfDocumentInfo?.engine === engine ? pdfDocumentInfo : null
   const pageCount = readerPageCount(manifest, currentDocumentInfo)
-  const canNavigate = engineReady && (engine?.capabilities.canNavigate ?? false) && (format !== "pdf" || (currentDocumentInfo !== null && pageCount !== null))
+  const canNavigate = !restartPending && engineReady && (engine?.capabilities.canNavigate ?? false) && (format !== "pdf" || (currentDocumentInfo !== null && pageCount !== null))
   const navigationUnavailableReason =
     !engineReady || canNavigate
       ? null
@@ -410,24 +490,36 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
   const effectivePdfView =
     format === "pdf" ? (pdfView ?? DEFAULT_PDF_VIEW) : pdfView
 
+  const progressLocationRef = useRef(progressLocation)
+  useEffect(() => { progressLocationRef.current = progressLocation }, [progressLocation])
   const progressLoading = manifest !== null && progressPending
   const staleProgress = progressStale
   const fallbackLocation =
     manifest === null || staleProgress || progressLoading
       ? null
       : initialLocationForManifest(manifest)
-  const location = sessionLocation ?? progressLocation ?? fallbackLocation
+  const location = sessionLocation ?? (restartPending ? fallbackLocation : progressLocation ?? fallbackLocation)
+  const readingPositionReady = !preview && !restartPending && engineReady && manifest !== null && !progressLoading &&
+    (progressLocation === null || initialRestoreDone)
+  useReadingClose(bookId, readingPositionReady, offline)
+
+  const acceptRestart = useCallback((id: string) => {
+    openingFromStart.current = false
+    setInitialRestoreDone(true)
+    setAcceptedRestart(id)
+    onRestartAccepted?.()
+  }, [onRestartAccepted])
+  const restart = useReaderRestart({ bookId, id: restartId, pending: restartPending, engine, manifest,
+    ready: engineReady && progress.ready && engineError === null && chapterFailure === null,
+    commit: progress.commitRestart, onAccepted: acceptRestart })
 
   // 阅读会话计时：正文引擎就绪（必要时完成初始恢复）后才开始，
   // 不产生任何 React 状态，不影响现有渲染路径。
   const { markInteraction: markReadingInteraction } = useReadingSession({
     bookId,
-    enabled:
-      engineReady &&
-      manifest !== null &&
-      !progressLoading &&
-      (progressLocation === null || initialRestoreDone),
+    enabled: readingPositionReady,
     location,
+    preview: readOnlyTools,
   })
 
   useEffect(() => {
@@ -444,14 +536,21 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     appearance.value.darkPreset,
   ])
 
+  const customFontsAvailable = !readOnlyTools && manifest?.format === "epub" &&
+    manifest.formatData.rendition.layout !== "pre-paginated"
+  const readerFontId = customFontsAvailable ? customReaderFontId(
+    settingsDraftValues["reflow.fontFamily"] ?? readSettingValue(settingsDraft.effectiveValues, "reflow", "fontFamily"),
+  ) : null
+  const { font: readerFont } = useReaderFont(readerFontId)
   const epubSettings = useMemo(
     () =>
       epubSettingsPatch(
         settingsDraft.effectiveValues,
         settingsDraftValues,
         surfaceColors,
+        readerFont?.url ?? null,
       ),
-    [settingsDraftValues, settingsDraft.effectiveValues, surfaceColors],
+    [settingsDraftValues, settingsDraft.effectiveValues, surfaceColors, readerFont],
   )
   const epubSettingsKey = JSON.stringify(epubSettings)
   const pdfSettings = useMemo(
@@ -492,12 +591,15 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     currentBookmarks === null && oldBookmarks.length === 0
       ? null
       : [...(currentBookmarks ?? []), ...oldBookmarks]
-  const title =
-    bookQuery.data?.title !== undefined && bookQuery.data.title.length > 0
-      ? bookQuery.data.title
-      : "阅读器"
+  const title = book?.title || "阅读器"
 
   const metrics = useReaderViewport(stageRef)
+  const epubViewport = useReaderViewport(
+    epubHostRef,
+    shell.panel === "settings" && manifest?.format === "epub",
+  )
+  const epubWidthCapped = epubViewport.width > 0 &&
+    computeLayout(defaultSettings(epubSettings), epubViewport.width, epubViewport.height).inlineWidthCapped
 
   const progressPdfView = useMemo<PdfViewState | null>(
     () =>
@@ -578,6 +680,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     const controller = new AbortController()
     let active = true
     setEngineReady(false)
+    setPdfOpenFailed(false)
     setEngineError(null)
     setChapterFailure(null)
     setInitialRestoreDone(false)
@@ -586,6 +689,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     setPdfOutline(null)
     setPdfOutlineError(null)
     lastRestoredRef.current = null
+    userNavigatedRef.current = false
     lastViewportRef.current = ""
     lastAppliedProfileRef.current = readerProfileRef.current
     pdfMigrationRef.current = ""
@@ -617,9 +721,21 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
           manifest.format === "pdf"
             ? initialPdfViewRef.current
             : undefined
+        const saved = openingFromStart.current ? null : progressLocationRef.current
+        const initialAnchor = manifest.format === "pdf" && saved?.locatorType === "pdf-page"
+          ? { page: saved.locatorPayload.page, pageOffset: saved.locatorPayload.pageOffset }
+          : undefined
         await engine.mount(host, manifest, controller.signal, {
+          initialAnchor,
           initialView: pdfInitialView,
+          fromStart: openingFromStart.current,
         })
+        if (active && !controller.signal.aborted && initialAnchor && isPdfReaderEngine(engine)) {
+          const actual = engine.getLocation()
+          if (actual?.locatorType === "pdf-page" && actual.locatorPayload.page === initialAnchor.page) {
+            setInitialRestoreDone(true)
+          }
+        }
       })
       .then(() => {
         if (!active || controller.signal.aborted) {
@@ -630,7 +746,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
           setPdfDocumentInfo({ engine, bookId: manifest.bookId, fileVersion: manifest.fileVersion, pageCount: engine.getPageCount() })
           setNotice(null)
         }
-        setEngineReady(true)
+        if (!isPdfReaderEngine(engine)) setEngineReady(true)
       })
       .catch((error: unknown) => {
         if (!active || controller.signal.aborted) {
@@ -723,9 +839,13 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
         // 初次挂载会先显示首章；恢复进度落地前不要用它覆盖目标位置。
         return
       }
-      setSessionLocation(next)
-      rememberLatestLocation(next)
-      recordProgressLocation(next)
+      const actual = progress.restartRevision && isEpubReaderEngine(engine)
+        ? engine.getRestartPosition() ?? next : next
+      setSessionLocation(actual)
+      if (!restartPending) {
+        rememberLatestLocation(actual)
+        recordProgressLocation(actual)
+      }
       if (isPdfReaderEngine(engine)) {
         const nextView = engine.getView()
         setPdfView((current) =>
@@ -758,6 +878,8 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     recordProgressLocation,
     rememberLatestLocation,
     progressLocation,
+    progress.restartRevision,
+    restartPending,
   ])
 
   useEffect(() => {
@@ -935,7 +1057,11 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
   ])
 
   useEffect(() => {
-    if (engine === null || progressLoading || !engineReady) {
+    if (restartPending || engine === null || progressLoading || !engineReady) {
+      return
+    }
+    if (isPdfReaderEngine(engine) && userNavigatedRef.current && !initialRestoreDone) {
+      setInitialRestoreDone(true)
       return
     }
     if (initialRestoreDone) {
@@ -1006,6 +1132,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     progressLoading,
     progressLocation,
     rememberLatestLocation,
+    restartPending,
   ])
 
   useEffect(() => {
@@ -1080,7 +1207,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
   ])
 
   useEffect(() => {
-    if (!engineReady || !isPdfReaderEngine(engine)) {
+    if (readOnlyTools || !engineReady || !isPdfReaderEngine(engine)) {
       return
     }
     if (!initialRestoreDone || settingsDraft.reset) {
@@ -1125,6 +1252,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     engine,
     engineReady,
     initialRestoreDone,
+    readOnlyTools,
     readerProfile,
     settingsDraft,
     settingsQuery.data,
@@ -1132,7 +1260,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
 
 
   useEffect(() => {
-    if (engine === null || manifest === null || !engineReady) {
+    if (preview || restartPending || engine === null || manifest === null || !engineReady) {
       return
     }
     if (progressLoading) {
@@ -1149,8 +1277,10 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     initialRestoreDone,
     manifest,
     markProgressPersistable,
+    preview,
     progressLoading,
     progressLocation,
+    restartPending,
   ])
 
   useEffect(() => {
@@ -1246,10 +1376,12 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
         setPdfView(engine.getView())
         // 只有用户显式操作（工具栏/设置项/捏合）才写当前 profile；
         // 滚动、翻页、预取和尺寸变化不经过这里。
-        settingsDraft.change({
-          ...settingsDraftValuesRef.current,
-          ...pdfDraftFields(patch),
-        })
+        if (!readOnlyTools) {
+          settingsDraft.change({
+            ...settingsDraftValuesRef.current,
+            ...pdfDraftFields(patch),
+          })
+        }
       } catch (error) {
         setNotice(
           error instanceof Error && error.message.length > 0
@@ -1258,7 +1390,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
         )
       }
     },
-    [engine, settingsDraft],
+    [engine, readOnlyTools, settingsDraft],
   )
 
   const stepPdfZoom = useCallback(
@@ -1371,7 +1503,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
       if (isPdfReaderEngine(engine)) {
         const view = engine.getView()
         setPdfView(view)
-        if (commit) {
+        if (commit && !readOnlyTools) {
           settingsDraft.change({
             ...settingsDraftValuesRef.current,
             ...pdfDraftFields({
@@ -1382,7 +1514,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
         }
       }
     },
-    [engine, settingsDraft],
+    [engine, readOnlyTools, settingsDraft],
   )
 
   const cyclePdfLayout = useCallback(() => {
@@ -1402,26 +1534,49 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
   }, [engine])
 
   const navigateTo = useCallback(
-    async (target: ReaderLocation): Promise<boolean> => {
+    async (
+      target: ReaderLocation,
+      fromPanel?: PanelNavigation,
+      rememberOrigin = false,
+      annotation?: ReaderAnnotation,
+      chapter?: true | PdfChapterTarget,
+    ): Promise<boolean> => {
+      if (restartPending) return false
       setNotice(null)
       setChapterFailure(null)
       if (engine === null) {
         setNotice("阅读引擎尚未接入。")
         return false
       }
-      const result = await engine.navigateTo(target)
+      const origin = rememberOrigin ? engine.getLocation?.() ?? latestLocationRef.current : null
+      userNavigatedRef.current = true
+      let result
+      if (annotation && (isPdfReaderEngine(engine) || isEpubReaderEngine(engine))) {
+        result = await engine.navigateToAnnotation(annotation)
+      } else if (chapter === true && isEpubReaderEngine(engine)) {
+        result = await engine.navigateToChapter(target)
+      } else if (chapter && chapter !== true && isPdfReaderEngine(engine)) {
+        result = await engine.navigateToChapter(chapter)
+      } else {
+        result = await engine.navigateTo(target)
+      }
+      const current = fromPanel === undefined || isCurrentNavigation(fromPanel)
       if (!result.ok) {
-        if (result.retryable && isEpubReaderEngine(engine)) {
+        if (!current) return false
+        const index = epubLocationSection(target)
+        if (result.retryable && isEpubReaderEngine(engine) && engine.hasChapterError(index)) {
+          if (fromPanel) finishNavigation(fromPanel)
           setChapterFailure({
             message: result.reason,
             retryable: true,
-            index: epubLocationSection(target),
+            index,
           })
         } else {
           setNotice(result.reason)
         }
         return false
       }
+      if (origin && current) setJumpOrigin({ engine, location: origin })
       // EPUB/PDF 引擎会在导航完成时上报真实位置；不能用目录目标覆盖其视图/偏移。
       if (isPdfReaderEngine(engine)) {
         setPdfView(engine.getView())
@@ -1441,9 +1596,9 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
       } else if (!isEpubReaderEngine(engine)) {
         setSessionLocation(target)
       }
-      return true
+      return current
     },
-    [engine, recordProgressLocation, rememberLatestLocation],
+    [engine, finishNavigation, isCurrentNavigation, recordProgressLocation, rememberLatestLocation, restartPending],
   )
 
   const retryChapter = useCallback(() => {
@@ -1475,8 +1630,118 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
       })
   }, [chapterFailure, chapterRetrying, engine])
 
+  const annotations = useReaderAnnotations(bookId, activeFileVersion, engine, !readOnlyTools && engineReady)
+  const selection = useReaderSelection(engine, !readOnlyTools && !restartPending && engineReady && !modalOpen)
+  const favorites = useChapterFavorites(bookId, activeFileVersion,
+    !readOnlyTools && engineReady && tocOpen && (manifest?.format === "epub" || manifest?.format === "pdf"),
+    async (target, version) => {
+      if (manifest?.fileVersion !== version) throw new Error("原件版本已变化，请重新打开。")
+      if (target.source === "pdf-outline") {
+        const actual = tocNodeAt(pdfOutline ?? [], target.path)?.destination
+        if (actual !== target.locator) throw new Error("这项 PDF 目录已无法定位。")
+        return
+      }
+      const node = tocNodeAt(manifest.toc, target.path)
+      const destination = node && locationForTocEntry(manifest, node, null)
+      if (!destination || !isEpubReaderEngine(engine)) throw new Error("该目录项已无法定位。")
+      const verified = await engine.verifyChapterTarget(destination)
+      if (!verified.ok) throw new Error(verified.reason)
+    })
+  const chapterQuery = useQuery({
+    queryKey: [...chapterFavoritesKey(bookId), "chapter", chapterId],
+    queryFn: ({ signal }) => getChapterFavorite(bookId, chapterId ?? 0, signal),
+    enabled: Boolean(chapterId),
+    networkMode: "always",
+    retry: false,
+  })
+  useLoginOnAuthError(chapterQuery.error)
+  const [noteTarget, setNoteTarget] = useState<{ item?: ReaderAnnotation; selection?: ReaderSelection; version: string | null } | null>(null)
+  const [settledChapter, setSettledChapter] = useState<number | null>(null)
+  const openedChapter = useRef<string | null>(null)
+  const requestedChapter = chapterQuery.data
+  const chapterQueryError = chapterQuery.error
+  useEffect(() => {
+    if (!chapterId || !readingPositionReady || !manifest || !activeFileVersion) return
+    const key = `${activeFileVersion}:${chapterId}`
+    if (openedChapter.current === key || !requestedChapter && !chapterQueryError) return
+    if (requestedChapter?.source === "pdf-outline" && pdfOutline === null && !pdfOutlineError) return
+    return scheduleDeepLink(() => {
+      openedChapter.current = key
+      const settle = () => {
+        if (openedChapter.current === key) setSettledChapter(chapterId)
+      }
+      const invalid = (message = "收藏章节已无法定位。") => {
+        setNotice(message)
+        settle()
+      }
+      if (!requestedChapter?.available || requestedChapter.fileVersion !== activeFileVersion) {
+        return invalid(chapterQueryError
+          ? describeApiError(chapterQueryError, { fallback: "未能读取收藏章节，请重新打开。" })
+          : undefined)
+      }
+      if (requestedChapter.source === "pdf-outline" && manifest.format === "pdf") {
+        const actual = tocNodeAt(pdfOutline ?? [], requestedChapter.path)?.destination
+        const saved = requestedChapter.locator
+        const target = pageLocationForManifest(manifest, saved.page, null, currentDocumentInfo)
+        if (!actual || actual.page !== saved.page || actual.left !== saved.left || actual.top !== saved.top || !target) return invalid()
+        void navigateTo(target, undefined, true, undefined, actual).finally(settle)
+        return
+      }
+      if (requestedChapter.source === "epub-toc" && manifest.format === "epub") {
+        const node = tocNodeAt(manifest.toc, requestedChapter.path)
+        const target = node && locationForTocEntry(manifest, node, null)
+        const saved = requestedChapter.locator
+        if (target?.locatorType !== "epub-anchor" || target.locatorPayload.resourceId !== saved.resourceId ||
+          target.locatorPayload.href !== saved.href || target.locatorPayload.anchorId !== saved.anchorId ||
+          target.locatorPayload.spineIndex !== saved.spineIndex) return invalid()
+        void navigateTo(target, undefined, true, undefined, true).finally(settle)
+        return
+      }
+      invalid()
+    })
+  }, [activeFileVersion, chapterId, chapterQueryError, currentDocumentInfo, manifest, navigateTo, pdfOutline, pdfOutlineError,
+    readingPositionReady, requestedChapter])
+
+  const selectionWithSection = (current: ReaderSelection) => {
+    if (!pdfOutline || current.location.locatorType !== "pdf-page") return current
+    const page = current.location.locatorPayload.page
+    const first = current.rects.find(rect => rect.page === page)
+    return first ? { ...current, sectionTitles: pdfSectionTitles(pdfOutline, first) } : current
+  }
+  const { items, complete, error: annotationError, supported: annotationsSupported } = annotations
+  const openedAnnotation = useRef<number | null>(null)
+  const [settledAnnotation, setSettledAnnotation] = useState<number | null>(null)
+  useEffect(() => {
+    if (!annotationId || !readingPositionReady || openedAnnotation.current === annotationId) return
+    const item = items.find(row => row.id === annotationId)
+    if (!item && annotationsSupported && !complete && !annotationError) return
+    return scheduleDeepLink(() => {
+      openedAnnotation.current = annotationId
+      const settle = () => {
+        if (openedAnnotation.current === annotationId) setSettledAnnotation(annotationId)
+      }
+      if (!item?.available || item.fileVersion !== activeFileVersion) {
+        setNotice("该书摘的原文已不可定位。")
+        settle()
+      } else void navigateTo(item.location, undefined, true, item).finally(settle)
+    })
+  }, [activeFileVersion, annotationError, annotationId, annotationsSupported, complete, items, navigateTo, readingPositionReady])
+  useReadingCoverage(bookId, activeFileVersion, engine,
+    !offline && readingPositionReady && (!annotationId || settledAnnotation === annotationId) && (!chapterId || settledChapter === chapterId),
+    modalOpen || progressConflictOpen || exitPhase !== "idle" || chapterFailure !== null,
+    pdfOutline)
+
+  const annotationMessage = (field: AnnotationField, value: boolean) => field === "highlighted"
+    ? value ? "已高亮。" : "已取消高亮。"
+    : value ? "已收藏到书摘。" : "已取消收藏。"
+
+  const reportAnnotationFailure = (error: unknown) => {
+    setNotice(describeApiError(error, { fallback: "未能保存标注，请检查连接后重试。" }))
+  }
+
   const requestPage = useCallback(
     (direction: "previous" | "next") => {
+      userNavigatedRef.current = true
       setNotice(null)
       if (engine === null) {
         setNotice("阅读引擎尚未接入。")
@@ -1561,7 +1826,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
   )
 
   const jumpToPage = useCallback(
-    (page: number) => {
+    (page: number, rememberOrigin = false) => {
       if (manifest === null || location === null) {
         setNotice("阅读清单或当前位置尚未就绪。")
         return
@@ -1571,7 +1836,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
         setNotice("目标页码不在当前清单范围内。")
         return
       }
-      void navigateTo(target)
+      return navigateTo(target, undefined, rememberOrigin)
     },
     [currentDocumentInfo, location, manifest, navigateTo],
   )
@@ -1597,14 +1862,50 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
         setNotice("这个目录项没有可用的定位信息。")
         return
       }
-      void navigateTo(target).then(() => {
-        dispatch({ type: "close-panel" })
+      const request = startNavigation("toc")
+      void navigateTo(target, request, true).then((ok) => {
+        if (!ok || !isCurrentNavigation(request)) return
+        const actual = isEpubReaderEngine(engine) ? engine.getLocation() : null
+        if (
+          target.locatorType === "epub-anchor" && target.locatorPayload.anchorId !== null &&
+          (actual?.locatorType === "epub-cfi" || actual?.locatorType === "epub-anchor") &&
+          actual.locatorPayload.resourceId === target.locatorPayload.resourceId
+        ) {
+          setTocJump({ bookId, fileVersion: manifest.fileVersion, actual, target })
+        } else {
+          setTocJump(null)
+        }
+        finishNavigation(request)
       })
     },
-    [location, manifest, navigateTo],
+    [bookId, engine, finishNavigation, isCurrentNavigation, location, manifest, navigateTo, startNavigation],
   )
 
+  const navigateFromToc = (target: ReaderLocation, annotation?: ReaderAnnotation, chapter?: PdfChapterTarget) => {
+    const request = startNavigation("toc")
+    void navigateTo(target, request, true, annotation, chapter).then((ok) => {
+      if (ok) finishNavigation(request)
+    })
+  }
+
+  const selectPdfPage = (page: number, destination?: PdfChapterTarget) => {
+    const target = manifest && pageLocationForManifest(manifest, page, location, currentDocumentInfo)
+    if (!target) {
+      setNotice("目标页码不在当前清单范围内。")
+      return
+    }
+    navigateFromToc(target, undefined, destination)
+  }
+
+  const tocLocation = tocJump !== null && tocJump.bookId === bookId &&
+    tocJump.fileVersion === activeFileVersion && location !== null &&
+    sameReaderLocation(tocJump.actual, location) ? tocJump.target : location
+
   const attemptSave = useCallback(async () => {
+    if (preview || restartPending) {
+      goBack()
+      return
+    }
     const currentManifest = manifest
     const target = latestLocationRef.current ?? location
     if (currentManifest === null || target === null) {
@@ -1617,7 +1918,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     // 退出按钮仍在页面内完成保存，导航发生在保存确认之后；
     // 这里走普通 PUT 以获得 CSRF 失效重试，真正卸载由 pagehide 兜底。
     const outcome = await saveProgressNow(target)
-    if (outcome.status === "saved") {
+    if (outcome.status === "saved" || offline && outcome.status === "pending") {
       setNotice(null)
       setExitPhase("leaving")
       goBack()
@@ -1630,9 +1931,13 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     if (outcome.status === "conflict") {
       openProgressConflict()
     }
-  }, [goBack, location, manifest, openProgressConflict, saveProgressNow])
+  }, [goBack, location, manifest, offline, openProgressConflict, preview, restartPending, saveProgressNow])
 
   const handleExit = useCallback(() => {
+    if (preview || restartPending) {
+      goBack()
+      return
+    }
     if (
       exitPhase === "saving" ||
       exitPhase === "leaving" ||
@@ -1667,7 +1972,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
       )
     }
     void attemptSave()
-  }, [attemptSave, bookId, exitPhase, goBack, location, manifest])
+  }, [attemptSave, bookId, exitPhase, goBack, location, manifest, preview, restartPending])
 
   const handleProgressConflictChoice = useCallback(
     async (choice: ProgressConflictResolutionChoice) => {
@@ -1695,10 +2000,13 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     [navigateTo, rememberLatestLocation, resolveProgressConflict],
   )
 
+  const rtl = manifest?.format === "epub"
+    ? manifest.formatData.rendition.direction === "rtl"
+    : isComicReaderEngine(engine) && comicSettings.direction === "rtl"
   const gestures = useReaderGestures({
     enabled:
-      isMobile && shell.panel === null && !searchOpen && exitPhase === "idle",
-    onNavigate: requestPage,
+      isMobile && !modalOpen && exitPhase === "idle",
+    onNavigate: (direction) => requestPage(rtl ? (direction === "next" ? "previous" : "next") : direction),
     onToggleToolbars: () => {
       dispatch({ type: "toggle-toolbars" })
       window.requestAnimationFrame(() => {
@@ -1735,6 +2043,11 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
   }, [])
 
   const onContentInput = gestures.onContentInput
+  const toggleToc = useCallback(() => {
+    if (tocOpen) closePanel("toc")
+    else openPanel("toc")
+  }, [closePanel, openPanel, tocOpen])
+
   useEffect(() => {
     const handleReaderKey = (event: KeyboardEvent, fromContent: boolean) => {
       // iframe 内转发的事件已由引擎在转发前 preventDefault，这里不能再按
@@ -1742,19 +2055,19 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
       if ((!fromContent && event.defaultPrevented) || event.isComposing) {
         return
       }
+      if (document.querySelector('[data-reader-more-menu][data-state="open"]')) {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") event.preventDefault()
+        return
+      }
       if (
         (event.ctrlKey || event.metaKey) &&
         !event.altKey &&
         event.key.toLowerCase() === "f" &&
-        manifest?.format === "pdf" &&
-        manifest.readingCapabilities.canRead &&
+        manifest?.readingCapabilities.canRead &&
         (engine?.capabilities.canSearch ?? false)
       ) {
-        // PDF 可搜索时由 Shell 接管浏览器查找，打开自己的搜索面板。
         event.preventDefault()
-        dispatch({ type: "show-toolbars" })
-        dispatch({ type: "close-panel" })
-        setSearchOpen(true)
+        openPanel("search")
         return
       }
       if (
@@ -1770,48 +2083,43 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
       ) {
         return
       }
-      if (isTextInputTarget(event.target)) {
-        return
-      }
-      if (shell.panel !== null) {
-        if (event.key === "Escape") {
-          event.preventDefault()
-          dispatch({ type: "close-panel" })
-        }
-        return
-      }
-      if (searchOpen) {
-        if (event.key === "Escape") {
-          event.preventDefault()
-          setSearchOpen(false)
-        }
-        return
-      }
+      const focusedPanel = !fromContent && event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-reader-panel]")?.dataset.readerPanel : undefined
       if (event.key === "Escape") {
+        const panel: ReaderPanelId | null = focusedPanel === "toc" && tocOpen
+          ? "toc" : shell.panel ?? (tocOpen ? "toc" : null)
+        if (!panel && isTextInputTarget(event.target)) return
         event.preventDefault()
-        handleExit()
+        if (panel) closePanel(panel)
+        else handleExit()
         return
       }
+      if (focusedPanel || modalOpen || isTextInputTarget(event.target)) return
       if (
         event.key === "/" &&
-        manifest?.format === "pdf" &&
         (engine?.capabilities.canSearch ?? false)
       ) {
         event.preventDefault()
-        dispatch({ type: "show-toolbars" })
-        dispatch({ type: "close-panel" })
-        setSearchOpen(true)
+        openPanel("search")
         return
       }
-      if (isInteractiveTarget(event.target)) return
+      if (isInteractiveTarget(event.target)) {
+        // 焦点常在工具栏按钮上（例如刚关闭设置面板），此时方向键/翻屏键
+        // 仍应滚动正文并阻止默认行为；输入框、下拉框、滑块等保留
+        // 自己的按键语义。
+        const scrollDirection = readerScrollKeyDirection(event)
+        if (event.key === " " || !isToolbarButtonTarget(event.target) || scrollDirection === 0) {
+          return
+        }
+      }
       if (event.key === "ArrowLeft") {
         event.preventDefault()
-        requestPage("previous")
+        requestPage(rtl ? "next" : "previous")
         return
       }
       if (event.key === "ArrowRight") {
         event.preventDefault()
-        requestPage("next")
+        requestPage(rtl ? "previous" : "next")
         return
       }
       const direction = readerScrollKeyDirection(event)
@@ -1823,13 +2131,12 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
         }
         event.preventDefault()
         setNotice(null)
-        const height = stageRef.current?.getBoundingClientRect().height ?? 0
-        // 滚动模式：翻屏键按视口 86%，方向键只推进约一行的距离；
-        // 分页模式下引擎会忽略具体像素值，统一折算成一页/一屏。
-        const screen = Math.max(120, Math.round(height * 0.86))
+        const height = isEpubReaderEngine(engine) ? engine.getScrollExtent() : stageRef.current?.clientHeight ?? 0
+        // 滚动模式：翻屏键按视口 86%，方向键固定 48–64px 小步长；
+        // 分页模式忽略具体像素值，引擎统一折算成一页。
         const step = readerScrollKeyIsScreen(event)
-          ? screen
-          : Math.max(48, Math.round(screen * 0.12))
+          ? readerScreenScrollStep(height)
+          : readerArrowScrollStep(height)
         void engine.scrollBy(direction * step).then((result) => {
           if (!result.ok && !result.retryable) {
             setNotice(result.reason)
@@ -1846,8 +2153,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
       }
       if (event.key === "s" || event.key === "S") {
         event.preventDefault()
-        dispatch({ type: "show-toolbars" })
-        dispatch({ type: "toggle-panel", panel: "toc" })
+        toggleToc()
       }
     }
     const unsubscribe = isEpubReaderEngine(engine) && engineReady
@@ -1876,40 +2182,22 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     }
   }, [
     canFullscreen,
+    closePanel,
     engine,
     engineReady,
     onContentInput,
     handleExit,
     manifest,
     markReadingInteraction,
+    modalOpen,
+    openPanel,
     requestPage,
-    searchOpen,
+    rtl,
     shell.panel,
+    tocOpen,
     toggleFullscreen,
+    toggleToc,
   ])
-
-
-
-  const handlePanelOpenChange = (
-    panel: "toc" | "settings",
-    open: boolean,
-  ) => {
-    if (open) {
-      setSearchOpen(false)
-      dispatch({ type: "show-toolbars" })
-      dispatch({ type: "open-panel", panel })
-      return
-    }
-    dispatch({ type: "close-panel" })
-  }
-
-  const handleSearchOpenChange = (open: boolean) => {
-    setSearchOpen(open)
-    if (open) {
-      dispatch({ type: "show-toolbars" })
-      dispatch({ type: "close-panel" })
-    }
-  }
 
   const tocCount = manifest === null ? 0 : flattenToc(manifest.toc).length
   const engineAvailable = engine?.capabilities.canRender ?? false
@@ -1932,44 +2220,52 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
     manifest.readingCapabilities.canRead &&
     engineAvailable &&
     engineError === null
-  const pdfSearchAvailable =
-    manifest !== null &&
-    manifest.format === "pdf" &&
-    manifest.readingCapabilities.canRead &&
-    (engine?.capabilities.canSearch ?? false)
+  const searchFormat = !restartPending && engineReady && manifest?.readingCapabilities.canRead && engine?.capabilities.canSearch
+    ? manifest.format === "pdf" ? "PDF" : "EPUB"
+    : null
   const activeNotice = progressSyncMessage ?? notice
+  const restartBodyError = bookQuery.isError || manifestQuery.isError || manifest?.readingCapabilities.canRead === false ||
+    engineError !== null || chapterFailure !== null || pdfOpenFailed
 
   return (
     <TooltipProvider delayDuration={0}>
       <main
         className="iread-reader-shell"
         data-toolbars={shell.toolbars}
-        data-panel={searchOpen ? "search" : (shell.panel ?? "none")}
+        data-panel={shell.panel ?? (tocOpen ? "toc" : "none")}
+        data-reader-toc-docked={dockedToc || undefined}
         data-reader-settings-pending={settingsPending ? "" : undefined}
         data-reader-engine-ready={engineReady ? "" : undefined}
+        data-reader-restart-pending={restartPending ? "" : undefined}
+        data-reader-preview={preview ? "" : undefined}
+        data-reader-offline={offline ? "" : undefined}
         aria-labelledby="reader-title"
       >
         <ReaderTopToolbar
           visible={shell.toolbars === "visible"}
-          title={title}
+          title={documentPreview ? title : preview ? `试读 · ${title}` : offline ? `离线 · ${title}` : title}
           book={bookQuery.data ?? null}
           format={format}
           manifest={manifest}
-          manifestPending={manifestQuery.isPending}
-          location={location}
+          manifestPending={manifestPending}
           exitLabel={exitLabel}
           exitPending={exitPhase === "saving" || exitPhase === "leaving"}
           onExit={handleExit}
-          onOpenToc={() => {
-            setSearchOpen(false)
-            dispatch({ type: "open-panel", panel: "toc" })
+          onOpenToc={toggleToc}
+          tocOpen={tocOpen}
+          onOpenSettings={readOnlyTools ? undefined : () => {
+            if (shell.panel === "settings") closePanel("settings")
+            else openPanel("settings")
           }}
-          onOpenSettings={() => {
-            setSearchOpen(false)
-            dispatch({ type: "open-panel", panel: "settings" })
-          }}
-          pdfSearchAvailable={pdfSearchAvailable}
-          onOpenPdfSearch={() => handleSearchOpenChange(true)}
+          settingsOpen={shell.panel === "settings"}
+          tocOnly={readOnlyTools}
+          searchFormat={searchFormat}
+          onOpenSearch={() => openPanel("search")}
+          onReturnToLocation={jumpOrigin && jumpOrigin.engine === engine ? () => {
+            void navigateTo(jumpOrigin.location).then(ok => {
+              if (ok) setJumpOrigin(current => current === jumpOrigin ? null : current)
+            })
+          } : undefined}
           tocTriggerRef={tocTriggerRef}
           settingsTriggerRef={settingsTriggerRef}
           searchTriggerRef={searchTriggerRef}
@@ -1980,63 +2276,199 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
           }}
         />
 
-        <div
-          className="iread-reader-shell__stage"
-          ref={stageRef}
-          tabIndex={-1}
-          onPointerDown={gestures.onPointerDown}
-          onPointerMove={gestures.onPointerMove}
-          onPointerUp={gestures.onPointerUp}
-          onPointerCancel={gestures.onPointerCancel}
-          onClickCapture={gestures.onClickCapture}
-        >
-          <div
-            className="iread-reader-shell__surface"
-            ref={surfaceRef}
-            data-reader-surface
-            data-reader-surface-format={manifest?.format ?? format ?? undefined}
+        <div className="iread-reader-shell__content">
+          <ReaderPanelFrame
+            kind="toc"
+            open={tocOpen}
+            mobile={!sidebars}
+            sidebar={sidebars ? "left" : undefined}
+            pin={sidebars ? { pinned, onToggle: togglePin } : undefined}
+            title={sidebars ? "阅读导航" : readOnlyTools ? "目录" : "目录、页面、书签与标注"}
+            description={readOnlyTools ? "查看本书目录。" : "查看本书目录、页面预览、书签和标注。"}
+            restoreFocusRef={tocTriggerRef}
+            closeFocusRef={tocCloseFocusRef}
+            onOpenChange={(open) => open ? openPanel("toc") : closePanel("toc")}
           >
-            <ReaderSurface
-              format={format}
-              bookError={bookQuery.isError ? bookQuery.error : null}
-              onRetryBook={() => {
-                void bookQuery.refetch()
-              }}
-              onRetryManifest={() => {
-                void manifestQuery.refetch()
-              }}
-              onBack={goBack}
-              exitLabel={exitLabel}
-              staleProgress={staleProgress}
-              progressError={manifest !== null ? progressError : null}
-              manifestPending={manifestQuery.isPending}
-              manifestError={manifestQuery.error}
+            <ReaderTocPanel
+              key={`${bookId}:${manifest?.fileVersion ?? ""}`}
+              bookId={bookId}
+              tocOnly={readOnlyTools}
               manifest={manifest}
-              tocCount={tocCount}
+              open={tocOpen}
+              manifestPending={manifestPending}
+              manifestError={manifestQuery.error}
               location={location}
-              engineAvailable={engineAvailable}
-              engineReason={engineReason}
+              tocLocation={tocLocation}
               epubHostRef={epubHostRef}
-              epubActive={epubActive}
-              pdfHostRef={pdfHostRef}
-              pdfActive={pdfActive}
-              comicHostRef={comicHostRef}
-              comicActive={comicActive}
-              engineError={engineError?.message ?? null}
-              engineRetryable={engineError?.retryable ?? false}
-              onRetryEngine={() => {
-                setEngineError(null)
-                setNotice(null)
-                setEngineMountNonce((current) => current + 1)
+              engineReady={engineReady && chapterFailure === null}
+              onRetryManifest={() => {
+                if (documentPreview) documentPreview.refresh()
+                else void manifestQuery.refetch()
               }}
-              chapterFailure={chapterFailure}
-              chapterRetrying={chapterRetrying}
-              onRetryChapter={retryChapter}
+              onSelectTocItem={selectTocItem}
+              pdfOutline={pdfOutline}
+              pdfOutlinePending={
+                manifest?.format === "pdf" &&
+                manifest.readingCapabilities.canRead &&
+                pdfOutline === null &&
+                pdfOutlineError === null &&
+                engineError === null
+              }
+              pdfOutlineError={pdfOutlineError}
+              chapterFavorites={readOnlyTools ? undefined : favorites}
+              onSelectPdfOutlineTarget={(destination) => selectPdfPage(destination.page, destination)}
+              pdfEngine={isPdfReaderEngine(engine) ? engine : null}
+              onSelectPdfPage={selectPdfPage}
+              fallbackRange={manifest && engineReady && engineAvailable && manifest.readingCapabilities.canRead
+                ? <ReaderFormatRange manifest={manifest} engine={engine} location={location}
+                    fetchBookResource={fetchBookResource} onNavigate={navigateFromToc} />
+                : null}
+              bookmarks={bookmarks}
+              bookmarksPending={
+                (bookmarksQuery.isPending && activeFileVersion !== null) ||
+                (previousFileVersion !== null && oldBookmarksQuery.isPending)
+              }
+              bookmarksError={bookmarksQuery.error ?? oldBookmarksQuery.error}
+              bookmarksNextPage={bookmarksQuery.hasNextPage ?? false}
+              bookmarksFetchingNext={bookmarksQuery.isFetchingNextPage}
+              onRetryBookmarks={() => {
+                void bookmarksQuery.refetch()
+              }}
+              onLoadMoreBookmarks={() => {
+                void bookmarksQuery.fetchNextPage()
+              }}
+              onJumpToBookmark={navigateFromToc}
+              annotations={!readOnlyTools && annotations.supported ? <ReaderAnnotationsPanel items={items} pending={annotations.pending}
+                error={annotations.error} writeError={annotations.writeError} notice={notice}
+                busy={annotations.busy} onRetry={annotations.retry}
+                onEditNote={item => setNoteTarget({ item, version: activeFileVersion })}
+                onRemove={(item, field) => {
+                  void annotations.change({ item, field, value: false })
+                    .then(() => setNotice(annotationMessage(field, false)), reportAnnotationFailure)
+                }}
+                onGoTo={item => navigateFromToc(item.location, item)}
+              /> : undefined}
             />
+          </ReaderPanelFrame>
+
+          <div
+            className="iread-reader-shell__stage"
+            ref={stageRef}
+            tabIndex={-1}
+            inert={restartPending && !restartBodyError}
+            onPointerDown={gestures.onPointerDown}
+            onPointerMove={gestures.onPointerMove}
+            onPointerUp={gestures.onPointerUp}
+            onPointerCancel={gestures.onPointerCancel}
+            onClickCapture={gestures.onClickCapture}
+          >
+            <div
+              className="iread-reader-shell__surface"
+              ref={surfaceRef}
+              data-reader-surface
+              data-reader-surface-format={manifest?.format ?? format ?? undefined}
+            >
+              <ReaderSurface
+                format={format}
+                bookError={bookQuery.isError ? bookQuery.error : null}
+                onRetryBook={() => {
+                  void bookQuery.refetch()
+                }}
+                onRetryManifest={() => {
+                  if (documentPreview) documentPreview.refresh()
+                  else void manifestQuery.refetch()
+                }}
+                onBack={goBack}
+                exitLabel={exitLabel}
+                staleProgress={staleProgress}
+                progressError={manifest !== null ? progressError : null}
+                manifestPending={manifestPending}
+                manifestError={manifestQuery.error}
+                manifest={manifest}
+                tocCount={tocCount}
+                location={location}
+                engineAvailable={engineAvailable}
+                engineReason={engineReason}
+                epubHostRef={epubHostRef}
+                epubActive={epubActive}
+                pdfHostRef={pdfHostRef}
+                pdfActive={pdfActive}
+                comicHostRef={comicHostRef}
+                comicActive={comicActive}
+                engineError={engineError?.message ?? null}
+                engineRetryable={engineError?.retryable ?? false}
+                onRetryEngine={() => {
+                  documentPreview?.refresh()
+                  setEngineError(null)
+                  setNotice(null)
+                  setEngineMountNonce((current) => current + 1)
+                }}
+                chapterFailure={chapterFailure}
+                chapterRetrying={chapterRetrying}
+                onRetryChapter={retryChapter}
+              />
+            </div>
           </div>
+
+          <ReaderPanelFrame
+            kind="settings"
+            open={shell.panel === "settings"}
+            mobile={!sidebars}
+            sidebar={sidebars ? "right" : undefined}
+            title="阅读设置"
+            description="阅读设置会自动保存到本书。也可以将本次选择设为全局默认。"
+            restoreFocusRef={settingsTriggerRef}
+            onOpenChange={(open) => open ? openPanel("settings") : closePanel("settings")}
+          >
+            <ReaderSettingsPanel
+              bookId={bookId}
+              fileVersion={activeFileVersion}
+              format={manifest?.format ?? format}
+              profile={readerProfile}
+              enabled={manifest !== null}
+              customFontsAvailable={customFontsAvailable}
+              epubWidthCapped={epubWidthCapped}
+              pending={settingsDraftValues}
+              onPendingChange={settingsDraft.change}
+              autoSave={settingsDraft}
+            />
+          </ReaderPanelFrame>
         </div>
 
-        {activeNotice === null ? null : (
+        {!readOnlyTools && annotations.supported && !modalOpen ? (
+          <ReaderSelectionTools key={activeFileVersion} selection={selection} annotations={items}
+            busy={annotations.busy} onNotice={setNotice}
+            onEditNote={(current, item) => setNoteTarget({ item, selection: selectionWithSection(current), version: activeFileVersion })}
+            onToggle={(current, field, item) => {
+              const value = !item?.[field]
+              void annotations.change(item ? { item, field, value } : { selection: selectionWithSection(current), field, value })
+                .then(() => setNotice(annotationMessage(field, value)), reportAnnotationFailure)
+            }}
+          />
+        ) : null}
+        {noteTarget && noteTarget.version === activeFileVersion ? <ReadingNoteDialog
+          note={noteTarget.item?.note ?? ""} excerpt={noteTarget.selection?.quote ?? noteTarget.item?.quote ?? ""}
+          clearOnly={noteTarget.item?.available === false} onClose={() => setNoteTarget(null)} onSave={async note => {
+            if (noteTarget.selection && (note.trim() || !noteTarget.item)) {
+              await annotations.change({ selection: noteTarget.selection, note })
+            } else if (noteTarget.item) {
+              await annotations.change({ item: noteTarget.item, note })
+            }
+            setNotice(note.trim() ? "笔记已保存。" : "笔记已清空。")
+          }} /> : null}
+
+        {restartPending ? (
+          <div className="iread-reader-shell__notice iread-reader-restart">
+            <span role={restart.error ? "alert" : "status"}>
+              {restart.error ?? (restartBodyError ? "未能打开重读起点，仍保留原进度。" :
+                restart.sending ? "正在确认重读起点…" : "正在从头打开…")}
+            </span>
+            {restart.error ? <>
+              {restart.canRetry ? <Button type="button" size="sm" variant="outline" onClick={restart.retry}>重试重读</Button> : null}
+              <Button type="button" size="sm" variant="ghost" onClick={goBack}>{exitLabel}</Button>
+            </> : null}
+          </div>
+        ) : activeNotice === null ? null : (
           <div
             className="iread-reader-shell__notice"
             role="status"
@@ -2054,11 +2486,13 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
           pageCount={pageCount}
           canNavigate={canNavigate}
           engineReady={engineReady}
+          failed={(format === "pdf" && pdfOpenFailed) || (bookQuery.isError && manifest === null) || manifestQuery.isError || engineError !== null || manifest?.readingCapabilities.canRead === false}
           navigationUnavailableReason={navigationUnavailableReason}
           onPreviousPage={() => requestPage("previous")}
           onNextPage={() => requestPage("next")}
           onSeekPercent={seekPercent}
           onJumpToPage={jumpToPage}
+          stageRef={stageRef}
           pdfView={effectivePdfView}
           onPdfZoomIn={() => stepPdfZoom(1.15)}
           onPdfZoomOut={() => stepPdfZoom(1 / 1.15)}
@@ -2097,93 +2531,27 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
         />
 
         <ReaderPanelFrame
-          kind="toc"
-          open={shell.panel === "toc"}
-          mobile={isMobile}
-          title="目录与书签"
-          description="目录来自当前 manifest，PDF 另含内置目录；书签只记录当前书籍的定位。"
-          restoreFocusRef={tocTriggerRef}
-          onOpenChange={(open) => handlePanelOpenChange("toc", open)}
-        >
-          <ReaderTocPanel
-            bookId={bookId}
-            manifest={manifest}
-            manifestPending={manifestQuery.isPending}
-            manifestError={manifestQuery.error}
-            location={location}
-            onRetryManifest={() => {
-              void manifestQuery.refetch()
-            }}
-            onSelectTocItem={selectTocItem}
-            pdfOutline={pdfOutline}
-            pdfOutlinePending={
-              manifest?.format === "pdf" &&
-              manifest.readingCapabilities.canRead &&
-              pdfOutline === null &&
-              pdfOutlineError === null &&
-              engineError === null
-            }
-            pdfOutlineError={pdfOutlineError}
-            onSelectPdfOutlinePage={(page) => {
-              jumpToPage(page)
-              dispatch({ type: "close-panel" })
-            }}
-            bookmarks={bookmarks}
-            bookmarksPending={
-              (bookmarksQuery.isPending && activeFileVersion !== null) ||
-              (previousFileVersion !== null && oldBookmarksQuery.isPending)
-            }
-            bookmarksError={bookmarksQuery.error ?? oldBookmarksQuery.error}
-            bookmarksNextPage={bookmarksQuery.hasNextPage ?? false}
-            bookmarksFetchingNext={bookmarksQuery.isFetchingNextPage}
-            onRetryBookmarks={() => {
-              void bookmarksQuery.refetch()
-            }}
-            onLoadMoreBookmarks={() => {
-              void bookmarksQuery.fetchNextPage()
-            }}
-            onJumpToBookmark={(target) => {
-              void navigateTo(target).then(() => {
-                dispatch({ type: "close-panel" })
-              })
-            }}
-          />
-        </ReaderPanelFrame>
-
-        <ReaderPanelFrame
-          kind="settings"
-          open={shell.panel === "settings"}
-          mobile={isMobile}
-          title="阅读设置"
-          description="内置、全局、本书三级继承；保存范围由面板底部按钮决定。"
-          restoreFocusRef={settingsTriggerRef}
-          onOpenChange={(open) => handlePanelOpenChange("settings", open)}
-        >
-          <ReaderSettingsPanel
-            bookId={bookId}
-            fileVersion={activeFileVersion}
-            format={manifest?.format ?? format}
-            profile={readerProfile}
-            enabled={manifest !== null}
-            pending={settingsDraftValues}
-            onPendingChange={settingsDraft.change}
-            autoSave={settingsDraft}
-          />
-        </ReaderPanelFrame>
-
-        <ReaderPanelFrame
           kind="search"
           open={searchOpen}
-          mobile={isMobile}
-          title="搜索 PDF 内容"
-          description="搜索整页文字，可在具体命中之间定位；高亮仅在本次搜索有效。"
+          mobile={!sidebars}
+          title={searchFormat ? `搜索 ${searchFormat} 内容` : "搜索正文"}
+          description="搜索全书正文，选择结果查看原文。"
           restoreFocusRef={searchTriggerRef}
-          onOpenChange={handleSearchOpenChange}
+          closeFocusRef={searchCloseFocusRef}
+          onOpenChange={(open) => open ? openPanel("search") : closePanel("search")}
         >
           {isPdfReaderEngine(engine) ? (
             <ReaderPdfSearchPanel
               engine={engine}
+              onJump={origin => setJumpOrigin({ engine, location: origin })}
             />
+          ) : isEpubReaderEngine(engine) ? (
+            <ReaderEpubSearchPanel engine={engine} onJump={match => {
+              const request = startNavigation("search")
+              void navigateTo(match.location, request, true).then(ok => {
+                if (ok) finishNavigation(request)
+              })
+            }} />
           ) : (
             <p className="iread-reader-panel__status" role="status">
               当前格式不支持正文搜索。
@@ -2192,7 +2560,7 @@ export function ReaderShell({ bookId }: ReaderShellProps) {
         </ReaderPanelFrame>
 
         <AlertDialog
-          open={progressConflictOpen}
+          open={progressConflictOpen && !restartPending}
           onOpenChange={(open) => {
             if (!open) {
               dismissProgressConflict()

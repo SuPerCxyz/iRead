@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom"
 import { describe, expect, it } from "vitest"
 
 import { BookCard } from "../src/features/library/components/book-card"
+import { BookListItem } from "../src/features/library/components/book-list-item"
 import type { BookSummary } from "../src/features/library/types"
 
 function book(overrides: Partial<BookSummary> = {}): BookSummary {
@@ -14,6 +15,7 @@ function book(overrides: Partial<BookSummary> = {}): BookSummary {
     format: "epub",
     byteSize: 1536,
     status: "ready",
+    favorite: false,
     cover: {
       href: "/api/v1/books/book-1/cover?variant=grid",
       mediaType: "image/jpeg",
@@ -59,7 +61,7 @@ describe("compact book card", () => {
     expect(markup).toContain("data-progress-dot=\"true\"")
   })
 
-  it("keeps cover and info links pointing to read and detail", () => {
+  it("opens details from the cover and title, including for an in-progress book", () => {
     const markup = render(
       <BookCard
         book={book({
@@ -69,10 +71,9 @@ describe("compact book card", () => {
         variant="compact"
       />,
     )
-    expect(markup).toContain('href="/read/book-1"')
-    expect(markup).toContain('href="/books/book-1"')
-    expect(markup).toContain("aria-label=\"继续阅读《测试图书》\"")
-    expect(markup).toContain("aria-label=\"查看《测试图书》详情\"")
+    expect(markup.match(/href="\/books\/book-1"/g)).toHaveLength(2)
+    expect(markup).toContain('aria-label="《测试图书》封面，查看详情"')
+    expect(markup).toContain('aria-label="查看《测试图书》详情"')
   })
 
   it("omits the progress dot when there is no reading progress", () => {
@@ -80,5 +81,27 @@ describe("compact book card", () => {
       <BookCard book={book()} from="/" variant="compact" />,
     )
     expect(markup).not.toContain("data-progress-dot")
+  })
+})
+
+describe("library book links", () => {
+  it.each(["ready", "indexing"] as const)("links the cover and title to details in both views while %s", (status) => {
+    const item = book({
+      status,
+      readingCapabilities: {
+        canRead: status === "ready",
+        unavailableReason: status === "ready" ? "" : "not_ready",
+        features: [],
+      },
+    })
+    const card = render(<BookCard book={item} from="/library" />)
+    const row = render(<BookListItem book={item} from="/library" coverRatio="original"
+      showAuthors showProgress showFormat showSubtitle />)
+
+    for (const markup of [card, row]) {
+      expect(markup.match(/href="\/books\/book-1"/g)).toHaveLength(2)
+      expect(markup).toContain('aria-label="《测试图书》封面，查看详情"')
+      expect(markup).toContain('aria-label="查看《测试图书》详情"')
+    }
   })
 })

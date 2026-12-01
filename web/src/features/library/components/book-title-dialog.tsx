@@ -3,7 +3,7 @@ import {
   useQueryClient,
   type InfiniteData,
 } from "@tanstack/react-query"
-import { useRef, useState } from "react"
+import { useRef, useState, type RefObject } from "react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -30,6 +30,8 @@ interface BookTitleDialogProps {
   title: string
   open: boolean
   onOpenChange: (open: boolean) => void
+  onSaved?: () => void
+  restoreFocus?: (event: Event) => void
 }
 
 function titleErrorText(error: unknown): string {
@@ -43,10 +45,10 @@ function titleErrorText(error: unknown): string {
 }
 
 function renameInListCache(
-  data: InfiniteData<BookListPage> | undefined,
+  data: InfiniteData<BookListPage> | BookListPage | undefined,
   detail: BookDetail,
-): InfiniteData<BookListPage> | undefined {
-  if (data === undefined) {
+): InfiniteData<BookListPage> | BookListPage | undefined {
+  if (data === undefined || !("pages" in data)) {
     return data
   }
   let changed = false
@@ -73,10 +75,14 @@ function BookTitleForm({
   bookId,
   title,
   onOpenChange,
+  onSaved,
+  savingRef,
 }: {
   bookId: string
   title: string
   onOpenChange: (open: boolean) => void
+  onSaved?: () => void
+  savingRef: RefObject<boolean>
 }) {
   const queryClient = useQueryClient()
   const inputRef = useRef<HTMLInputElement>(null)
@@ -86,10 +92,11 @@ function BookTitleForm({
 
   const mutation = useMutation({
     mutationFn: (nextTitle: string) => updateBookTitle(bookId, nextTitle),
+    networkMode: "always",
     onSuccess: (detail) => {
       queryClient.setQueryData(libraryQueryKeys.book(detail.bookId), detail)
       queryClient.setQueryData(readerQueryKeys.book(detail.bookId), detail)
-      queryClient.setQueriesData<InfiniteData<BookListPage>>(
+      queryClient.setQueriesData<InfiniteData<BookListPage> | BookListPage>(
         { queryKey: libraryQueryKeys.booksRoot },
         (current) => renameInListCache(current, detail),
       )
@@ -100,10 +107,12 @@ function BookTitleForm({
         queryKey: readerQueryKeys.book(detail.bookId),
       })
       onOpenChange(false)
+      onSaved?.()
     },
     onError: (error) => {
       setSubmitError(error)
     },
+    onSettled: () => { savingRef.current = false },
   })
 
   const count = Array.from(value).length
@@ -112,6 +121,7 @@ function BookTitleForm({
   const errorId = `${inputId}-error`
 
   const submit = () => {
+    if (savingRef.current) return
     const nextTitle = value.trim()
     if (nextTitle.length === 0) {
       setFormError("书名不能为空。")
@@ -129,6 +139,7 @@ function BookTitleForm({
       onOpenChange(false)
       return
     }
+    savingRef.current = true
     mutation.mutate(nextTitle)
   }
 
@@ -199,10 +210,13 @@ export function BookTitleDialog({
   title,
   open,
   onOpenChange,
+  onSaved,
+  restoreFocus,
 }: BookTitleDialogProps) {
+  const savingRef = useRef(false)
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="iread-book-title-dialog">
+    <Dialog open={open} onOpenChange={(next) => { if (next || !savingRef.current) onOpenChange(next) }}>
+      <DialogContent className="iread-book-title-dialog" onCloseAutoFocus={restoreFocus}>
         <DialogHeader>
           <DialogTitle>编辑书名</DialogTitle>
           <DialogDescription>
@@ -213,6 +227,8 @@ export function BookTitleDialog({
           bookId={bookId}
           title={title}
           onOpenChange={onOpenChange}
+          onSaved={onSaved}
+          savingRef={savingRef}
         />
       </DialogContent>
     </Dialog>
