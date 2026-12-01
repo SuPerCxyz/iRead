@@ -10,7 +10,7 @@
 | File | Upstream SHA-256 | Local SHA-256 | State |
 | --- | --- | --- | --- |
 | `view.js` | `e0093af921feb03bb58fb51aeedc321fa108a4158d215f6913ecf7925415c945` | `9a72b67bf63a88ba10c49c3b38214b260f0743d70a9376bc5877a6d0d000619d` | adapted |
-| `paginator.js` | `51cec81572d5d182e231fe68ce9c3b5489a0976b36172060516336ba893565ea` | `5f12ed8d0a8af4aaed01fd22b5e1d5d72225f69d1cae2f4d83ef77c1db2bd8c9` | adapted |
+| `paginator.js` | `51cec81572d5d182e231fe68ce9c3b5489a0976b36172060516336ba893565ea` | `2f9425c37f3f840acf4c45438c1e75773d0dd3a42deebf41704cf4281fd930c9` | adapted |
 | `epubcfi.js` | `e1a688ad5c84bf31f33cef467f92c7a6d060a0f17ec37c1d3c048e9c7b1cf645` | `e1a688ad5c84bf31f33cef467f92c7a6d060a0f17ec37c1d3c048e9c7b1cf645` | verbatim |
 | `progress.js` | `544f5e90babc0cb31c5caf971a5f06dd6249ec06600cb62f672fa7179811fde1` | `544f5e90babc0cb31c5caf971a5f06dd6249ec06600cb62f672fa7179811fde1` | verbatim |
 | `overlayer.js` | `d3d3396e3083277ccbd4f17c407621159b22a407107e43ce75ca3014578094fb` | `d3d3396e3083277ccbd4f17c407621159b22a407107e43ce75ca3014578094fb` | verbatim |
@@ -38,6 +38,8 @@
   rebuilt.
 - Apply reading margins in continuous scrolling and adjust anchor alignment for
   the effective viewport. The iframe uses the upstream sandbox attributes.
+- Keep the current iframe and locator when its replacement is cancelled before
+  the new chapter loads.
 
 The engine sets `sandbox="allow-same-origin allow-scripts"` exactly as upstream;
 the main defense is the per-chapter CSP plus the HTML sanitizer in

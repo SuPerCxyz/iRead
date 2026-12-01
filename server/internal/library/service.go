@@ -25,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"iread/server/internal/formats"
+	"iread/server/internal/reader/document"
 	"iread/server/internal/store"
 )
 
@@ -120,15 +121,16 @@ type Config struct {
 
 // Service 是上传与书库领域服务。
 type Service struct {
-	store      *store.Store
-	booksDir   string
-	stagingDir string
-	coverRoot  string
-	cacheDir   string
-	logger     *slog.Logger
-	now        func() time.Time
-	validator  Validator
-	writeSlots chan struct{}
+	store        *store.Store
+	booksDir     string
+	stagingDir   string
+	coverRoot    string
+	cacheDir     string
+	logger       *slog.Logger
+	now          func() time.Time
+	validator    Validator
+	writeSlots   chan struct{}
+	textPreviews *document.TextPreviews
 	// renameMu 串行化书名/原件重命名，并让下载读取在改名期间看到旧或新
 	// 存储路径之一，而不是两者之间的瞬时状态。其他阅读端点每次按数据库
 	// 登记路径打开，不缓存路径。
@@ -182,15 +184,16 @@ func NewService(cfg Config) (*Service, error) {
 		coverRoot = filepath.Join(cacheDir, "covers")
 	}
 	service := &Service{
-		store:      cfg.Store,
-		booksDir:   booksDir,
-		stagingDir: stagingDir,
-		coverRoot:  coverRoot,
-		cacheDir:   cacheDir,
-		logger:     logger,
-		now:        now,
-		validator:  validator,
-		writeSlots: make(chan struct{}, concurrency),
+		store:        cfg.Store,
+		booksDir:     booksDir,
+		stagingDir:   stagingDir,
+		coverRoot:    coverRoot,
+		cacheDir:     cacheDir,
+		logger:       logger,
+		now:          now,
+		validator:    validator,
+		writeSlots:   make(chan struct{}, concurrency),
+		textPreviews: document.NewTextPreviews(),
 	}
 	if !cfg.DisableStartupRecovery {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

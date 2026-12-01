@@ -50,6 +50,7 @@ export type ReaderEngineResult =
 
 export interface ReaderMountOptions extends PdfMountOptions {
   fromStart?: boolean
+  initialLocation?: ReaderLocation
 }
 
 export interface ReaderEngine {

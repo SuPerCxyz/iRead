@@ -397,8 +397,9 @@ export function buildReaderCss(settings: EpubReaderSettings): string {
     rules.push(`a { color: ${settings.linkColor} !important; }`)
   }
   if (settings.selectionColor !== null) {
+    const selectedText = settings.textColor ? ` color: ${settings.textColor} !important;` : ""
     rules.push(
-      `::selection { background-color: ${settings.selectionColor} !important; }`,
+      `::selection { background-color: ${settings.selectionColor} !important;${selectedText} }`,
     )
   }
   return rules.join("\n")

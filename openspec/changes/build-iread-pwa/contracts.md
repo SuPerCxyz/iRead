@@ -146,6 +146,8 @@ Foliate必须先锁定revision、验证官方自定义chapter/resource loader和
 | GET `/books/{bookId}/document-preview` | 返回当前原件版本、格式、预览 `kind` 与认证 `contentHref`。Office 提供派生版本、字节数和页数。索引中、失败或派生缓存待重建返回可区分的状态。 |
 | GET/HEAD `/books/{bookId}/versions/{fileVersion}/document-preview` | 读取当前原件对应内容，Office URL 含派生版本参数。Office 使用派生 PDF 的强 ETag，支持 Range。文本以有界 UTF-8 返回。原件下载继续走 `/books/{bookId}/download`。 |
 
+文字预览的同一版本化 URL 另支持认证 GET 查询 `line`、`chunk` 或 `excerpt`，每次一个参数。`line` 和 `excerpt` 使用从 1 开始的源行号，`chunk` 使用从 0 开始的内容窗序号。`line` 返回可定位到所选行的内容窗，`chunk` 返回指定内容窗。内容窗返回当前书籍、原件版本、内容种类、窗序号、总窗数、总行数、源行范围及有界内容。`excerpt` 返回独立的有界原文片段和截断状态。空正文有可用的空窗。版本变化、无效或不适用的窗口请求返回可区分错误。不带窗口参数的请求保持完整文本兼容性，原件下载和 Office Range 合同保持原样。阶段 44。
+
 ## 7. PDF原件与HTTP条件请求
 
 顺序为会话/书籍/路径校验→选定原件版本与强ETag→HTTP前置条件→Range处理。成功内容保持原始字节，不透明压缩、不JSON/Base64包裹，文件句柄流式读取；对原件/派生版本失配返回明确404/409状态，不能悄悄切到另一文件。

@@ -255,39 +255,41 @@ html:not(.dark)[data-light-preset="white"] {
 
 /* 用户可选主题，正文、全站和预览共用色值。 */
 :root {
+  --iread-epub-selection: #a9cdf7;
   --reader-rice-background: #f5f1e8;
   --reader-rice-surface: #fcfaf5;
   --reader-rice-text: #29251f;
   --reader-rice-link: #695038;
-  --reader-rice-selection: #e9dfce;
+  --reader-rice-selection: #d9b989;
   --reader-sage-background: #eff2ec;
   --reader-sage-surface: #f8faf6;
   --reader-sage-text: #24372e;
   --reader-sage-link: #3d604f;
-  --reader-sage-selection: #dbe7da;
+  --reader-sage-selection: #accdb4;
   --reader-ink-background: #ecf0f4;
   --reader-ink-surface: #f7f9fc;
   --reader-ink-text: #223247;
   --reader-ink-link: #425a79;
-  --reader-ink-selection: #dbe4ee;
+  --reader-ink-selection: #adc8e9;
 }
 
 :root.dark {
+  --iread-epub-selection: #385982;
   --reader-rice-background: #201d19;
   --reader-rice-surface: #302a23;
   --reader-rice-text: #eee7d8;
   --reader-rice-link: #d6b991;
-  --reader-rice-selection: #4a3d2e;
+  --reader-rice-selection: #6d553a;
   --reader-sage-background: #171f1c;
   --reader-sage-surface: #26332c;
   --reader-sage-text: #e5eee7;
   --reader-sage-link: #9ac3aa;
-  --reader-sage-selection: #33493d;
+  --reader-sage-selection: #395c4b;
   --reader-ink-background: #171e2a;
   --reader-ink-surface: #263449;
   --reader-ink-text: #e6ecf4;
   --reader-ink-link: #a9bed8;
-  --reader-ink-selection: #344762;
+  --reader-ink-selection: #3c567e;
 }
 
 html:not(.dark)[data-light-preset="rice"],
@@ -3131,6 +3133,7 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
 }
 
 .iread-document-preview__source {
+  overflow-anchor: none;
   min-width: 0;
 }
 
@@ -5042,19 +5045,19 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
   --reader-paper-background: var(--color-stone-50);
   --reader-paper-text: var(--color-stone-950);
   --reader-paper-link: var(--color-stone-900);
-  --reader-paper-selection: var(--color-stone-200);
+  --reader-paper-selection: var(--color-stone-300);
   --reader-white-background: var(--color-white);
   --reader-white-text: var(--color-neutral-950);
   --reader-white-link: var(--color-neutral-900);
-  --reader-white-selection: var(--color-neutral-200);
+  --reader-white-selection: var(--color-sky-200);
   --reader-gray-background: var(--color-zinc-950);
   --reader-gray-text: var(--color-zinc-50);
   --reader-gray-link: var(--color-zinc-100);
-  --reader-gray-selection: var(--color-zinc-800);
+  --reader-gray-selection: var(--color-zinc-600);
   --reader-midnight-background: var(--color-slate-950);
   --reader-midnight-text: var(--color-slate-50);
   --reader-midnight-link: var(--color-slate-100);
-  --reader-midnight-selection: var(--color-slate-800);
+  --reader-midnight-selection: var(--color-slate-700);
 }
 
 /* 阅读设置 */

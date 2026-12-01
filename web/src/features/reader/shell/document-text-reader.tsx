@@ -1,57 +1,131 @@
-import { createElement, useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes } from "react"
+import { useQuery } from "@tanstack/react-query"
 import { ListTree } from "lucide-react"
-import Markdown, { type Components, type ExtraProps } from "react-markdown"
-import remarkGfm from "remark-gfm"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import type { TextPreview } from "@/features/library/document-preview"
-
-import { ReaderPanelFrame } from "./reader-panel"
-import { ReadingRangePanel, type LoadReadingRangeContent } from "./reading-range-panel"
-import { sourceLineAtViewport, sourceLineExcerpt, sourceLineOffsets, textOffsetRect } from "./text-source-lines"
+import { QueryError } from "@/features/library/components/query-error"
+import { readDocumentPosition, writeDocumentPosition, type DocumentPosition } from "@/features/library/document-position"
+import {
+  fetchDocumentTextExcerpt, fetchDocumentTextWindow,
+  type DocumentTextTarget, type DocumentTextWindow, type TextPreview,
+} from "@/features/library/document-preview"
+import { useLoginOnAuthError } from "@/features/library/hooks"
 import { useReaderSidebars } from "./use-reader-panels"
+import { ApiError } from "@/lib/api"
+import { createReaderCacheRuntime } from "../session/reader-cache-runtime"
+import { ReaderPanelFrame } from "./reader-panel"
+import { ReadingRangePanel } from "./reading-range-panel"
+import { sourceLineAtViewport, sourceLineOffsets, textOffsetRect } from "./text-source-lines"
 
-function sourceAttributes(node: ExtraProps["node"]) {
-  return { "data-source-first-line": node?.position?.start.line, "data-source-last-line": node?.position?.end.line }
+const retainedWindows = 3
+const readingInset = 16
+
+type LinePosition = Extract<DocumentPosition, { kind: "line" }>
+type WindowMove = "prepend" | "append" | "jump"
+type ScrollPlan = { chunk: number; top: number } | { chunk: number; line: number; offset?: number; focus?: boolean }
+
+function readingViewportTop(toolbar: HTMLElement | null): number {
+  if (!toolbar) return readingInset
+  const inset = Number.parseFloat(getComputedStyle(toolbar).top)
+  return (Number.isFinite(inset) ? inset : 0) + toolbar.getBoundingClientRect().height + readingInset
 }
 
-function sourceBlock(tag: string) {
-  return ({ node, ...props }: HTMLAttributes<HTMLElement> & ExtraProps) => createElement(tag, { ...props, ...sourceAttributes(node) })
+function sourceBlocks(element: HTMLElement) {
+  return element.querySelectorAll<HTMLElement>("[data-source-first-line]")
 }
 
-const markdownComponents: Components = {
-  a: ({ href, children }) => href && /^(https?:\/\/|mailto:)/i.test(href)
-    ? <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>
-    : <span>{children}</span>,
-  h1: sourceBlock("h1"), h2: sourceBlock("h2"), h3: sourceBlock("h3"),
-  h4: sourceBlock("h4"), h5: sourceBlock("h5"), h6: sourceBlock("h6"),
-  p: sourceBlock("p"), pre: sourceBlock("pre"), li: sourceBlock("li"),
-  blockquote: sourceBlock("blockquote"), hr: sourceBlock("hr"), tr: sourceBlock("tr"),
-  table: ({ node, children }) => <div className="iread-document-preview__table"><table {...sourceAttributes(node)}>{children}</table></div>,
+function windowElement(content: HTMLElement, chunk: number) {
+  return content.querySelector<HTMLElement>(`[data-document-window="${chunk}"]`)
 }
 
-function sourceBlocks(content: HTMLElement): NodeListOf<HTMLElement> {
-  return content.querySelectorAll<HTMLElement>("[data-source-first-line]")
+function codeSource(element: HTMLElement) {
+  const start = Number(element.dataset.sourceTextLine)
+  const text = element.querySelector("code")?.firstChild
+  return Number.isFinite(start) && start > 0 && text instanceof Text
+    ? { start, text, offsets: sourceLineOffsets(text.data) } : null
 }
 
-function markdownBlockAtLine(content: HTMLElement, line: number): HTMLElement | null {
-  let nearest: HTMLElement | null = null
-  let bestSpan = Infinity
-  for (const block of sourceBlocks(content)) {
-    const start = Number(block.dataset.sourceFirstLine)
-    const end = Number(block.dataset.sourceLastLine)
-    if (start > line) return bestSpan < Infinity ? nearest : block
-    if (line <= end && end - start <= bestSpan) {
-      nearest = block
-      bestSpan = end - start
-    } else if (bestSpan === Infinity) nearest = block
+function sourceLineAt(element: HTMLElement, chunk: DocumentTextWindow, top: number, plain: boolean, exact: boolean) {
+  if (plain) {
+    const text = element.firstChild
+    if (text instanceof Text) {
+      const local = sourceLineAtViewport(text, sourceLineOffsets(chunk.content), top)
+      if (local !== null) return Math.min(chunk.lastLine, chunk.firstLine + local - 1)
+    }
   }
-  return nearest
+  let closest: HTMLElement | null = null
+  for (const block of sourceBlocks(element)) {
+    if (block.getBoundingClientRect().top > top) {
+      closest ??= block
+      break
+    }
+    closest = block
+  }
+  if (closest) {
+    const first = Number(closest.dataset.sourceFirstLine)
+    if (!exact && first >= chunk.firstLine) return first
+    const code = codeSource(closest)
+    const local = code && sourceLineAtViewport(code.text, code.offsets, top)
+    if (code && local !== null) return Math.min(chunk.lastLine, Math.max(chunk.firstLine, code.start + local - 1))
+    return Math.max(chunk.firstLine, first)
+  }
+  return chunk.firstLine
 }
 
-export function DocumentTextReader({ preview, text }: { preview: TextPreview; text: string }) {
-  const offsets = useMemo(() => sourceLineOffsets(text), [text])
+function sourceLineTop(element: HTMLElement, chunk: DocumentTextWindow, line: number, plain: boolean) {
+  if (plain) {
+    const text = element.firstChild
+    const offset = sourceLineOffsets(chunk.content)[line - chunk.firstLine]
+    if (text instanceof Text && offset !== undefined) return textOffsetRect(text, offset).top
+  }
+  let closest: HTMLElement | null = null
+  let span = Infinity
+  for (const block of sourceBlocks(element)) {
+    const first = Number(block.dataset.sourceFirstLine)
+    const last = Number(block.dataset.sourceLastLine)
+    if (first > line) {
+      if (span === Infinity) closest = block
+      break
+    }
+    if (line <= last && last - first <= span) {
+      closest = block
+      span = last - first
+    } else if (span === Infinity) closest = block
+  }
+  const code = closest && codeSource(closest)
+  const offset = code?.offsets[line - (code?.start ?? 0)]
+  if (code && offset !== undefined) return textOffsetRect(code.text, offset).top
+  return (closest ?? element).getBoundingClientRect().top
+}
+
+export function DocumentTextReader({ preview, refresh }: { preview: TextPreview; refresh: () => void }) {
+  const plain = preview.kind === "text"
+  const [saved] = useState(() => {
+    const position = readDocumentPosition(preview.bookId, preview.fileVersion)
+    return position?.kind === "line" ? position : null
+  })
+  const [cache] = useState(() => createReaderCacheRuntime({ bookId: preview.bookId, fileVersion: preview.fileVersion }))
+  const initial = useQuery({
+    queryKey: ["document-window", preview.bookId, preview.fileVersion, saved?.chunk],
+    queryFn: async ({ signal }) => {
+      try {
+        const window = await fetchDocumentTextWindow(preview, cache, { mode: "chunk", number: saved?.chunk ?? 0 }, signal)
+        if (!saved || saved.line >= window.firstLine && saved.line <= window.lastLine) return window
+      } catch (error) {
+        if (!saved || !(error instanceof ApiError) || error.code !== "document_position_invalid") throw error
+      }
+      return fetchDocumentTextWindow(preview, cache, { mode: "line", number: saved.line }, signal)
+    },
+    networkMode: "always",
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+  })
+  const [opened, setOpened] = useState<DocumentTextWindow[] | null>(null)
+  const windows = useMemo(() => opened ?? (initial.data ? [initial.data] : []), [initial.data, opened])
+  const [failure, setFailure] = useState<{ error: unknown; target: DocumentTextTarget; move: WindowMove } | null>(null)
+  const [pending, setPending] = useState(false)
   const sidebars = useReaderSidebars()
   const [open, setOpen] = useState(false)
   const [pinned, setPinned] = useState(false)
@@ -59,65 +133,199 @@ export function DocumentTextReader({ preview, text }: { preview: TextPreview; te
   const triggerRef = useRef<HTMLButtonElement>(null)
   const closeFocusRef = useRef<HTMLElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
-  const plainRef = useRef<HTMLPreElement>(null)
   const toolbarRef = useRef<HTMLDivElement>(null)
   const openPosition = useRef<number | null>(null)
-  const requestedLine = useRef<number | null>(null)
+  const deferredJump = useRef<number | null>(null)
+  const navigation = useRef<AbortController | null>(null)
+  const prefetch = useRef<{ chunk: number; timer: number; controller: AbortController } | null>(null)
+  const mounted = useRef({ generation: 0 })
   const frame = useRef(0)
-  useEffect(() => () => window.cancelAnimationFrame(frame.current), [])
-  const body = useMemo(() => preview.kind === "text" ? <pre ref={plainRef} className="iread-document-preview__plain">{text}</pre> : (
-    <article className="iread-document-preview__markdown">
-      <Markdown skipHtml disallowedElements={["img", "input"]} remarkPlugins={[remarkGfm]} components={markdownComponents}>{text}</Markdown>
-    </article>
-  ), [preview.kind, text])
+  const scrollPlan = useRef<ScrollPlan | null>(null)
+  const restored = useRef(false)
+  const lastScroll = useRef(0)
+  useLoginOnAuthError(initial.error ?? failure?.error)
 
-  const currentLine = () => {
-    const content = contentRef.current
-    if (!content || !offsets.length) return null
-    const top = (toolbarRef.current?.getBoundingClientRect().bottom ?? 0) + 16
-    const textNode = plainRef.current?.firstChild
-    if (textNode instanceof Text) return sourceLineAtViewport(textNode, offsets, top)
-    let line: number | null = null
-    for (const block of sourceBlocks(content)) {
-      const start = Number(block.dataset.sourceFirstLine)
-      if (block.getBoundingClientRect().top > top) return line ?? start
-      line = start
-    }
-    return line ?? 1
-  }
+  const cancelPrefetch = useCallback(() => {
+    if (!prefetch.current) return
+    window.clearTimeout(prefetch.current.timer)
+    prefetch.current.controller.abort()
+    prefetch.current = null
+  }, [])
 
-  const load = useCallback<LoadReadingRangeContent>(line => ({ kind: "text", ...sourceLineExcerpt(text, offsets, line) }), [offsets, text])
-  const goToLine = (line: number) => {
+  useEffect(() => {
+    const lifecycle = mounted.current
+    const owner = ++lifecycle.generation
+    return () => {
+      navigation.current?.abort()
+      cancelPrefetch()
+      window.cancelAnimationFrame(frame.current)
+      queueMicrotask(() => {
+        if (lifecycle.generation === owner) cache.dispose()
+      })
+    }
+  }, [cache, cancelPrefetch])
+
+  const schedulePrefetch = useCallback((chunk: DocumentTextWindow, direction: 1 | -1) => {
+    const next = chunk.chunk + direction
+    if (prefetch.current?.chunk === next) return
+    cancelPrefetch()
+    if (next < 0 || next >= chunk.chunks) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void fetchDocumentTextWindow(preview, cache, { mode: "chunk", number: next }, controller.signal, "prefetch").catch(() => undefined)
+    }, 120)
+    prefetch.current = { chunk: next, timer, controller }
+  }, [cache, cancelPrefetch, preview])
+
+  const visiblePosition = useCallback((exact = true): LinePosition | null => {
     const content = contentRef.current
-    if (!content) return
-    const textNode = plainRef.current?.firstChild
-    const target = textNode instanceof Text ? textOffsetRect(textNode, offsets[line - 1]) : markdownBlockAtLine(content, line)?.getBoundingClientRect()
-    setJumped(line)
-    content.focus({ preventScroll: true })
-    if (target) {
-      const toolbarHeight = toolbarRef.current?.getBoundingClientRect().height ?? 0
-      window.scrollBy({ top: target.top - toolbarHeight - 16, behavior: "instant" })
+    if (!content) return null
+    const top = readingViewportTop(toolbarRef.current)
+    for (const chunk of windows) {
+      const element = windowElement(content, chunk.chunk)
+      if (!element || chunk.lines === 0) continue
+      const box = element.getBoundingClientRect()
+      if (box.bottom <= top && chunk !== windows.at(-1)) continue
+      if (box.top > window.innerHeight) break
+      const line = sourceLineAt(element, chunk, top, plain, exact)
+      const offset = Math.max(0, Math.min(1, (top - box.top) / Math.max(1, box.height)))
+      return { kind: "line", line, chunk: chunk.chunk, offset }
     }
-  }
-  const jump = (line: number) => {
-    if (!sidebars) {
-      requestedLine.current = line
-      closeFocusRef.current = contentRef.current
-      setOpen(false)
-      return
+    return null
+  }, [plain, windows])
+
+  const saveVisible = useCallback(() => {
+    if (!restored.current) return null
+    const position = visiblePosition()
+    if (position) writeDocumentPosition(preview.bookId, preview.fileVersion, position)
+    return position
+  }, [preview.bookId, preview.fileVersion, visiblePosition])
+
+  const request = useCallback(async (target: DocumentTextTarget, move: WindowMove) => {
+    if (navigation.current && move !== "jump") return
+    navigation.current?.abort()
+    if (target.mode === "line" || prefetch.current?.chunk !== target.number) cancelPrefetch()
+    const controller = new AbortController()
+    navigation.current = controller
+    setPending(true)
+    setFailure(null)
+    try {
+      const result = await fetchDocumentTextWindow(preview, cache, target, controller.signal)
+      if (controller.signal.aborted) return
+      if (move === "jump") {
+        const line = target.mode === "line" ? target.number : result.firstLine
+        scrollPlan.current = { chunk: result.chunk, line, focus: true }
+        setJumped(line)
+        setOpened([result])
+      } else {
+        const visible = visiblePosition()
+        const content = contentRef.current
+        const anchor = visible && content ? windowElement(content, visible.chunk) : null
+        const existing = windows.filter(chunk => chunk.chunk !== result.chunk)
+        const next = move === "append" ? [...existing, result].slice(-retainedWindows) : [result, ...existing].slice(0, retainedWindows)
+        if (visible && !next.some(chunk => chunk.chunk === visible.chunk)) return
+        if (anchor && visible) scrollPlan.current = { chunk: visible.chunk, top: anchor.getBoundingClientRect().top }
+        setOpened(next)
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setFailure({ error, target, move })
+    } finally {
+      if (navigation.current === controller) {
+        navigation.current = null
+        setPending(false)
+      }
     }
-    if (!pinned) setOpen(false)
-    window.cancelAnimationFrame(frame.current)
-    frame.current = window.requestAnimationFrame(() => goToLine(line))
-  }
+  }, [cache, cancelPrefetch, preview, visiblePosition, windows])
+
+  useLayoutEffect(() => {
+    const content = contentRef.current
+    const first = windows[0]
+    if (!content || !first) return
+    const beginning = !restored.current
+    const plan = scrollPlan.current ?? (beginning && saved
+      ? { chunk: first.chunk, line: saved.line, offset: first.chunk === saved.chunk ? saved.offset : undefined }
+      : null)
+    const element = plan && windowElement(content, plan.chunk)
+    const chunk = plan && windows.find(item => item.chunk === plan.chunk)
+    if (plan && (!element || !chunk)) return
+    if (element && chunk && plan) {
+      if ("top" in plan) window.scrollBy({ top: element.getBoundingClientRect().top - plan.top, behavior: "instant" })
+      else {
+        if (plan.focus) content.focus({ preventScroll: true })
+        const box = element.getBoundingClientRect()
+        const destination = plan.offset !== undefined && (!plain || chunk.firstLine === chunk.lastLine)
+          ? box.top + plan.offset * box.height : sourceLineTop(element, chunk, plan.line, plain) ?? box.top
+        window.scrollBy({ top: destination - readingViewportTop(toolbarRef.current), behavior: "instant" })
+      }
+    }
+    restored.current = true
+    scrollPlan.current = null
+    lastScroll.current = window.scrollY
+    const current = saveVisible()
+    schedulePrefetch(windows.find(item => item.chunk === current?.chunk) ?? first, 1)
+  }, [plain, saved, saveVisible, schedulePrefetch, windows])
+
+  useEffect(() => {
+    if (!windows.length) return
+    const onScroll = () => {
+      window.cancelAnimationFrame(frame.current)
+      frame.current = window.requestAnimationFrame(() => {
+        const y = window.scrollY
+        if (y === lastScroll.current) return
+        const direction = y > lastScroll.current ? 1 : -1
+        lastScroll.current = y
+        const position = saveVisible()
+        const active = windows.find(chunk => chunk.chunk === position?.chunk)
+        if (active) schedulePrefetch(active, direction)
+        if (navigation.current || failure) return
+        const edge = direction > 0 ? windows.at(-1) : windows[0]
+        const content = contentRef.current
+        if (!edge || !content) return
+        const part = windowElement(content, edge.chunk)?.getBoundingClientRect()
+        if (!part) return
+        const next = edge.chunk + direction
+        const near = direction > 0 ? part.bottom <= window.innerHeight + 72 : part.top >= -72
+        if (near && next >= 0 && next < edge.chunks) void request({ mode: "chunk", number: next }, direction > 0 ? "append" : "prepend")
+      })
+    }
+    window.addEventListener("scroll", onScroll, { passive: true })
+    window.addEventListener("pagehide", saveVisible)
+    return () => {
+      window.removeEventListener("scroll", onScroll)
+      window.removeEventListener("pagehide", saveVisible)
+      window.cancelAnimationFrame(frame.current)
+    }
+  }, [failure, request, saveVisible, schedulePrefetch, windows])
+
+  const load = useCallback(async (line: number, signal: AbortSignal) => ({
+    kind: "text" as const, ...await fetchDocumentTextExcerpt(preview, line, signal),
+  }), [preview])
   const changeOpen = (next: boolean) => {
-    if (next) openPosition.current = currentLine()
+    if (next) openPosition.current = visiblePosition(false)?.line ?? null
     else {
       setPinned(false)
       if (sidebars) triggerRef.current?.focus({ preventScroll: true })
     }
     setOpen(next)
   }
+  const jump = (line: number) => {
+    if (!sidebars) {
+      deferredJump.current = line
+      closeFocusRef.current = contentRef.current
+      setOpen(false)
+      return
+    }
+    if (!pinned) setOpen(false)
+    void request({ mode: "line", number: line }, "jump")
+  }
+
+  if (initial.isError) return <QueryError title="无法打开文档内容" error={initial.error} onRetry={() => {
+    refresh()
+    void initial.refetch()
+  }} />
+  if (windows.length === 0) return <p role="status">正在打开文档…</p>
+  const first = windows[0]
+  const last = windows.at(-1) ?? first
 
   return (
     <div className="iread-document-preview__text" onKeyDown={event => {
@@ -136,19 +344,31 @@ export function DocumentTextReader({ preview, text }: { preview: TextPreview; te
           sidebar={sidebars ? "left" : undefined} pin={sidebars ? { pinned, onToggle: () => setPinned(value => !value) } : undefined}
           restoreFocusRef={triggerRef} closeFocusRef={closeFocusRef} onOpenChange={changeOpen}>
           <ScrollArea className="iread-reader-panel__scroll">
-            {open ? <ReadingRangePanel bookId={preview.bookId} version={preview.fileVersion} unit="line" total={offsets.length}
-              load={load} onJump={jump} getCurrentPosition={sidebars ? currentLine : () => openPosition.current} /> : null}
+            {open ? <ReadingRangePanel bookId={preview.bookId} version={preview.fileVersion} unit="line" total={first.lines}
+              load={load} onJump={jump} getCurrentPosition={sidebars ? () => visiblePosition(false)?.line ?? null : () => openPosition.current} /> : null}
           </ScrollArea>
         </ReaderPanelFrame>
         <div ref={contentRef} className="iread-document-preview__source" aria-label="文档正文" tabIndex={-1}
           data-document-source-line={jumped ?? undefined} onFocus={event => {
-            if (event.target !== event.currentTarget || requestedLine.current === null) return
-            const line = requestedLine.current
-            requestedLine.current = null
-            window.cancelAnimationFrame(frame.current)
-            frame.current = window.requestAnimationFrame(() => goToLine(line))
+            if (event.target !== event.currentTarget || deferredJump.current === null) return
+            const line = deferredJump.current
+            deferredJump.current = null
+            void request({ mode: "line", number: line }, "jump")
           }}>
-          {body}
+          {first.chunk > 0 ? <Button type="button" size="sm" variant="ghost" disabled={pending}
+            onClick={() => void request({ mode: "chunk", number: first.chunk - 1 }, "jump")}>上一段</Button> : null}
+          {windows.map(chunk => plain ? (
+            <pre key={chunk.chunk} data-document-window={chunk.chunk} className="iread-document-preview__plain">{chunk.content}</pre>
+          ) : (
+            // The versioned preview contains only server-filtered Markdown structure and escaped text.
+            <article key={chunk.chunk} data-document-window={chunk.chunk} className="iread-document-preview__markdown"
+              dangerouslySetInnerHTML={{ __html: chunk.content }} />
+          ))}
+          {pending ? <p role="status">正在读取文档…</p> : null}
+          {failure ? <QueryError title="无法读取这段内容" error={failure.error}
+            onRetry={() => void request(failure.target, failure.move)} /> : null}
+          {last.chunk + 1 < last.chunks ? <Button type="button" size="sm" variant="ghost" disabled={pending}
+            onClick={() => void request({ mode: "chunk", number: last.chunk + 1 }, "jump")}>下一段</Button> : null}
         </div>
       </div>
     </div>

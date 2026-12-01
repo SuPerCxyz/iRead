@@ -2,9 +2,12 @@ package httpapi
 
 import (
 	"net/http"
+	"net/url"
+	"strconv"
 	"time"
 
 	"iread/server/internal/library"
+	"iread/server/internal/reader/document"
 )
 
 func documentPreviewHeaders(w http.ResponseWriter) {
@@ -45,7 +48,34 @@ func (h *LibraryHandlers) getDocumentContent(w http.ResponseWriter, r *http.Requ
 		writeLibraryError(w, r, http.StatusNotFound, "not_found", "文档版本不存在", nil)
 		return
 	}
-	content, apiErr := h.service.OpenDocumentPreview(r.Context(), bookID, originalSHA, r.URL.Query().Get("previewVersion"))
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeLibraryError(w, r, http.StatusBadRequest, "invalid_request", "文档查询参数无效", nil)
+		return
+	}
+	for _, mode := range []string{"line", "chunk", "excerpt"} {
+		values, requested := query[mode]
+		if !requested {
+			continue
+		}
+		if r.Method != http.MethodGet || len(query) != 1 || len(values) != 1 {
+			writeLibraryError(w, r, http.StatusBadRequest, "invalid_request", "请选择一个文档窗口参数", nil)
+			return
+		}
+		number, err := strconv.Atoi(values[0])
+		if err != nil || number < 0 || number == 0 && mode != "chunk" {
+			writeLibraryError(w, r, http.StatusBadRequest, "invalid_request", "文档位置无效", nil)
+			return
+		}
+		data, apiErr := h.service.GetDocumentTextPart(r.Context(), bookID, originalSHA, document.TextTarget{Mode: mode, Number: number})
+		if apiErr != nil {
+			h.writeServiceError(w, r, apiErr)
+			return
+		}
+		writeLibraryData(w, http.StatusOK, data)
+		return
+	}
+	content, apiErr := h.service.OpenDocumentPreview(r.Context(), bookID, originalSHA, query.Get("previewVersion"))
 	if apiErr != nil {
 		h.writeServiceError(w, r, apiErr)
 		return

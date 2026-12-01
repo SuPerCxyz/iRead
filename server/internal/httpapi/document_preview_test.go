@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"mime"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"iread/server/internal/jobs"
 	"iread/server/internal/library"
@@ -27,6 +29,106 @@ import (
 type documentTestPreview struct {
 	library.DocumentPreview
 	ContentHref string `json:"contentHref"`
+}
+
+func TestDocumentTextWindows(t *testing.T) {
+	env, start := newRealIndexingTestEnv(t)
+	start()
+	read := func(href, parameter string) document.TextWindow {
+		t.Helper()
+		response := env.request(http.MethodGet, href+"?"+parameter, "", "")
+		var envelope struct{ Data document.TextWindow }
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &envelope) != nil || len(envelope.Data.Content) > 16<<10 {
+			t.Fatalf("window %s status=%d bytes=%d", parameter, response.Code, response.Body.Len())
+		}
+		return envelope.Data
+	}
+	t.Run("UTF-16 and long line", func(t *testing.T) {
+		plain := "前一行\r\na" + strings.Repeat("双语😀", 9000) + "\r\n远处行\r\n" + strings.Repeat("x", 4000) + "\r\n"
+		var encoded bytes.Buffer
+		encoded.Write([]byte{0xff, 0xfe})
+		if err := binary.Write(&encoded, binary.LittleEndian, utf16.Encode([]rune(plain))); err != nil {
+			t.Fatal(err)
+		}
+		upload := env.uploadReaderFile(t, "large.txt", encoded.Bytes())
+		waitIndexReady(t, env, *upload.TaskID, *upload.BookID)
+		preview := getTestDocumentPreview(t, env, *upload.BookID)
+		first := read(preview.ContentHref, "chunk=0")
+		far := read(preview.ContentHref, "line=3")
+		if first.Lines != 5 || first.Chunks < 3 || first.Content != "前一行\r\n" || !strings.Contains(far.Content, "远处行") || far.Chunk <= 1 {
+			t.Fatalf("window spans: first (%d,%d,%d), far (%d,%d,%d)", first.FirstLine, first.LastLine, first.Chunks, far.FirstLine, far.LastLine, far.Chunk)
+		}
+		second := read(preview.ContentHref, "line=2")
+		if second.FirstLine != 2 || second.LastLine != 2 || !strings.HasPrefix(second.Content, "a双语😀") {
+			t.Fatal("long line was not divided at a valid character boundary")
+		}
+		line := env.request(http.MethodGet, preview.ContentHref+"?excerpt=2", "", "")
+		var excerpt struct{ Data document.TextExcerpt }
+		wantExcerpt := "a" + strings.Repeat("双语😀", 399) + "双语"
+		if line.Code != http.StatusOK || json.Unmarshal(line.Body.Bytes(), &excerpt) != nil || !excerpt.Data.Clipped || excerpt.Data.Text != wantExcerpt {
+			t.Fatalf("excerpt status=%d bytes=%d", line.Code, line.Body.Len())
+		}
+		exact := env.request(http.MethodGet, preview.ContentHref+"?excerpt=4", "", "")
+		if exact.Code != http.StatusOK || json.Unmarshal(exact.Body.Bytes(), &excerpt) != nil || excerpt.Data.Clipped || len(excerpt.Data.Text) != 4000 {
+			t.Fatalf("a line exactly 4000 bytes before CRLF was incorrectly clipped")
+		}
+		empty := env.request(http.MethodGet, preview.ContentHref+"?excerpt=5", "", "")
+		if empty.Code != http.StatusOK || json.Unmarshal(empty.Body.Bytes(), &excerpt) != nil || excerpt.Data.Clipped || excerpt.Data.Text != "" {
+			t.Fatal("empty final line did not retain its original location")
+		}
+		indexPath := filepath.Join(env.root, "cache", document.CacheKind, preview.BookID, preview.FileVersion, strconv.FormatInt(preview.IndexVersion, 10), "text-v1", "index")
+		previousIndex, err := os.ReadFile(indexPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		badIndex := bytes.Clone(previousIndex)
+		binary.LittleEndian.PutUint32(badIndex[4:8], 1<<24)
+		if err := os.WriteFile(indexPath, badIndex, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if rebuilt := read(preview.ContentHref, "chunk=0"); rebuilt != first {
+			t.Fatal("same-size corrupted index did not rebuild to the original window")
+		}
+		assertDocumentAPIError(t, env.request(http.MethodGet, preview.ContentHref+"?line=100", "", ""), http.StatusBadRequest, "document_position_invalid")
+		assertDocumentAPIError(t, env.request(http.MethodGet, preview.ContentHref+"?line=1&chunk=0", "", ""), http.StatusBadRequest, "invalid_request")
+		anonymous := httptest.NewRecorder()
+		env.handler.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, preview.ContentHref+"?chunk=0", nil))
+		assertDocumentAPIError(t, anonymous, http.StatusUnauthorized, "unauthenticated")
+		stale := strings.Replace(preview.ContentHref, preview.FileVersion, strings.Repeat("f", 64), 1)
+		assertDocumentAPIError(t, env.request(http.MethodGet, stale+"?line=1", "", ""), http.StatusConflict, "file_version_conflict")
+		full := env.request(http.MethodGet, preview.ContentHref, "", "")
+		if full.Code != http.StatusOK || full.Body.String() != plain {
+			t.Fatal("the existing UTF-8 full preview changed")
+		}
+		assertDocumentDownload(t, env, *upload.BookID, "txt", preview.FileVersion, encoded.Bytes())
+	})
+	t.Run("Markdown structure and safety", func(t *testing.T) {
+		var source strings.Builder
+		source.WriteString("# Heading\n\n[reference][last] &nbsp; [unsafe](javascript:alert) ![image](https://example.test/image.png)\n\n| column |\n| --- |\n| value |\n\n<script>neverRun()</script>\n\n```text\n")
+		for index := range 500 {
+			source.WriteString("code-" + strconv.Itoa(index) + ": " + strings.Repeat("<>&世界", 12) + "\n")
+		}
+		source.WriteString("```\n\n[last]: https://example.test/authorized\n")
+		upload := env.uploadReaderFile(t, "large.markdown", []byte(source.String()))
+		waitIndexReady(t, env, *upload.TaskID, *upload.BookID)
+		preview := getTestDocumentPreview(t, env, *upload.BookID)
+		first := read(preview.ContentHref, "chunk=0")
+		far := read(preview.ContentHref, "line=341")
+		for _, expected := range []string{`<h1 data-source-first-line="1"`, `<table`, `<tr data-source-first-line="7"`, `href="https://example.test/authorized"`} {
+			if !strings.Contains(first.Content, expected) {
+				t.Errorf("initial window missing %s", expected)
+			}
+		}
+		for _, unsafe := range []string{"<img", "<script", "javascript:", "neverRun()"} {
+			if strings.Contains(first.Content, unsafe) {
+				t.Errorf("unsafe content escaped the preview boundary: %s", unsafe)
+			}
+		}
+		if far.Chunk == 0 || far.FirstLine > 341 || far.LastLine < 341 || !strings.Contains(far.Content, "<pre") ||
+			!strings.Contains(far.Content, "code-329:") || !strings.Contains(far.Content, "&lt;&gt;&amp;世界") {
+			t.Errorf("large code window did not contain expected source: chunk %d, lines %d–%d", far.Chunk, far.FirstLine, far.LastLine)
+		}
+	})
 }
 
 func getTestDocumentPreview(t *testing.T, env *testEnv, bookID string) documentTestPreview {

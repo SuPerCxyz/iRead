@@ -169,7 +169,7 @@ export function readerSurfaceColors(): ReaderSurfaceColors {
     background: cssVariable("--background"),
     textColor: cssVariable("--foreground"),
     linkColor: cssVariable("--primary"),
-    selectionColor: cssVariable("--muted"),
+    selectionColor: cssVariable("--iread-theme-selection") ?? cssVariable("--iread-epub-selection"),
     presets: Object.fromEntries(["paper", "white", "gray", "midnight", ...THEME_PALETTES].map(preset => [preset, {
       background: cssVariable(`--reader-${preset}-background`), textColor: cssVariable(`--reader-${preset}-text`),
       linkColor: cssVariable(`--reader-${preset}-link`), selectionColor: cssVariable(`--reader-${preset}-selection`),

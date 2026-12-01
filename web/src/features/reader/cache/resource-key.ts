@@ -13,6 +13,7 @@ export const RESOURCE_KINDS = [
   "pdf-range",
   "pdf-page",
   "comic-page",
+  "document-window",
 ] as const
 
 export type ResourceKind = (typeof RESOURCE_KINDS)[number]

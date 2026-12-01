@@ -205,6 +205,13 @@ export class ComicPageLoader {
     return released
   }
 
+  releaseLoadedPage(entry: LoadedComicPage): void {
+    const key = this.key(entry.page, entry.variant)
+    if (this.loaded.get(key) !== entry) return
+    URL.revokeObjectURL(entry.url)
+    this.loaded.delete(key)
+  }
+
   releasePage(page: number): void {
     for (const [key, entry] of this.loaded) {
       if (entry.page === page) {

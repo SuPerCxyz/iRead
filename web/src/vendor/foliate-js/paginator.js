@@ -981,7 +981,9 @@ export class Paginator extends HTMLElement {
         this.dispatchEvent(new CustomEvent('relocate', { detail }))
     }
     async #display(promise) {
-        const { index, src, anchor, onLoad, select } = await promise
+        const target = await promise
+        if (!target) return
+        const { index, src, anchor, onLoad, select } = target
         this.#index = index
         const hasFocus = this.#view?.document?.hasFocus()
         if (src) {
@@ -1025,9 +1027,11 @@ export class Paginator extends HTMLElement {
             await this.#display(Promise.resolve(this.sections[index].load())
                 .then(src => ({ index, src, anchor, onLoad, select }))
                 .catch(e => {
-                    console.warn(e)
-                    console.warn(new Error(`Failed to load section ${index}`))
-                    return {}
+                    if (e?.name !== 'AbortError') {
+                        console.warn(e)
+                        console.warn(new Error(`Failed to load section ${index}`))
+                    }
+                    return null
                 }))
         }
     }

@@ -2,6 +2,7 @@ import type { ReadingCoverageSample } from "../reading-tools"
 import type {
   ReaderCapabilities,
   ReaderEngineResult,
+  ReaderMountOptions,
   ReaderViewportMetrics,
 } from "../shell/engine"
 import type { BookFormat } from "@/features/library/types"
@@ -91,6 +92,7 @@ interface PageSlot {
   error: HTMLElement | null
   image: HTMLImageElement | null
   variant: ComicVariant | null
+  load: { variant: ComicVariant; promise: Promise<void> } | null
   renderKey: string | null
 }
 
@@ -115,6 +117,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
   private status: HTMLElement | null = null
   private slots = new Map<number, PageSlot>()
   private page = 1
+  private travelDirection: 1 | -1 = 1
   private lastLocation: ReaderLocation | null = null
   private lastEmittedKey = ""
   private listeners = new Set<(location: ReaderLocation) => void>()
@@ -352,6 +355,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     host: HTMLElement,
     manifest: ReaderManifest,
     signal: AbortSignal,
+    options?: ReaderMountOptions,
   ): Promise<void> {
     if (this.disposed) {
       throw new ComicReaderError("阅读引擎已释放，不能继续挂载。", false)
@@ -378,7 +382,8 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       cache: this.options.cache ?? null,
     })
     this.buildDom()
-    this.page = this.initialPage(manifest as ComicReaderManifest)
+    this.page = options?.fromStart ? 1 : this.initialPage(manifest, options?.initialLocation ?? this.initialLocation)
+    this.travelDirection = 1
     this.initialLocation = null
     this.lastLocation = null
     this.lastEmittedKey = ""
@@ -467,10 +472,11 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     }
     this.initialLocation = null
     if (this.settings.mode === "continuous" && this.continuousRendered) {
-      this.setCurrentPage(page)
       this.scrollToPage(page)
+      this.setCurrentPage(page)
       return { ok: true }
     }
+    this.travelDirection = page < this.page ? -1 : 1
     this.page = page
     await this.renderCurrent()
     return { ok: true }
@@ -497,10 +503,11 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       )
     }
     if (this.settings.mode === "continuous" && this.continuousRendered) {
-      this.setCurrentPage(target)
       this.scrollToPage(target)
+      this.setCurrentPage(target)
       return { ok: true }
     }
+    this.travelDirection = direction === "next" ? 1 : -1
     this.page = target
     await this.renderCurrent()
     return { ok: true }
@@ -624,6 +631,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     this.loader?.releasePage(target)
     const slot = this.slots.get(target)
     if (this.settings.mode === "continuous" && slot !== undefined) {
+      slot.load = null
       this.clearSlot(slot)
       await this.loadSlot(slot, this.renderGeneration)
       return { ok: true }
@@ -643,8 +651,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     )
   }
 
-  private initialPage(manifest: ComicReaderManifest): number {
-    const initial = this.initialLocation
+  private initialPage(manifest: ComicReaderManifest, initial: ReaderLocation | null): number {
     if (
       initial !== null &&
       initial.locatorType === "comic-page" &&
@@ -776,17 +783,21 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       this.clearSlot(slot)
     }
     this.slots.clear()
-    const loads: Promise<void>[] = []
     for (const page of pages) {
       const slot = this.createSlot(page, generation)
       spread.append(slot.element)
       this.slots.set(page, slot)
-      loads.push(this.loadSlot(slot, generation))
     }
     viewport.replaceChildren(spread)
     this.cancelFarInFlight()
-    this.prefetchNeighbors()
-    await Promise.all(loads)
+    const primary = this.slots.get(this.page)
+    if (primary) await this.loadSlot(primary, generation)
+    if (generation !== this.renderGeneration) return
+    await Promise.all(pages.flatMap(page => {
+      const slot = page !== this.page ? this.slots.get(page) : undefined
+      return slot ? [this.loadSlot(slot, generation)] : []
+    }))
+    if (generation === this.renderGeneration && primary?.image && primary.image.naturalWidth > 0) this.prefetchNeighbors()
   }
 
   private async renderContinuous(generation: number): Promise<void> {
@@ -809,11 +820,12 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     viewport.replaceChildren(container)
     this.continuousRendered = true
     this.updateCurrentMarker()
-    this.observeContinuous(container, generation)
-    await this.loadContinuousWindow(generation, true)
     if (this.page > 1) {
       this.scrollToPage(this.page)
     }
+    const opening = this.loadContinuousWindow(generation)
+    this.observeContinuous(container, generation)
+    await opening
   }
 
   private observeContinuous(container: HTMLElement, generation: number): void {
@@ -826,25 +838,28 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     }
     const observer = new IntersectionObserver(
       (entries) => {
-        if (generation !== this.renderGeneration) {
+        if (generation !== this.renderGeneration || !this.root) {
           return
         }
+        const viewport = this.root.getBoundingClientRect()
         for (const entry of entries) {
           const page = Number((entry.target as HTMLElement).dataset.page)
           const slot = this.slots.get(page)
           if (slot !== undefined) {
+            const rect = slot.element.getBoundingClientRect()
+            const near = entry.isIntersecting && rect.bottom > viewport.top && rect.top < viewport.bottom
             slot.element.setAttribute(
               "data-nearby",
-              entry.isIntersecting ? "true" : "false",
+              near ? "true" : "false",
             )
-            if (entry.isIntersecting && slot.image === null) {
+            if (near && slot.image === null) {
               void this.loadSlot(slot, generation)
             }
           }
         }
         this.releaseFarPages()
       },
-      { root: this.root, rootMargin: "100% 0px" },
+      { root: this.root },
     )
     this.scrollObserver = observer
     for (const slot of this.slots.values()) {
@@ -855,32 +870,12 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
 
   private async loadContinuousWindow(
     generation: number,
-    includeCurrent: boolean,
   ): Promise<void> {
-    const index = this.index
-    if (index === null) {
-      return
-    }
-    const candidates = new Set(
-      preloadCandidates(
-        this.page,
-        index.pageCount,
-        this.settings,
-        !this.isMobile(),
-      ),
-    )
-    if (includeCurrent) {
-      candidates.add(this.page)
-    }
+    const slot = this.slots.get(this.page)
+    if (!slot) return
     this.cancelFarInFlight()
-    const loads: Promise<void>[] = []
-    for (const page of candidates) {
-      const slot = this.slots.get(page)
-      if (slot !== undefined && slot.image === null) {
-        loads.push(this.loadSlot(slot, generation))
-      }
-    }
-    await Promise.all(loads)
+    await this.loadSlot(slot, generation)
+    if (generation === this.renderGeneration && slot.page === this.page && slot.image && slot.image.naturalWidth > 0) this.prefetchNeighbors()
   }
 
   private createSlot(page: number, generation: number): PageSlot {
@@ -897,6 +892,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       error: null,
       image: null,
       variant: null,
+      load: null,
       renderKey: null,
     }
   }
@@ -916,6 +912,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
   }
 
   private resetSlotToPending(slot: PageSlot): void {
+    slot.load = null
     this.clearSlot(slot)
     slot.variant = null
     slot.element.removeAttribute("data-variant")
@@ -981,72 +978,58 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       return
     }
     const variant = this.variantForPage(manifestPage)
-    if (slot.image !== null && slot.variant === variant) {
+    if (slot.load?.variant === variant) return slot.load.promise
+    if (slot.image !== null && slot.variant === variant && slot.image.naturalWidth > 0) {
+      slot.load = null
       const cache = this.options.cache
-      if (cache !== null && cache !== undefined) {
-        cache.scheduler.recordCacheHit(
-          comicPageKey(
-            cache.bookId,
-            cache.fileVersion,
-            String(slot.page),
-            variant,
-          ),
-          "L2",
-        )
-      }
+      cache?.scheduler.recordCacheHit(comicPageKey(cache.bookId, cache.fileVersion, String(slot.page), variant), "L2")
       return
     }
-    slot.variant = variant
-    try {
-      const loaded = await loader.load(
-        slot.page,
-        variant,
-        slot.page === this.page ? "critical" : "visible",
-      )
-      if (
-        generation !== this.renderGeneration ||
-        slot.element.dataset.generation !== String(generation) ||
-        !slot.element.isConnected
-      ) {
-        return
-      }
-      this.applyLoadedPage(slot, loaded, manifestPage)
-    } catch (error) {
-      if (isAbortError(error) || generation !== this.renderGeneration) {
-        return
-      }
-      if (
-        variant === "original" &&
-        error instanceof ComicPageError &&
-        error.code === "variant_unavailable"
-      ) {
-        this.setStatus(
-          `第 ${slot.page} 页不提供原始尺寸，已使用适屏图片。`,
-        )
+    const isCurrent = () => generation === this.renderGeneration &&
+      this.loader === loader &&
+      this.slots.get(slot.page) === slot &&
+      slot.load?.promise === task &&
+      slot.element.dataset.generation === String(generation) &&
+      slot.element.isConnected &&
+      this.variantForPage(manifestPage) === variant &&
+      this.keepPages().has(slot.page)
+    const task: Promise<void> = Promise.resolve().then(async () => {
+      if (!isCurrent()) return
+      const priority = slot.page === this.page ? "critical" : "visible"
+      let loaded: LoadedComicPage
+      try {
         try {
-          const fallback = await loader.load(slot.page, "screen")
-          if (generation !== this.renderGeneration) {
-            return
-          }
-          this.applyLoadedPage(slot, fallback, manifestPage)
-          return
-        } catch (fallbackError) {
-          if (
-            isAbortError(fallbackError) ||
-            generation !== this.renderGeneration
-          ) {
-            return
-          }
-          this.showSlotError(slot, describeError(fallbackError), true)
-          return
+          loaded = await loader.load(slot.page, variant, priority)
+        } catch (error) {
+          if (!isCurrent()) return
+          if (variant !== "original" || !(error instanceof ComicPageError) || error.code !== "variant_unavailable") throw error
+          loaded = await loader.load(slot.page, "screen", priority)
         }
+      } catch (error) {
+        if (!isAbortError(error) && isCurrent()) {
+          this.showSlotError(slot, describeError(error), error instanceof ComicPageError ? error.retryable : true)
+        }
+        return
       }
-      this.showSlotError(
-        slot,
-        describeError(error),
-        error instanceof ComicPageError ? error.retryable : true,
-      )
-    }
+      if (!isCurrent()) return
+      const image = this.createPageImage(slot.page, loaded)
+      try {
+        await image.decode()
+      } catch {
+        if (isCurrent()) {
+          loader.releaseLoadedPage(loaded)
+          this.showSlotError(slot, `第 ${slot.page} 页图片解码失败。`, true)
+        }
+        return
+      }
+      if (!isCurrent()) return
+      this.applyLoadedPage(slot, image, loaded.variant, manifestPage)
+      if (loaded.variant !== variant) this.setStatus(`第 ${slot.page} 页不提供原始尺寸，已使用适屏图片。`)
+    }).finally(() => {
+      if (slot.load?.promise === task) slot.load = null
+    })
+    slot.load = { variant, promise: task }
+    return task
   }
 
   private variantForPage(page: ComicPage): ComicVariant {
@@ -1067,32 +1050,25 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     return this.settings.fit === "original" ? "screen" : this.settings.fit
   }
 
-  private applyLoadedPage(
-    slot: PageSlot,
-    loaded: LoadedComicPage,
-    manifestPage: ComicPage,
-  ): void {
+  private createPageImage(page: number, loaded: LoadedComicPage): HTMLImageElement {
     const image = document.createElement("img")
     image.className = "iread-comic-reader__image"
-    image.alt = `第 ${slot.page} 页`
+    image.alt = `第 ${page} 页`
     image.draggable = false
     image.decoding = "async"
     image.loading = "eager"
     image.setAttribute("data-variant", loaded.variant)
     image.src = loaded.url
-    image.addEventListener("error", () => {
-      if (slot.image !== image || !slot.element.isConnected) {
-        return
-      }
-      this.loader?.releasePage(slot.page)
-      this.showSlotError(slot, `第 ${slot.page} 页图片解码失败。`, true)
-    })
-    this.applyImageBox(image, manifestPage, loaded.variant)
+    return image
+  }
+
+  private applyLoadedPage(slot: PageSlot, image: HTMLImageElement, variant: ComicVariant, manifestPage: ComicPage): void {
+    this.applyImageBox(image, manifestPage, variant)
     this.clearSlot(slot)
     slot.image = image
-    slot.variant = loaded.variant
+    slot.variant = variant
     slot.element.setAttribute("data-state", "ready")
-    slot.element.setAttribute("data-variant", loaded.variant)
+    slot.element.setAttribute("data-variant", variant)
     slot.element.append(image)
     this.registerRenderedPage(
       slot,
@@ -1286,28 +1262,21 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
         }
       }
     }
-    const keepOriginal = (page: number): boolean =>
-      page === this.page || this.slots.get(page)?.variant === "original"
+    const keepOriginal = (page: number): boolean => page === this.page
     loader.releaseOutside((page, variant) =>
       variant === "screen" ? keep.has(page) : keepOriginal(page),
     )
-    loader.cancelOutside((page, variant) =>
-      variant === "screen" ? keep.has(page) : keepOriginal(page),
-    )
+    this.cancelFarInFlight(keep)
   }
 
-  private cancelFarInFlight(): void {
-    const index = this.index
+  private cancelFarInFlight(keep = this.keepPages()): void {
     const loader = this.loader
-    if (index === null || loader === null) {
-      return
+    if (loader === null) return
+    const required = (page: number, variant: ComicVariant) => variant === "screen" ? keep.has(page) : page === this.page
+    for (const slot of this.slots.values()) {
+      if (slot.load && !required(slot.page, slot.load.variant)) slot.load = null
     }
-    const keep = this.keepPages()
-    const keepOriginal = (page: number): boolean =>
-      page === this.page || this.slots.get(page)?.variant === "original"
-    loader.cancelOutside((page, variant) =>
-      variant === "screen" ? keep.has(page) : keepOriginal(page),
-    )
+    loader.cancelOutside(required)
   }
 
   /** 屏幕内页 + 前后预取窗口 + 上一页；original 变体只保留当前页。 */
@@ -1322,6 +1291,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
         index.pageCount,
         this.settings,
         !this.isMobile(),
+        this.travelDirection,
       ),
     )
     keep.add(this.page)
@@ -1370,6 +1340,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       index.pageCount,
       this.settings,
       !this.isMobile(),
+      this.travelDirection,
     )) {
       if (visible.has(page) || index.pageAt(page) === null) {
         continue
@@ -1413,6 +1384,12 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     const slot = this.slots.get(page)
     if (slot === undefined) {
       return
+    }
+    if (this.settings.mode === "continuous") {
+      for (const previous of this.slots.values()) {
+        previous.element.removeAttribute("data-nearby")
+        previous.element.removeAttribute("data-visible")
+      }
     }
     // 程序化滚动期间的异步 scroll 事件可能带着旧布局；先让目标页稳定下来，
     // 避免把用户刚跳到的页又“读”回中间页。
@@ -1477,6 +1454,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     }
     const previous = this.page
     this.page = normalized
+    this.travelDirection = normalized < previous ? -1 : 1
     this.updateCurrentMarker()
     this.emitLocation()
     if (this.settings.mode === "continuous") {
@@ -1485,55 +1463,18 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       if (this.settings.fit === "original") {
         this.refreshOriginalForPageChange(previous)
       }
-      void this.loadContinuousWindow(this.renderGeneration, false)
+      void this.loadContinuousWindow(this.renderGeneration)
       this.releaseFarPages()
     }
   }
 
   private refreshOriginalForPageChange(previous: number): void {
-    const index = this.index
-    const loader = this.loader
-    if (index === null || loader === null) {
-      return
-    }
-    const previousPage = index.pageAt(previous)
     const previousSlot = this.slots.get(previous)
-    if (
-      previousPage !== null &&
-      previousSlot !== undefined &&
-      previousSlot.variant === "original"
-    ) {
-      void loader
-        .load(previous, "screen")
-        .then((loaded) => {
-          if (
-            previousSlot.element.isConnected &&
-            previousSlot.variant === "original"
-          ) {
-            this.applyLoadedPage(previousSlot, loaded, previousPage)
-          }
-        })
-        .catch(() => {
-          // 降级屏幕图失败时保留原错误/占位，不伪造页面。
-        })
-    }
-    const currentPage = index.pageAt(this.page)
-    const currentSlot = this.slots.get(this.page)
-    if (currentPage !== null && currentSlot !== undefined) {
-      const variant = this.variantForPage(currentPage)
-      if (variant === currentSlot.variant && currentSlot.image !== null) {
-        return
-      }
-      void loader
-        .load(this.page, variant)
-        .then((loaded) => {
-          if (currentSlot.element.isConnected) {
-            this.applyLoadedPage(currentSlot, loaded, currentPage)
-          }
-        })
-        .catch(() => {
-          // 局部加载失败由重试按钮处理。
-        })
+    if (!previousSlot) return
+    const requestedOriginal = previousSlot.load?.variant === "original"
+    if (requestedOriginal) previousSlot.load = null
+    if ((requestedOriginal || previousSlot.variant === "original") && this.keepPages().has(previous)) {
+      void this.loadSlot(previousSlot, this.renderGeneration)
     }
   }
 

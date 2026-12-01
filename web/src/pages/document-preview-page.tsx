@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { bookDownloadUrl, fetchBookDetail } from "@/features/library/api"
 import { DocumentPreviewProblem } from "@/features/library/components/document-preview-problem"
 import { QueryError } from "@/features/library/components/query-error"
-import { documentPreviewQuery, fetchDocumentText, type OfficePreview, type TextPreview } from "@/features/library/document-preview"
+import { documentPreviewQuery, type OfficePreview } from "@/features/library/document-preview"
 import { useLoginOnAuthError } from "@/features/library/hooks"
 import { libraryQueryKeys } from "@/features/library/query-keys"
 import { FORMAT_LABELS, isDocumentFormat } from "@/features/library/types"
@@ -31,24 +31,6 @@ function pdfManifest(preview: OfficePreview): PdfReaderManifest {
       etag: `"${preview.previewVersion}"`,
     },
   }
-}
-
-function DocumentText({ preview, refresh }: { preview: TextPreview; refresh: () => void }) {
-  const text = useQuery({
-    queryKey: [...libraryQueryKeys.book(preview.bookId), "document-text", preview.fileVersion],
-    queryFn: ({ signal }) => fetchDocumentText(preview, signal),
-    networkMode: "always",
-    retry: false,
-    gcTime: 0,
-  })
-  useLoginOnAuthError(text.error)
-
-  if (text.isError) return <QueryError title="无法打开文档内容" error={text.error} onRetry={() => {
-    refresh()
-    void text.refetch()
-  }} />
-  if (text.data === undefined) return <p role="status">正在打开文档…</p>
-  return <DocumentTextReader key={`${preview.bookId}:${preview.fileVersion}`} preview={preview} text={text.data} />
 }
 
 export function DocumentPreviewPage() {
@@ -90,7 +72,7 @@ export function DocumentPreviewPage() {
             : <p role="status">正在加载书籍…</p>
         ) : !isDocumentFormat(book.format) ? <p>这本书没有文档预览。</p>
           : preview.isError ? <DocumentPreviewProblem bookId={id} error={preview.error} refresh={refreshPreview} />
-          : preview.data && preview.data.kind !== "pdf" ? <DocumentText preview={preview.data} refresh={refreshPreview} />
+          : preview.data && preview.data.kind !== "pdf" ? <DocumentTextReader key={`${preview.data.bookId}:${preview.data.fileVersion}`} preview={preview.data} refresh={refreshPreview} />
           : <p role="status">正在打开文档…</p>}
       </div>
     </main>

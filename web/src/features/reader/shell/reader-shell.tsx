@@ -17,6 +17,7 @@ import { useReturnNavigation } from "@/app/use-return-navigation"
 import { useAppearance } from "@/features/appearance/context"
 import { useLoginOnAuthError } from "@/features/library/hooks"
 import { fetchBookDetail } from "@/features/library/api"
+import { readDocumentPosition, writeDocumentPosition } from "@/features/library/document-position"
 import { describeApiError } from "@/features/library/errors"
 import type { BookDetail } from "@/features/library/types"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -429,13 +430,13 @@ export function ReaderShell({ bookId, preview = false, documentPreview, offlineB
   const isDocumentPreview = documentPreview !== undefined
   const cacheRuntime = useMemo<ReaderCacheRuntime | null>(
     () =>
-      activeFileVersion === null || isDocumentPreview
+      activeFileVersion === null
         ? null
         : createReaderCacheRuntime({
             bookId,
             fileVersion: activeFileVersion,
           }),
-    [activeFileVersion, bookId, isDocumentPreview],
+    [activeFileVersion, bookId],
   )
   const handlePdfOpenStateChange = useCallback(
     (state: "loading" | "ready" | "error", detail: { pageCount: number }) => {
@@ -722,17 +723,21 @@ export function ReaderShell({ bookId, preview = false, documentPreview, offlineB
             ? initialPdfViewRef.current
             : undefined
         const saved = openingFromStart.current ? null : progressLocationRef.current
-        const initialAnchor = manifest.format === "pdf" && saved?.locatorType === "pdf-page"
-          ? { page: saved.locatorPayload.page, pageOffset: saved.locatorPayload.pageOffset }
-          : undefined
+        const localDocument = isDocumentPreview ? readDocumentPosition(manifest.bookId, manifest.fileVersion) : null
+        const initialAnchor = localDocument?.kind === "page"
+          ? { page: localDocument.page, pageOffset: localDocument.offset }
+          : manifest.format === "pdf" && saved?.locatorType === "pdf-page"
+            ? { page: saved.locatorPayload.page, pageOffset: saved.locatorPayload.pageOffset }
+            : undefined
         await engine.mount(host, manifest, controller.signal, {
           initialAnchor,
+          initialLocation: saved ?? undefined,
           initialView: pdfInitialView,
           fromStart: openingFromStart.current,
         })
-        if (active && !controller.signal.aborted && initialAnchor && isPdfReaderEngine(engine)) {
-          const actual = engine.getLocation()
-          if (actual?.locatorType === "pdf-page" && actual.locatorPayload.page === initialAnchor.page) {
+        if (active && !controller.signal.aborted) {
+          const actual = engine.getLocation?.()
+          if (!isPdfReaderEngine(engine) || initialAnchor && actual?.locatorType === "pdf-page" && actual.locatorPayload.page === initialAnchor.page) {
             setInitialRestoreDone(true)
           }
         }
@@ -776,6 +781,7 @@ export function ReaderShell({ bookId, preview = false, documentPreview, offlineB
     engine,
     engineMountNonce,
     initialSettingsReady,
+    isDocumentPreview,
     manifest,
     progressLoading,
   ])
@@ -842,6 +848,11 @@ export function ReaderShell({ bookId, preview = false, documentPreview, offlineB
       const actual = progress.restartRevision && isEpubReaderEngine(engine)
         ? engine.getRestartPosition() ?? next : next
       setSessionLocation(actual)
+      if (isDocumentPreview && activeFileVersion && actual.locatorType === "pdf-page") {
+        writeDocumentPosition(bookId, activeFileVersion, {
+          kind: "page", page: actual.locatorPayload.page, offset: actual.locatorPayload.pageOffset,
+        })
+      }
       if (!restartPending) {
         rememberLatestLocation(actual)
         recordProgressLocation(actual)
@@ -872,8 +883,11 @@ export function ReaderShell({ bookId, preview = false, documentPreview, offlineB
       })
     })
   }, [
+    activeFileVersion,
+    bookId,
     engine,
     initialRestoreDone,
+    isDocumentPreview,
     manifest,
     recordProgressLocation,
     rememberLatestLocation,
@@ -906,7 +920,7 @@ export function ReaderShell({ bookId, preview = false, documentPreview, offlineB
           : {
               message,
               retryable: true,
-              index: epubLocationSection(engine.getLocation()),
+              index: engine.getFailedChapterIndex(),
             },
       )
       // 引擎的章节错误层属于格式内部 UI；共享 Shell 已有统一的局部重试条，
@@ -980,33 +994,35 @@ export function ReaderShell({ bookId, preview = false, documentPreview, offlineB
   ])
 
   useEffect(() => {
-    if (!engineReady || !isPdfReaderEngine(engine) || manifest?.format !== "pdf") {
-      return
-    }
-    let active = true
-    void engine
-      .getOutline()
-      .then((entries) => {
-        if (!active) {
-          return
-        }
-        setPdfOutline(entries)
-      })
-      .catch((error: unknown) => {
-        if (!active) {
-          return
-        }
+    if (!engineReady || !isPdfReaderEngine(engine) || manifest?.format !== "pdf" || pdfOutline !== null) return
+    const controller = new AbortController()
+    const requested = tocOpen || Boolean(chapterId)
+    let timer: number | undefined
+    let started = false
+    const readOutline = () => {
+      if (started) return
+      started = true
+      void engine.getOutline({ signal: controller.signal }).then(entries => {
+        if (!controller.signal.aborted) setPdfOutline(entries)
+      }).catch((error: unknown) => {
+        if (controller.signal.aborted) return
         setPdfOutline([])
-        setPdfOutlineError(
-          error instanceof Error && error.message.length > 0
-            ? `无法读取 PDF 内置目录：${error.message}`
-            : "无法读取 PDF 内置目录。",
-        )
+        setPdfOutlineError(error instanceof Error && error.message.length > 0
+          ? `无法读取 PDF 内置目录：${error.message}` : "无法读取 PDF 内置目录。")
       })
-    return () => {
-      active = false
     }
-  }, [engine, engineReady, manifest])
+    const deferOutline = () => {
+      if (timer === undefined) timer = window.setTimeout(readOutline, 0)
+    }
+    const unsubscribe = requested ? undefined : engine.subscribeCanvasReady(deferOutline)
+    if (requested) readOutline()
+    else if (engine.hasCurrentCanvas()) deferOutline()
+    return () => {
+      window.clearTimeout(timer)
+      unsubscribe?.()
+      controller.abort()
+    }
+  }, [chapterId, engine, engineReady, manifest, pdfOutline, tocOpen])
 
   useEffect(() => {
     if (!engineReady || !isPdfReaderEngine(engine)) {
@@ -1783,7 +1799,7 @@ export function ReaderShell({ bookId, preview = false, documentPreview, offlineB
             setChapterFailure({
               message: result.reason,
               retryable: true,
-              index: epubLocationSection(location),
+              index: engine.getFailedChapterIndex() ?? epubLocationSection(location),
             })
           } else {
             setNotice(result.reason)

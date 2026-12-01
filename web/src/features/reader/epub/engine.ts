@@ -31,7 +31,6 @@ import {
 } from "./chapter"
 import {
   anchorForPayload,
-  chapterProgressFromFractions,
   locationFromRelocate,
   relocateProgressFraction,
   resolvePayloadIndex,
@@ -215,6 +214,8 @@ export class EpubEngine implements EpubReaderEngine {
   private zoomGuardUntil = 0
   private navigationQueue: Promise<void> = Promise.resolve()
   private navigationEpoch = 0
+  private navigationAbort: AbortController | null = null
+  private renderingEpoch: number | null = null
   private viewportNavigation: Promise<unknown> | null = null
   private reflowTimer: number | null = null
   private reflowGeneration = 0
@@ -231,8 +232,13 @@ export class EpubEngine implements EpubReaderEngine {
   private hostWheelListener: ((event: WheelEvent) => void) | null = null
   private readonly cache: ReaderCacheRuntime | null
   private readonly fetchImpl: typeof fetch
+  private prefetchReady = false
   private prefetchIndex = -1
-  private prefetchNextIndex = -1
+  private prefetchDirection = 1
+  private prefetchKey: string | null = null
+  private prefetchTimer: number | undefined
+  private prefetchAbort: AbortController | null = null
+  private failedInitialLocation: ReaderLocation | null = null
 
   constructor(options?: EpubReaderEngineOptions) {
     this.settings = defaultSettings(options?.settings)
@@ -485,6 +491,7 @@ export class EpubEngine implements EpubReaderEngine {
     }
     const selectionChanged = () => {
       if (doc !== this.currentContentDocument()) return
+      if (doc.getSelection()?.isCollapsed === false) this.cancelReflowRestore()
       const selection = this.getSelection()
       for (const listener of this.selectionListeners) listener(selection)
     }
@@ -518,7 +525,14 @@ export class EpubEngine implements EpubReaderEngine {
         ) != null
       )
     }
+    const selectionStart = (event: Event) => {
+      const target = targetElement(event)
+      if (event.isTrusted && target && doc.body.contains(target) && !interactiveTarget(event)) {
+        this.cancelReflowRestore()
+      }
+    }
     const pointerDown = (event: PointerEvent) => {
+      if (event.isPrimary && event.button === 0) selectionStart(event)
       this.pointerCount += 1
       const selection = doc.getSelection()
       if (
@@ -600,6 +614,7 @@ export class EpubEngine implements EpubReaderEngine {
     }
     const cleanup = () => {
       doc.removeEventListener("selectionchange", selectionChanged)
+      doc.removeEventListener("selectstart", selectionStart, true)
       doc.removeEventListener("keydown", keydown)
       doc.removeEventListener("wheel", wheel, { capture: true })
       doc.removeEventListener("pointerdown", pointer)
@@ -618,6 +633,7 @@ export class EpubEngine implements EpubReaderEngine {
       this.contentDocuments.delete(doc)
     }
     this.contentDocuments.set(doc, { index, cleanup })
+    doc.addEventListener("selectstart", selectionStart, true)
     doc.addEventListener("keydown", keydown)
     // 滚轮在 iframe 内部不冒泡到父文档，必须在内容文档里监听；
     // 非 passive 才能在分页模式阻止浏览器默认的链接式滚动。
@@ -819,32 +835,28 @@ export class EpubEngine implements EpubReaderEngine {
       this.guardRenderer(view)
       this.applyViewAttributes()
       this.applyReaderStyles()
-      const initial = this.initialLocation
+      const initial = options?.initialLocation ?? this.initialLocation
       if (options?.fromStart) {
         const spine = manifest.formatData.spine
         const first = spine.find(section => section.linear) ?? spine[0]
         if (first) await view.goTo(first.index)
+      } else if (initial?.locatorType === "epub-cfi" || initial?.locatorType === "epub-anchor") {
+        const result = await this.restore(initial)
+        if (!result.ok) {
+          this.failedInitialLocation = initial
+          if (this.currentIndex() < 0 && !signal.aborted) await view.init({ showTextStart: true })
+          this.showOverlay(result.reason)
+        }
       } else {
-        await view.init({
-          lastLocation:
-            initial !== null && initial.locatorType === "epub-cfi"
-              ? initial.locatorPayload.cfi
-              : undefined,
-          showTextStart: initial === null,
-        })
+        await view.init({ showTextStart: true })
       }
       if (signal.aborted) {
         throw abortError()
       }
-      if (!options?.fromStart && initial !== null) {
-        const result = await this.restore(initial)
-        if (!result.ok) {
-          this.showOverlay(result.reason)
-        }
-      }
       this.applyViewAttributes()
       this.applyReaderStyles()
-      this.prefetchAdjacent(this.currentIndex(), 0)
+      this.prefetchReady = true
+      this.prefetchAdjacent(this.currentIndex())
     } catch (error) {
       if (isAbortError(error) || signal.aborted) {
         this.unmount()
@@ -867,6 +879,9 @@ export class EpubEngine implements EpubReaderEngine {
       state.abort.abort()
     }
     this.chapterLoads.clear()
+    this.navigationAbort?.abort()
+    this.navigationAbort = null
+    this.renderingEpoch = null
     const view = this.view
     this.view = null
     if (view !== null) {
@@ -906,8 +921,11 @@ export class EpubEngine implements EpubReaderEngine {
     this.scrollWheelLastAt = 0
     this.chapterErrors.clear()
     this.coverageCache = null
+    this.prefetchReady = false
     this.prefetchIndex = -1
-    this.prefetchNextIndex = -1
+    this.prefetchDirection = 1
+    this.cancelChapterPrefetch()
+    this.failedInitialLocation = null
   }
 
   dispose(): void {
@@ -926,7 +944,7 @@ export class EpubEngine implements EpubReaderEngine {
     // 新的导航优先于尚未执行的重排恢复，避免迟到的 restore 覆盖新位置。
     this.cancelReflowRestore()
     this.zoomGuardUntil = 0
-    return this.enqueueNavigation(async (epoch) => {
+    return this.enqueueNavigation(async (epoch, signal) => {
       if (epoch !== this.navigationEpoch) {
         return fail("位置已被新的导航取代。", true)
       }
@@ -949,11 +967,11 @@ export class EpubEngine implements EpubReaderEngine {
             ? this.currentContentDocument() : null
           try {
             doc ??= await readChapterText({ manifest, resources, index: resolved.index,
-              publisherCssMode: this.settings.publisherCSSMode, signal: mountAbort.signal })
+              publisherCssMode: this.settings.publisherCSSMode, signal })
           } catch (error) {
             return fail(describeError(error), !isAbortError(error))
           }
-          if (epoch !== this.navigationEpoch || mountAbort.signal.aborted) return fail("位置已被新的导航取代。", false)
+          if (signal.aborted) return fail("位置已被新的导航取代。", false)
           try {
             if (normalizeAnnotationQuote(resolved.anchor(doc).toString()) !== normalizeAnnotationQuote(annotationQuote)) {
               return fail("该选区已无法定位到原文。", false)
@@ -965,6 +983,7 @@ export class EpubEngine implements EpubReaderEngine {
         if (resolved !== null) {
           const previousDocument = this.currentContentDocument()
           const moved = await view.goTo(location.locatorPayload.cfi)
+          if (epoch !== this.navigationEpoch) return fail("位置已被新的导航取代。", false)
           // foliate 在 load 事件里写入样式时，renderer 尚未切换 #view，
           // 样式会落到旧文档；只有章节文档真的换了才重新注入，避免
           // 同章跳转触发无谓的 expand/reflow。
@@ -989,7 +1008,7 @@ export class EpubEngine implements EpubReaderEngine {
       }
       if (location.locatorType === "epub-anchor") {
         if (requireChapterAnchor) {
-          const verified = await this.verifyChapterTarget(location)
+          const verified = await this.verifyChapterTarget(location, signal)
           if (!verified.ok) return verified
           if (epoch !== this.navigationEpoch) return fail("位置已被新的导航取代。", false)
         }
@@ -1021,7 +1040,7 @@ export class EpubEngine implements EpubReaderEngine {
     return this.restore(location, undefined, true)
   }
 
-  async verifyChapterTarget(location: ReaderLocation): Promise<ReaderEngineResult> {
+  async verifyChapterTarget(location: ReaderLocation, navigationSignal?: AbortSignal): Promise<ReaderEngineResult> {
     const { manifest, resources, mountAbort, book } = this
     if (!manifest || !resources || !mountAbort || !book) return fail("阅读引擎尚未就绪。", true)
     if (location.locatorType !== "epub-anchor") return fail("收藏章节已无法定位。", false)
@@ -1029,10 +1048,11 @@ export class EpubEngine implements EpubReaderEngine {
     if (index < 0) return fail("收藏章节已无法定位。", false)
     const anchor = location.locatorPayload.anchorId
     if (!anchor) return { ok: true }
+    const signal = navigationSignal ?? mountAbort.signal
     try {
       const doc = (index === this.currentIndex() && !this.chapterErrors.has(index) ? this.currentContentDocument() : null) ??
-        await readChapterText({ manifest, resources, index, publisherCssMode: this.settings.publisherCSSMode, signal: mountAbort.signal })
-      if (mountAbort.signal.aborted) return fail("位置已被新的导航取代。", false)
+        await readChapterText({ manifest, resources, index, publisherCssMode: this.settings.publisherCSSMode, signal })
+      if (signal.aborted) return fail("位置已被新的导航取代。", false)
       return chapterFragment(doc, anchor) ? { ok: true } : fail("收藏章节已无法定位。", false)
     } catch (error) {
       return fail(describeError(error), !isAbortError(error))
@@ -1049,21 +1069,17 @@ export class EpubEngine implements EpubReaderEngine {
     if (view === null) {
       return fail("阅读引擎尚未就绪。", true)
     }
-    try {
-      const previousDocument = this.currentContentDocument()
-      await this.trackViewportNavigation(direction === "next" ? view.next() : view.prev())
-      // 翻到新章节时 foliate 会重建 iframe；load 阶段写入的样式落在旧文档，
-      // 章节文档变化后对新的当前文档再应用一次。页内翻页不触发重排。
-      if (this.currentContentDocument() !== previousDocument) {
-        this.applyReaderStyles()
+    return this.enqueueNavigation(async () => {
+      try {
+        const previousDocument = this.currentContentDocument()
+        await (direction === "next" ? view.next() : view.prev())
+        if (this.currentContentDocument() !== previousDocument) this.applyReaderStyles()
+        const index = this.getFailedChapterIndex()
+        return index === null ? { ok: true } : fail(this.chapterErrors.get(index) ?? "本章节未能加载，请重试。", true)
+      } catch (error) {
+        return fail(isAbortError(error) ? "翻页已取消。" : describeError(error), true)
       }
-      return { ok: true }
-    } catch (error) {
-      if (isAbortError(error)) {
-        return fail("翻页已取消。", true)
-      }
-      return fail(describeError(error), true)
-    }
+    })
   }
 
   subscribeLocation(listener: (location: ReaderLocation) => void): () => void {
@@ -1327,11 +1343,11 @@ export class EpubEngine implements EpubReaderEngine {
     this.applyZoomTransform()
     const generation = this.cancelReflowRestore()
     const schedule = (target: ReaderLocation | null) => {
-      if (this.reflowGeneration !== generation) return
+      if (this.reflowGeneration !== generation || this.hasActiveContentSelection()) return
       this.reflowTimer = window.setTimeout(() => {
         this.reflowTimer = null
         const view = this.view
-        if (view === null) return
+        if (view === null || this.hasActiveContentSelection()) return
         try {
           view.renderer.render()
         } catch {
@@ -1382,13 +1398,25 @@ export class EpubEngine implements EpubReaderEngine {
   }
 
   private enqueueNavigation(
-    operation: (epoch: number) => Promise<ReaderEngineResult>,
+    operation: (epoch: number, signal: AbortSignal) => Promise<ReaderEngineResult>,
   ): Promise<ReaderEngineResult> {
     const epoch = ++this.navigationEpoch
-    const run = this.navigationQueue.then(
-      () => operation(epoch),
-      () => operation(epoch),
-    )
+    this.navigationAbort?.abort()
+    const controller = new AbortController()
+    this.navigationAbort = controller
+    for (const index of this.chapterLoads.keys()) this.abortChapter(index)
+    const run = Promise.allSettled([this.navigationQueue, this.viewportNavigation])
+      .then(async () => {
+        if (controller.signal.aborted) return fail("位置已被新的导航取代。", false)
+        this.renderingEpoch = epoch
+        try {
+          const result = await operation(epoch, controller.signal)
+          return controller.signal.aborted ? fail("位置已被新的导航取代。", false) : result
+        } finally {
+          this.renderingEpoch = null
+          if (this.navigationAbort === controller) this.navigationAbort = null
+        }
+      })
     this.navigationQueue = run.then(
       () => undefined,
       () => undefined,
@@ -1446,9 +1474,12 @@ export class EpubEngine implements EpubReaderEngine {
     const frame = doc?.defaultView?.frameElement
     const selection = doc?.getSelection()
     if (!doc || !frame || !selection?.rangeCount || selection.isCollapsed || this.chapterErrors.has(index)) return null
-    const range = selection.getRangeAt(0)
-    if (!doc.body.contains(range.startContainer) || !doc.body.contains(range.endContainer)) return null
-    const quote = selection.toString()
+    const original = selection.getRangeAt(0)
+    if (!doc.body.contains(original.startContainer) || !doc.body.contains(original.endContainer)) return null
+    const map = epubTextMap(doc)
+    const range = map.range(map.offset(original.startContainer, original.startOffset), map.offset(original.endContainer, original.endOffset))
+    if (range === null) return null
+    const quote = range.toString()
     if (!quote.trim()) return null
     const location = this.locationForRange(index, range)
     if (location?.locatorType !== "epub-cfi") return null
@@ -1692,6 +1723,12 @@ export class EpubEngine implements EpubReaderEngine {
       const fallback = createErrorChapter("阅读引擎尚未挂载。")
       return fallback.objectUrl
     }
+    if (this.prefetchReady && index !== this.prefetchIndex) {
+      const section = manifest.formatData.spine[index]
+      const entry = section && resources.bySpineItem(section)
+      const key = entry ? resourceKeyId(epubResourceKey(manifest.bookId, manifest.fileVersion, entry.resourceId, entry.href)) : null
+      if (key !== this.prefetchKey) this.cancelChapterPrefetch()
+    }
     const token = (this.chapterTokens.get(index) ?? 0) + 1
     this.chapterTokens.set(index, token)
     this.abortChapter(index)
@@ -1703,14 +1740,26 @@ export class EpubEngine implements EpubReaderEngine {
         this.chapterLoads.delete(otherIndex)
       }
     }
+    let onAbort: () => void = () => undefined
+    const cancelled = new Promise<never>((_, reject) => {
+      onAbort = () => reject(abortError())
+      controller.signal.addEventListener("abort", onAbort, { once: true })
+    })
     try {
-      const built = await buildChapter({
+      const building = buildChapter({
         manifest,
         resources,
         index,
         publisherCssMode: this.settings.publisherCSSMode,
         signal: controller.signal,
+      }).then(built => {
+        if (controller.signal.aborted) {
+          this.releaseBuilt(built)
+          throw abortError()
+        }
+        return built
       })
+      const built = await Promise.race([building, cancelled])
       if (
         controller.signal.aborted ||
         token !== this.chapterTokens.get(index)
@@ -1729,8 +1778,8 @@ export class EpubEngine implements EpubReaderEngine {
       }
       return built.objectUrl
     } catch (error) {
-      if (isAbortError(error)) {
-        throw error
+      if (controller.signal.aborted || isAbortError(error)) {
+        throw abortError()
       }
       const message = describeError(error)
       this.chapterErrors.set(index, message)
@@ -1743,6 +1792,7 @@ export class EpubEngine implements EpubReaderEngine {
       this.builtChapters.set(index, fallback)
       return fallback.objectUrl
     } finally {
+      controller.signal.removeEventListener("abort", onAbort)
       const state = this.chapterLoads.get(index)
       if (state?.token === token) {
         this.chapterLoads.delete(index)
@@ -1776,53 +1826,34 @@ export class EpubEngine implements EpubReaderEngine {
     }
   }
 
-  /**
-   * 当前可见章节由 buildChapter 以 critical 请求；上一章立即预取，下一章在
-   * 章节后段（>=80%）再预取，避免打开即下载整段相邻内容。导航后取消离开窗口
-   * 的 prefetch，避免快速翻页堆积。
-   */
-  private prefetchAdjacent(index: number, chapterProgress: number): void {
+  private prefetchAdjacent(index: number): void {
     const cache = this.cache
     const manifest = this.manifest
     const resources = this.resources
-    if (cache === null || manifest === null || resources === null) {
-      return
+    if (!this.prefetchReady || !cache || !manifest || !resources || index < 0) return
+    if (this.prefetchIndex >= 0 && index !== this.prefetchIndex) this.prefetchDirection = Math.sign(index - this.prefetchIndex)
+    this.prefetchIndex = index
+    const spine = manifest.formatData.spine
+    let target = index + this.prefetchDirection
+    while (spine[target] && !spine[target].linear) target += this.prefetchDirection
+    const entry = spine[target] && resources.bySpineItem(spine[target])
+    const key = entry ? resourceKeyId(epubResourceKey(manifest.bookId, manifest.fileVersion, entry.resourceId, entry.href)) : null
+    if (key === this.prefetchKey) return
+    this.cancelChapterPrefetch()
+    this.prefetchKey = key
+    if (entry && !this.chapterErrors.has(index)) {
+      const controller = new AbortController()
+      this.prefetchAbort = controller
+      this.prefetchTimer = window.setTimeout(() => void resources.prefetch(entry, controller.signal), 120)
     }
-    if (index < 0) {
-      return
-    }
-    if (index !== this.prefetchIndex) {
-      this.prefetchIndex = index
-      this.prefetchNextIndex = -1
-    }
-    const targets = new Set<number>([index - 1])
-    if (chapterProgress >= 0.8 && this.prefetchNextIndex !== index) {
-      targets.add(index + 1)
-      this.prefetchNextIndex = index
-    }
-    const keep: string[] = []
-    for (const target of targets) {
-      const section = manifest.formatData.spine[target]
-      if (section === undefined) {
-        continue
-      }
-      const entry = resources.bySpineItem(section)
-      if (entry === null) {
-        continue
-      }
-      keep.push(
-        resourceKeyId(
-          epubResourceKey(
-            manifest.bookId,
-            manifest.fileVersion,
-            entry.resourceId,
-            entry.href,
-          ),
-        ),
-      )
-      void resources.prefetch(entry)
-    }
-    cache.scheduler.cancelObsolete(keep, { priorities: ["prefetch"] })
+  }
+
+  private cancelChapterPrefetch(): void {
+    window.clearTimeout(this.prefetchTimer)
+    this.prefetchTimer = undefined
+    this.prefetchAbort?.abort()
+    this.prefetchAbort = null
+    this.prefetchKey = null
   }
 
   private releaseAllChapters(): void {
@@ -1848,11 +1879,12 @@ export class EpubEngine implements EpubReaderEngine {
     if (this.view === null) {
       return
     }
-    const location = failed
-      ? this.anchorLocation(index)
-      : this.lastLocation ?? this.anchorLocation(index)
+    const target = this.failedInitialLocation
+    const location = target && (target.locatorType === "epub-cfi" || target.locatorType === "epub-anchor") && target.locatorPayload.spineIndex === index
+      ? target : failed ? this.anchorLocation(index) : this.lastLocation ?? this.anchorLocation(index)
     try {
       await this.reopenView(location)
+      if (location === target && !this.chapterErrors.has(index)) this.failedInitialLocation = null
     } catch (error) {
       this.showOverlay(describeError(error), index)
     }
@@ -1914,29 +1946,17 @@ export class EpubEngine implements EpubReaderEngine {
     this.guardRenderer(next)
     this.applyViewAttributes()
     this.applyReaderStyles()
-    await next.init({
-      lastLocation:
-        location !== null && location.locatorType === "epub-cfi"
-          ? location.locatorPayload.cfi
-          : undefined,
-      showTextStart: location === null,
-    })
+    if (location?.locatorType === "epub-anchor") {
+      await this.goToAnchor(location.locatorPayload)
+    } else if (location?.locatorType === "epub-cfi" && book.resolveCFI(location.locatorPayload.cfi)) {
+      await next.goTo(location.locatorPayload.cfi)
+    } else if (location?.locatorType === "epub-cfi") {
+      await this.goToAnchor({ ...location.locatorPayload, anchorId: null })
+    } else {
+      await next.init({ showTextStart: true })
+    }
     // init 完成后 renderer 才持有新 iframe；此时再注入一次样式。
     this.applyReaderStyles()
-    if (location !== null && location.locatorType === "epub-anchor") {
-      const index = this.book?.indexForPayload(
-        location.locatorPayload.spineIndex,
-        location.locatorPayload.resourceId,
-        location.locatorPayload.href,
-      )
-      if (index !== undefined && index >= 0) {
-        await next.renderer.goTo({
-          index,
-          anchor: anchorForPayload(location.locatorPayload),
-        })
-        this.applyReaderStyles()
-      }
-    }
   }
 
   private cancelReflowRestore(): number {
@@ -1948,13 +1968,18 @@ export class EpubEngine implements EpubReaderEngine {
     return ++this.reflowGeneration
   }
 
+  private hasActiveContentSelection(): boolean {
+    return this.currentContentDocument()?.getSelection()?.isCollapsed === false
+  }
+
   private scheduleReflowRestore(target?: ReaderLocation | null): void {
     this.cancelReflowRestore()
+    if (this.hasActiveContentSelection()) return
     const location = target === undefined ? this.lastLocation : target
     this.reflowTimer = window.setTimeout(() => {
       this.reflowTimer = null
       const view = this.view
-      if (view === null) {
+      if (view === null || this.hasActiveContentSelection()) {
         return
       }
       try {
@@ -1962,7 +1987,7 @@ export class EpubEngine implements EpubReaderEngine {
       } catch {
         return
       }
-      if (location === null) {
+      if (location === null || this.viewportNavigation !== null || this.hasActiveContentSelection()) {
         return
       }
       void this.restore(location)
@@ -2024,6 +2049,7 @@ export class EpubEngine implements EpubReaderEngine {
   }
 
   private readonly handleRelocate = (event: Event): void => {
+    if (this.renderingEpoch !== null && this.renderingEpoch !== this.navigationEpoch) return
     const detail = (event as CustomEvent<FoliateRelocateDetail>).detail
     const manifest = this.manifest
     const index =
@@ -2034,7 +2060,7 @@ export class EpubEngine implements EpubReaderEngine {
       return
     }
     const section = manifest.formatData.spine[index]
-    if (section === undefined) {
+    if (section === undefined || this.chapterErrors.has(index)) {
       return
     }
     const fractions = this.view?.getSectionFractions() ?? []
@@ -2072,19 +2098,14 @@ export class EpubEngine implements EpubReaderEngine {
       // 可能算出错误的 fraction 和内部锚点；此时不发布位置，保留旧 CFI。
       return
     }
+    const previous = this.lastLocation
+    if (index === this.prefetchIndex && previous && (detail.reason === "page" || detail.reason === "scroll")) {
+      const direction = Math.sign(location.progressPercent - previous.progressPercent)
+      if (direction) this.prefetchDirection = direction
+    }
     this.lastLocation = location
     this.emitLocation(location)
-    const chapterProgress =
-      location.locatorType === "epub-cfi" ||
-      location.locatorType === "epub-anchor"
-        ? location.locatorPayload.chapterProgress
-        : 0
-    // 预取仍按“当前页读完”的位置判断，短章节在最后一页也能预取下一章。
-    const endChapterProgress =
-      typeof detail.fraction === "number"
-        ? chapterProgressFromFractions(index, detail.fraction, fractions)
-        : 0
-    this.prefetchAdjacent(index, Math.max(chapterProgress, endChapterProgress))
+    this.prefetchAdjacent(index)
   }
 
   private readonly handleLoad = (event: Event): void => {
@@ -2155,6 +2176,8 @@ export class EpubEngine implements EpubReaderEngine {
     this.hideOverlay()
     const overlay = document.createElement("div")
     overlay.setAttribute("role", "alert")
+    const target = index ?? this.currentIndex()
+    if (target >= 0) overlay.dataset.chapterIndex = String(target)
     overlay.style.position = "absolute"
     overlay.style.inset = "0"
     overlay.style.display = "flex"
@@ -2188,7 +2211,6 @@ export class EpubEngine implements EpubReaderEngine {
     retry.style.color = "inherit"
     retry.style.cursor = "pointer"
     retry.addEventListener("click", () => {
-      const target = index ?? this.currentIndex()
       if (target >= 0) {
         void this.retrySection(target)
       }
@@ -2196,6 +2218,11 @@ export class EpubEngine implements EpubReaderEngine {
     overlay.append(title, description, retry)
     host.append(overlay)
     this.overlay = overlay
+  }
+
+  getFailedChapterIndex(): number | null {
+    const index = Number(this.overlay?.dataset.chapterIndex)
+    return Number.isInteger(index) && index >= 0 ? index : null
   }
 
   private hideOverlay(): void {

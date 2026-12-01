@@ -14,16 +14,6 @@ export function sourceLineOffsets(source: string): Uint32Array {
   return offsets
 }
 
-export function sourceLineExcerpt(source: string, offsets: Uint32Array, line: number): { text: string; clipped: boolean } {
-  const start = offsets[line - 1]
-  if (start === undefined) throw new Error("原文行超出范围。")
-  let end = offsets[line] ?? source.length
-  while (end > start && /[\r\n]/.test(source[end - 1])) end--
-  let stop = Math.min(end, start + 4000)
-  if (/[\uDC00-\uDFFF]/.test(source[stop] ?? "")) stop--
-  return { text: source.slice(start, stop), clipped: stop < end }
-}
-
 export function textOffsetRect(text: Text, offset: number): DOMRect {
   const target = text.ownerDocument.createRange()
   target.setStart(text, offset)

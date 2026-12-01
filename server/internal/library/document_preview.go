@@ -85,6 +85,59 @@ func (s *Service) GetDocumentPreview(ctx context.Context, bookID string) (Docume
 	return preview, apiErr
 }
 
+func (s *Service) GetDocumentTextPart(ctx context.Context, bookID, fileVersion string, target document.TextTarget) (any, *Error) {
+	preview, file, apiErr := s.documentPreview(ctx, bookID, fileVersion)
+	if file != nil {
+		file.Close()
+	}
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	if preview.Kind != "text" && preview.Kind != "markdown" {
+		return nil, newError(400, "invalid_request", "该文档不支持源行读取")
+	}
+	part, err := s.textPreviews.Read(ctx, s.cacheDir, bookID, fileVersion, preview.IndexVersion, preview.Kind == "markdown", target,
+		func() (*os.File, error) {
+			original, apiErr := s.OpenOriginal(ctx, bookID)
+			if apiErr != nil {
+				return nil, apiErr
+			}
+			if original.SHA256 != fileVersion {
+				original.File.Close()
+				return nil, newError(409, "file_version_conflict", "原件版本已变化，请重新打开文档")
+			}
+			return original.File, nil
+		})
+	if errors.As(err, &apiErr) {
+		return nil, apiErr
+	}
+	if errors.Is(err, document.ErrTextTarget) {
+		return nil, newError(400, "document_position_invalid", "位置超出当前文档范围")
+	}
+	if err != nil {
+		return nil, newError(409, "document_preview_failed", "无法准备文档内容，请重试或下载原件")
+	}
+	identity := struct {
+		BookID      string `json:"bookId"`
+		FileVersion string `json:"fileVersion"`
+		Kind        string `json:"kind"`
+	}{bookID, fileVersion, preview.Kind}
+	switch value := part.(type) {
+	case document.TextWindow:
+		return struct {
+			Identity any `json:"identity"`
+			document.TextWindow
+		}{identity, value}, nil
+	case document.TextExcerpt:
+		return struct {
+			Identity any `json:"identity"`
+			document.TextExcerpt
+		}{identity, value}, nil
+	default:
+		return nil, newError(500, "internal_error", "服务器内部错误")
+	}
+}
+
 type DocumentContent struct {
 	io.ReadSeeker
 	MediaType string

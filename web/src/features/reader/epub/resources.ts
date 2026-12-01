@@ -144,8 +144,6 @@ export class EpubResourceClient {
   private readonly byBasename = new Map<string, EpubResourceEntry | null>()
   /** 仅无调度器（独立引擎/单测）时用于合并同资源请求。 */
   private readonly direct = new Map<string, Promise<ResourcePayload>>()
-  /** 已预取但尚未被真实阅读消费的资源；首次真实读取会在线校验。 */
-  private readonly speculative = new Set<string>()
 
   constructor(
     manifest: EpubReaderManifest,
@@ -220,9 +218,6 @@ export class EpubResourceClient {
   /**
    * 可见章节及其 CSS/图片/字体默认 critical；相邻章节预取显式传 prefetch。
    * 有会话缓存时统一走 scheduler，同 key 在途去重，消费者取消不误伤共享资源。
-   *
-   * 预取是投机的：预取章节首次真实打开时先尝试网络校验（避免把过期/预取
-   * 结果当成已读内容），网络不可达再回退到 L1/L3，因此离线重开仍可用。
    */
   async get(
     entry: EpubResourceEntry,
@@ -233,14 +228,6 @@ export class EpubResourceClient {
     if (cache === null) {
       return this.getDirect(entry, signal)
     }
-    const key = this.keyFor(entry)
-    const keyId = resourceKeyId(key)
-    const realRead = priority !== "prefetch"
-    if (realRead && this.speculative.has(keyId)) {
-      this.speculative.delete(keyId)
-      cache.scheduler.cancel(key, "revalidate")
-      return this.requestNetworkFirst(entry, signal, priority, cache)
-    }
     const cached = await this.readCachedPayload(entry, signal, cache)
     if (cached !== null) {
       return cached
@@ -249,17 +236,11 @@ export class EpubResourceClient {
   }
 
   /** 相邻章节主资源预取；失败静默，翻到该章时仍会按需重试。 */
-  async prefetch(entry: EpubResourceEntry): Promise<void> {
-    const cache = this.cache
-    if (cache === null) {
-      return
-    }
-    const keyId = resourceKeyId(this.keyFor(entry))
-    this.speculative.add(keyId)
+  async prefetch(entry: EpubResourceEntry, signal: AbortSignal): Promise<void> {
+    if (this.cache === null || signal.aborted) return
     try {
-      await this.get(entry, undefined, "prefetch")
+      await this.get(entry, signal, "prefetch")
     } catch {
-      this.speculative.delete(keyId)
       // 预取失败不改变当前章节。
     }
   }
@@ -269,6 +250,7 @@ export class EpubResourceClient {
     signal: AbortSignal | undefined,
     cache: ReaderCacheRuntime,
   ): Promise<ResourcePayload | null> {
+    signal?.throwIfAborted()
     const key = this.keyFor(entry)
     const keyId = resourceKeyId(key)
     const cached = cache.memory.get(keyId)
@@ -299,10 +281,16 @@ export class EpubResourceClient {
         mediaType: cached.mediaType || entry.mediaType,
       }
     }
-    const stored = await cache.persistent
-      .readResource(key)
-      .catch(() => null)
-    if (signal?.aborted === true) {
+    const loading = cache.persistent.readResource(key).catch(() => null)
+    let abort = () => { /* 没有等待中的请求 */ }
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(new DOMException("资源请求已取消", "AbortError"))
+      signal?.addEventListener("abort", abort, { once: true })
+    })
+    const stored = await Promise.race([loading, cancelled]).finally(() => {
+      signal?.removeEventListener("abort", abort)
+    })
+    if (signal?.aborted) {
       throw new DOMException("资源请求已取消", "AbortError")
     }
     if (stored === null) {

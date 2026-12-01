@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react"
-import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query"
+import { useInfiniteQuery, useMutation, useQueryClient, type InfiniteData } from "@tanstack/react-query"
 
 import { useLoginOnAuthError } from "@/features/library/hooks"
 
@@ -8,12 +8,14 @@ import {
   excerptKey,
   getAnnotations,
   readingEntriesKey,
+  sameSelection,
   setAnnotationNote,
   setAnnotationState,
   setSelectionAnnotation,
   setSelectionNote,
   type AnnotationField,
   type ReaderAnnotation,
+  type ReaderAnnotationPage,
   type ReaderSelection,
 } from "../reading-tools"
 import { isEpubReaderEngine, isPdfReaderEngine, type ReaderEngine } from "./engine"
@@ -73,9 +75,24 @@ export function useReaderAnnotations(
       return "item" in change ? setAnnotationState(change.item, change.field, change.value)
         : setSelectionAnnotation(bookId, fileVersion ?? "", change.selection, change.field, change.value)
     },
-    onSuccess: async () => {
+    onSuccess: async (saved, change) => {
+      const queryKey = annotationKey(bookId)
+      await client.cancelQueries({ queryKey, exact: true })
+      client.setQueryData<InfiniteData<ReaderAnnotationPage, number | null>>(queryKey, cached => {
+        if (!cached) return saved ? { pages: [{ items: [saved], next: null, books: [] }], pageParams: [null] } : undefined
+        const id = saved?.id ?? ("item" in change ? change.item.id :
+          cached.pages.flatMap(page => page.items).find(item => sameSelection(change.selection, item))?.id)
+        let found = false
+        const pages = cached.pages.map(page => ({ ...page, items: page.items.flatMap(item => {
+          if (item.id !== id) return [item]
+          found = true
+          return saved ? [saved] : []
+        }) }))
+        if (saved && !found && pages[0]) pages[0].items.unshift(saved)
+        return { ...cached, pages }
+      })
       await Promise.all([
-        client.invalidateQueries({ queryKey: annotationKey(bookId) }),
+        client.invalidateQueries({ queryKey }),
         client.invalidateQueries({ queryKey: excerptKey }),
         client.invalidateQueries({ queryKey: readingEntriesKey }),
       ])

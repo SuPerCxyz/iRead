@@ -361,6 +361,7 @@ export class PdfReaderEngine {
   #outlinePromise: Promise<PdfOutlineEntry[]> | null = null
   /** 目录解析的取消边界，卸载/超时/切换文档时中止。 */
   #outlineAbort: AbortController | null = null
+  #canvasListeners = new Set<() => void>()
   #sourceUrl: URL | null = null
   #pageCache = new Map<number, PDFPageProxy>()
   #pageElements = new Map<number, HTMLElement>()
@@ -559,6 +560,7 @@ export class PdfReaderEngine {
   dispose(): void {
     this.unmount()
     this.#listeners.clear()
+    this.#canvasListeners.clear()
   }
 
   async restore(location: ReaderLocation): Promise<PdfReaderResult> {
@@ -1264,6 +1266,15 @@ export class PdfReaderEngine {
     return this.#searchMatches.map((match) => ({ ...match }))
   }
 
+  hasCurrentCanvas(): boolean {
+    return this.#rendered.get(this.#currentPage)?.canvasReady === true
+  }
+
+  subscribeCanvasReady(listener: () => void): () => void {
+    this.#canvasListeners.add(listener)
+    return () => this.#canvasListeners.delete(listener)
+  }
+
   /**
    * 读取 PDF 内置目录。
    *
@@ -1870,6 +1881,7 @@ export class PdfReaderEngine {
     if (element !== undefined) {
       element.dataset.canvasReady = "true"
     }
+    if (pageNumber === this.#currentPage) for (const listener of this.#canvasListeners) listener()
   }
 
   #updatePageElementSize(pageNumber: number): void {

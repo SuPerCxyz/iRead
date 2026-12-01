@@ -125,6 +125,7 @@ export interface EpubReaderEngine extends ReaderEngine {
   getSettings(): EpubReaderSettings
   getScrollExtent(): number
   hasChapterError(index: number | null): boolean
+  getFailedChapterIndex(): number | null
   /** 最近一次 relocate 上报的稳定位置；尚未渲染时为 null。 */
   getLocation(): ReaderLocation | null
   /**

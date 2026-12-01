@@ -99,21 +99,22 @@ export function preloadCandidates(
   pageCount: number,
   settings: ComicReaderSettings,
   desktop: boolean,
+  direction: 1 | -1 = 1,
 ): number[] {
   const total = Math.max(1, Math.floor(pageCount))
   const base = new Set(visiblePages(page, total, settings.mode, settings.direction))
   base.add(clampPage(page, total))
   const limit = desktop ? 4 : 2
   const result: number[] = [...base].sort((a, b) => a - b)
-  let cursor = Math.max(...result) + 1
-  while (result.length < limit && cursor <= total) {
+  let cursor = direction > 0 ? Math.max(...result) + 1 : Math.min(...result) - 1
+  while (result.length < limit && cursor >= 1 && cursor <= total) {
     result.push(cursor)
-    cursor += 1
+    cursor += direction
   }
-  cursor = Math.min(...result) - 1
-  while (result.length < limit && cursor >= 1) {
+  cursor = direction > 0 ? Math.min(...result) - 1 : Math.max(...result) + 1
+  while (result.length < limit && cursor >= 1 && cursor <= total) {
     result.push(cursor)
-    cursor -= 1
+    cursor -= direction
   }
   return [...new Set(result)].sort((a, b) => a - b)
 }

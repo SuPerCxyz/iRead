@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { epubVirtualPage, epubVirtualPageSection, epubVirtualPageSpan } from "../src/features/reader/epub/text-map"
 import { readReadingRange, validReadingRange, writeReadingRange } from "../src/features/reader/shell/reading-range"
-import { sourceLineExcerpt, sourceLineOffsets } from "../src/features/reader/shell/text-source-lines"
+import { sourceLineOffsets } from "../src/features/reader/shell/text-source-lines"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -46,14 +46,8 @@ describe("目录范围", () => {
     expect(epubVirtualPageSpan(1, 4, 5)).toEqual([0, 1])
   })
 
-  it("保留原始换行与空行，截断很长的预览时保留 Unicode 字符", () => {
-    const source = "甲\r\n\r乙\n"
-    const offsets = sourceLineOffsets(source)
-    expect([...offsets]).toEqual([0, 3, 4, 6])
-    expect(sourceLineExcerpt(source, offsets, 2)).toEqual({ text: "", clipped: false })
-    expect(sourceLineExcerpt(source, offsets, 3)).toEqual({ text: "乙", clipped: false })
+  it("按 DOM 的 UTF-16 偏移识别原始换行和空行", () => {
+    expect([...sourceLineOffsets("甲😀\r\n\r乙\n")]).toEqual([0, 5, 6, 8])
     expect(sourceLineOffsets("")).toHaveLength(0)
-    const long = `${"中".repeat(3999)}🌊文`
-    expect(sourceLineExcerpt(long, sourceLineOffsets(long), 1)).toEqual({ text: "中".repeat(3999), clipped: true })
   })
 })
