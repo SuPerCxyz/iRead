@@ -1,3 +1,4 @@
+import { cacheActivity } from "@/features/reader/session/reader-cache-runtime"
 import { AlertCircle, CheckCircle2, HardDrive, RefreshCw } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 
@@ -51,6 +52,7 @@ function isAbortError(error: unknown): boolean {
  * 并把 navigator.storage.estimate() 明确标成整个 origin 的估算。
  */
 export function BrowserCacheSection() {
+  const { hits, total } = cacheActivity()
   const { value: appearance } = useAppearance()
   const buttonSize = buttonSizeForDensity(appearance.density)
   const [snapshot, setSnapshot] = useState<ReaderCacheUsageSnapshot | null>(
@@ -177,6 +179,10 @@ export function BrowserCacheSection() {
           </h2>
           <p className="iread-settings-note">
             自动持久阅读缓存的上限为 {formatBytes(READER_PERSISTENT_CACHE_MAX_BYTES)}。
+          </p>
+          <p className="iread-settings-note">
+            本次运行资源缓存命中率 {total ? `${Math.round(100 * hits / total)}%（命中 ${hits} / ${total}）` : "暂无数据"}。
+            按调度器记录的命中次数与启动加载次数合计，刷新页面后重新统计。
           </p>
         </div>
         <Button

@@ -9,9 +9,11 @@ import (
 
 	"iread/server/internal/formats"
 	"iread/server/internal/reader/document"
+	"iread/server/internal/store"
 )
 
 type DocumentPreview struct {
+	store.DocumentProgress
 	BookID         string `json:"bookId"`
 	Format         string `json:"format"`
 	Kind           string `json:"kind"`
@@ -82,7 +84,15 @@ func (s *Service) GetDocumentPreview(ctx context.Context, bookID string) (Docume
 	if file != nil {
 		file.Close()
 	}
-	return preview, apiErr
+	if apiErr != nil {
+		return preview, apiErr
+	}
+	progress, err := s.store.GetDocumentProgress(ctx, preview.identity())
+	if err != nil {
+		return DocumentPreview{}, newError(500, "internal_error", "读取文档进度失败")
+	}
+	preview.DocumentProgress = progress
+	return preview, nil
 }
 
 func (s *Service) GetDocumentTextPart(ctx context.Context, bookID, fileVersion string, target document.TextTarget) (any, *Error) {
@@ -96,26 +106,9 @@ func (s *Service) GetDocumentTextPart(ctx context.Context, bookID, fileVersion s
 	if preview.Kind != "text" && preview.Kind != "markdown" {
 		return nil, newError(400, "invalid_request", "该文档不支持源行读取")
 	}
-	part, err := s.textPreviews.Read(ctx, s.cacheDir, bookID, fileVersion, preview.IndexVersion, preview.Kind == "markdown", target,
-		func() (*os.File, error) {
-			original, apiErr := s.OpenOriginal(ctx, bookID)
-			if apiErr != nil {
-				return nil, apiErr
-			}
-			if original.SHA256 != fileVersion {
-				original.File.Close()
-				return nil, newError(409, "file_version_conflict", "原件版本已变化，请重新打开文档")
-			}
-			return original.File, nil
-		})
-	if errors.As(err, &apiErr) {
+	part, apiErr := s.readDocumentPart(ctx, preview, target)
+	if apiErr != nil {
 		return nil, apiErr
-	}
-	if errors.Is(err, document.ErrTextTarget) {
-		return nil, newError(400, "document_position_invalid", "位置超出当前文档范围")
-	}
-	if err != nil {
-		return nil, newError(409, "document_preview_failed", "无法准备文档内容，请重试或下载原件")
 	}
 	identity := struct {
 		BookID      string `json:"bookId"`
@@ -176,4 +169,86 @@ func (s *Service) OpenDocumentPreview(ctx context.Context, bookID, originalSHA, 
 		return DocumentContent{}, newError(409, "document_preview_failed", "文档内容无法预览，可下载原件")
 	}
 	return DocumentContent{ReadSeeker: bytes.NewReader(text), MediaType: "text/plain; charset=utf-8", ETag: original.SHA256}, nil
+}
+
+func (s *Service) readDocumentPart(ctx context.Context, preview DocumentPreview, target document.TextTarget) (any, *Error) {
+	bookID, fileVersion := preview.BookID, preview.FileVersion
+	var apiErr *Error
+	part, err := s.textPreviews.Read(ctx, s.cacheDir, bookID, fileVersion, preview.IndexVersion, preview.Kind == "markdown", target,
+		func() (*os.File, error) {
+			original, apiErr := s.OpenOriginal(ctx, bookID)
+			if apiErr != nil {
+				return nil, apiErr
+			}
+			if original.SHA256 != fileVersion {
+				original.File.Close()
+				return nil, newError(409, "file_version_conflict", "原件版本已变化，请重新打开文档")
+			}
+			return original.File, nil
+		})
+	if errors.As(err, &apiErr) {
+		return nil, apiErr
+	}
+	if errors.Is(err, document.ErrTextTarget) {
+		return nil, newError(400, "document_position_invalid", "位置超出当前文档范围")
+	}
+	if err != nil {
+		return nil, newError(409, "document_preview_failed", "无法准备文档内容，请重试或下载原件")
+	}
+	return part, nil
+}
+
+func (p DocumentPreview) identity() store.DocumentIdentity {
+	return store.DocumentIdentity{BookID: p.BookID, FileVersion: p.FileVersion, PreviewVersion: p.PreviewVersion, IndexVersion: p.IndexVersion}
+}
+
+type SaveDocumentPosition struct {
+	FileVersion    string                 `json:"fileVersion"`
+	PreviewVersion string                 `json:"previewVersion"`
+	BaseRevision   *int64                 `json:"baseRevision"`
+	Position       store.DocumentPosition `json:"position"`
+}
+
+func (s *Service) SaveDocumentPosition(ctx context.Context, bookID string, input SaveDocumentPosition) (store.DocumentProgress, *Error) {
+	var empty store.DocumentProgress
+	invalid := newError(400, "document_position_invalid", "文档位置无效")
+	p := input.Position
+	if input.FileVersion == "" || input.BaseRevision == nil || *input.BaseRevision < 0 || p.Offset == nil || *p.Offset < 0 || *p.Offset > 1 {
+		return empty, invalid
+	}
+	preview, file, apiErr := s.documentPreview(ctx, bookID, input.FileVersion)
+	if file != nil {
+		file.Close()
+	}
+	if apiErr != nil {
+		return empty, apiErr
+	}
+	if preview.PreviewVersion != input.PreviewVersion {
+		return empty, newError(409, "file_version_conflict", "文档已更新，请重新打开")
+	}
+	if preview.Kind == "pdf" {
+		if p.Kind != "page" || p.Page == nil || *p.Page < 1 || *p.Page > preview.PageCount || p.Line != nil || p.Chunk != nil {
+			return empty, invalid
+		}
+	} else {
+		if p.Kind != "line" || p.Page != nil || p.Line == nil || p.Chunk == nil || *p.Chunk < 0 || *p.Line < 1 {
+			return empty, invalid
+		}
+		part, apiErr := s.readDocumentPart(ctx, preview, document.TextTarget{Mode: "position", Number: *p.Chunk})
+		if apiErr != nil {
+			return empty, apiErr
+		}
+		window, ok := part.(document.TextWindow)
+		if !ok || *p.Line < window.FirstLine || *p.Line > window.LastLine {
+			return empty, invalid
+		}
+	}
+	result, err := s.store.PutDocumentProgress(ctx, preview.identity(), *input.BaseRevision, p)
+	if errors.Is(err, store.ErrDocumentConflict) {
+		return empty, newError(409, "revision_conflict", "阅读位置已更新，请重新读取后选择")
+	}
+	if err != nil {
+		return empty, newError(500, "internal_error", "保存阅读位置失败")
+	}
+	return result, nil
 }

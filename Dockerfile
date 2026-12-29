@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# 阶段1 单容器镜像：Web 构建 -> Go 构建 -> 最小运行层。
+# 单容器镜像：Web 构建 -> Go 构建 -> 最小运行层。
 # 运行层以非 root 运行，包含无界面 Writer、CJK 字体和 PDF 首屏封面工具。
 ARG NODE_IMAGE=node:24-alpine
 ARG GO_IMAGE=golang:1.26-alpine
@@ -8,7 +8,7 @@ ARG RUNTIME_IMAGE=debian:trixie-slim
 
 FROM ${NODE_IMAGE} AS web
 
-# web/package.json 未声明 packageManager；使用仓库验证过的 pnpm 版本与 lockfile。
+# 与 web/package.json 的 packageManager 及 lockfile 保持一致。
 ARG PNPM_VERSION=11.25.0
 # 构建期依赖源，可切换镜像；不影响 lockfile 完整性校验。
 ARG NPM_REGISTRY=https://registry.npmjs.org
@@ -59,7 +59,7 @@ RUN apt-get update \
 COPY --from=server --chown=iread:iread /out/iread /app/iread
 COPY --from=web --chown=iread:iread /src/web/dist/ /app/web/
 
-# 阶段1 无鉴权：容器内监听 0.0.0.0 必须显式 opt-in；
+# 容器内监听 0.0.0.0 必须显式 opt-in；
 # 宿主机只允许通过 compose 发布到 127.0.0.1:8080。
 ENV IREAD_ADDR=0.0.0.0:8080 \
     IREAD_ALLOW_NON_LOOPBACK=1 \
@@ -68,7 +68,7 @@ ENV IREAD_ADDR=0.0.0.0:8080 \
     IREAD_DB_DIR=/data/db \
     IREAD_CACHE_DIR=/data/cache \
     IREAD_PDF_COVER=auto \
-    IREAD_METADATA_AUTO=on \
+    IREAD_METADATA_AUTO=off \
     IREAD_METADATA_PROVIDERS=google,openlibrary \
     IREAD_DOUBAN_ENABLED=0
 

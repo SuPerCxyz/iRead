@@ -23,7 +23,34 @@ func (t annotationToggle) valid() bool {
 	return t.Value != nil && (t.Field == "highlighted" || t.Field == "saved")
 }
 
+type annotationFields struct {
+	ID          *int64  `json:"id"`
+	Highlighted *bool   `json:"highlighted"`
+	Saved       *bool   `json:"saved"`
+	Note        *string `json:"note"`
+}
+
+func (v *annotationFields) parse(expected bool) (*store.AnnotationState, bool) {
+	if v == nil || v.Highlighted == nil || v.Saved == nil || v.Note == nil || expected != (v.ID != nil) {
+		return nil, false
+	}
+	note, ok := readingNote(*v.Note)
+	if !ok {
+		return nil, false
+	}
+	state := &store.AnnotationState{Highlighted: *v.Highlighted, Saved: *v.Saved, Note: note}
+	if expected {
+		state.ID = *v.ID
+		if state.ID < 0 || state.ID == 0 && (state.Highlighted || state.Saved || state.Note != "") {
+			return nil, false
+		}
+	}
+	return state, true
+}
+
 type annotationInput struct {
+	Expected *annotationFields `json:"expected"`
+	Desired  *annotationFields `json:"desired"`
 	annotationWrite
 	FileVersion    string           `json:"fileVersion"`
 	LocatorType    string           `json:"locatorType"`
@@ -32,6 +59,15 @@ type annotationInput struct {
 	Quote          string           `json:"quote"`
 	SectionPath    []*int           `json:"sectionPath"`
 	SectionTitles  []string         `json:"sectionTitles"`
+}
+
+func (t annotationInput) change() (store.ReadingAnnotationChange, bool) {
+	if t.Expected == nil && t.Desired == nil {
+		return t.annotationWrite.change()
+	}
+	old, ok := t.Expected.parse(true)
+	desired, valid := t.Desired.parse(false)
+	return store.ReadingAnnotationChange{Expected: old, Desired: desired}, ok && valid && t.Note == nil && t.Field == "" && t.Value == nil
 }
 
 type annotationWrite struct {
@@ -81,6 +117,8 @@ func readToolJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 
 func (h *ReaderDataHandlers) writeReaderToolStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, store.ErrAnnotationConflict):
+		writeReaderError(w, r, http.StatusConflict, "annotation_conflict", "服务器上的标注已更改，请比较后再保存", nil)
 	case errors.Is(err, store.ErrBookNotFound):
 		writeReaderError(w, r, http.StatusNotFound, "not_found", "书籍或标注不存在", nil)
 	case errors.Is(err, store.ErrReadingFileVersion):

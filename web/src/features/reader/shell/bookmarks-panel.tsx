@@ -1,4 +1,7 @@
-import { useRef, useState } from "react"
+import { BookmarkManager } from "./bookmark-manager"
+import type { OfflineBook } from "@/features/offline/pack-store"
+import { addLocalBookmark, removeLocalBookmark } from "@/features/offline/tool-edits"
+import { useEffect, useRef, useState } from "react"
 import { BookmarkPlus, Trash2 } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"
 
@@ -25,6 +28,7 @@ import { findCurrentTocEntry, flattenToc } from "./toc"
 import { readerQueryKeys } from "./query-keys"
 
 interface ReaderBookmarksPanelProps {
+  offlineBook?: OfflineBook
   bookId: string
   manifest: ReaderManifest
   location: ReaderLocation | null
@@ -124,6 +128,7 @@ function bookmarkLabelForLocation(
 }
 
 export function ReaderBookmarksPanel({
+  offlineBook,
   bookId,
   manifest,
   location,
@@ -137,6 +142,16 @@ export function ReaderBookmarksPanel({
   onJump,
 }: ReaderBookmarksPanelProps) {
   const queryClient = useQueryClient()
+  const [managing, setManaging] = useState(false)
+  const manageButton = useRef<HTMLButtonElement>(null)
+  const primaryButton = useRef<HTMLButtonElement>(null)
+  const returning = useRef(false)
+  useEffect(() => {
+    if (managing || !returning.current) return
+    returning.current = false
+    const trigger = manageButton.current ?? primaryButton.current
+    trigger?.focus()
+  }, [managing])
   const [addPending, setAddPending] = useState(false)
   const [removePendingId, setRemovePendingId] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
@@ -167,17 +182,19 @@ export function ReaderBookmarksPanel({
     setAddPending(true)
     clientMutationId.current ??= newClientMutationId()
     try {
-      await createReaderBookmark(bookId, {
+      const input = {
         fileVersion: manifest.fileVersion,
         format: manifest.format,
         locatorType: location.locatorType,
         locatorPayload: location.locatorPayload,
         clientMutationId: clientMutationId.current,
         label: bookmarkLabelForLocation(manifest, location),
-      })
+      }
+      if (offlineBook) await addLocalBookmark(offlineBook, input, location)
+      else await createReaderBookmark(bookId, input)
       clientMutationId.current = null
       await refresh()
-      setFeedback("书签已添加")
+      setFeedback(offlineBook ? "书签已保存到本机，联网后可在已下载中同步。" : "书签已添加")
     } catch (caught) {
       setMutationError(
         describeApiError(caught, {
@@ -197,7 +214,8 @@ export function ReaderBookmarksPanel({
     setFeedback(null)
     setRemovePendingId(bookmark.bookmarkId)
     try {
-      await deleteReaderBookmark(bookId, bookmark)
+      if (offlineBook) await removeLocalBookmark(offlineBook, bookmark)
+      else await deleteReaderBookmark(bookId, bookmark)
       await refresh()
       setFeedback("书签已移除")
     } catch (caught) {
@@ -234,6 +252,9 @@ export function ReaderBookmarksPanel({
   const addDisabled =
     location === null || addPending || listUnavailable || removePendingId !== null
 
+  if (managing) return <BookmarkManager bookId={bookId} version={manifest.fileVersion} pack={offlineBook}
+    onJump={item => onJump(bookmarkLocation(item))} onClose={() => { returning.current = true; setManaging(false) }} />
+
   return (
     <div className="iread-reader-bookmarks">
       <div className="iread-reader-bookmarks__actions">
@@ -241,6 +262,7 @@ export function ReaderBookmarksPanel({
           type="button"
           size="sm"
           variant={currentBookmark === null ? "default" : "outline"}
+          ref={primaryButton}
           disabled={addDisabled}
           onClick={handleCurrentAction}
         >
@@ -264,6 +286,9 @@ export function ReaderBookmarksPanel({
         ) : null}
       </div>
 
+      {bookmarks?.length ? <Button ref={manageButton} variant="outline" size="sm" disabled={addPending || removePendingId !== null} onClick={() => setManaging(true)}>
+        管理与导出书签
+      </Button> : null}
       <div className="iread-reader-bookmarks__feedback" role="status" aria-live="polite">
         {feedback === null ? "" : feedback}
       </div>
@@ -320,6 +345,7 @@ export function ReaderBookmarksPanel({
                   <div className="iread-reader-bookmarks__meta">
                     <span>{summaryForBookmark(bookmark, manifest)}</span>
                     <span>{formatBookmarkTime(bookmark.createdAt)}</span>
+                    {bookmark.category ? <Badge variant="outline">{bookmark.category}</Badge> : null}
                     {isCurrent ? <Badge variant="secondary">当前位置</Badge> : null}
                     {isOldVersion ? (
                       <Badge variant="outline">原件已更新，不可直接跳转</Badge>

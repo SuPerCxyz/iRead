@@ -1,3 +1,4 @@
+import { displayOffset, measureMargins, originalOffset, type Margins } from "./margins"
 import type { ReadingCoverageSample } from "../reading-tools"
 import type {
   ReaderCapabilities,
@@ -116,6 +117,9 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
   private viewport: HTMLElement | null = null
   private status: HTMLElement | null = null
   private slots = new Map<number, PageSlot>()
+  private offsets: number[] = []
+  private windowStart = 0
+  private windowEnd = 0
   private page = 1
   private travelDirection: 1 | -1 = 1
   private lastLocation: ReaderLocation | null = null
@@ -127,12 +131,25 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
   private mountAbort: AbortController | null = null
   private mountSignal: AbortSignal | null = null
   private renderGeneration = 0
+  private margins = new Map<number, Margins | null>()
+  private get continuous() {
+    return this.settings.mode === "continuous" || this.settings.mode === "webtoon"
+  }
+  private get gap() {
+    return this.settings.mode === "webtoon" ? 0 : COMIC_GAP_PIXELS[this.settings.gap]
+  }
+  private trimmed(page: ComicPage) {
+    const m = this.settings.trimMargins && this.margins.get(page.page)
+    return m ? { ...page, width: page.width * (1 - m.left - m.right), height: page.height * (1 - m.top - m.bottom) } : page
+  }
   private continuousRendered = false
   private scrollObserver: IntersectionObserver | null = null
   private viewportTimer: number | null = null
   private mobileQuery: MediaQueryList | null = null
   private pointer: PointerCandidate | null = null
   private suppressScrollUntil = 0
+  private programmaticTop = 0
+  private pageOffset = 0
   private zoom = 1
   private pinchActive = false
   private pinchBaseZoom = 1
@@ -245,6 +262,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       this.applyViewportLayout()
       this.suppressScrollUntil = performance.now() + 500
       this.restorePinchAnchor()
+      if (this.settings.mode === "webtoon") this.programmaticTop = this.root?.scrollTop ?? 0
     }
     this.pinchAnchor = null
   }
@@ -382,7 +400,9 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       cache: this.options.cache ?? null,
     })
     this.buildDom()
-    this.page = options?.fromStart ? 1 : this.initialPage(manifest, options?.initialLocation ?? this.initialLocation)
+    const initial = options?.fromStart ? null : options?.initialLocation ?? this.initialLocation
+    this.page = this.initialPage(manifest, initial)
+    this.pageOffset = initial?.locatorType === "comic-page" && this.settings.mode === "webtoon" ? initial.locatorPayload.pageOffset : 0
     this.travelDirection = 1
     this.initialLocation = null
     this.lastLocation = null
@@ -433,9 +453,11 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     this.viewport = null
     this.status = null
     this.slots.clear()
+    this.offsets = []
     this.host = null
     this.index = null
     this.continuousRendered = false
+    this.margins.clear()
     this.renderGeneration += 1
   }
 
@@ -471,9 +493,11 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       )
     }
     this.initialLocation = null
-    if (this.settings.mode === "continuous" && this.continuousRendered) {
+    this.pageOffset = this.settings.mode === "webtoon" ? location.locatorPayload.pageOffset : 0
+    if (this.continuous && this.continuousRendered) {
       this.scrollToPage(page)
       this.setCurrentPage(page)
+      this.emitLocation()
       return { ok: true }
     }
     this.travelDirection = page < this.page ? -1 : 1
@@ -502,7 +526,8 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
         false,
       )
     }
-    if (this.settings.mode === "continuous" && this.continuousRendered) {
+    if (this.continuous && this.continuousRendered) {
+      this.pageOffset = 0
       this.scrollToPage(target)
       this.setCurrentPage(target)
       return { ok: true }
@@ -539,7 +564,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
         previous.width !== metrics.width ||
         previous.height !== metrics.height
       this.applyViewportLayout()
-      if (this.settings.mode === "continuous" && sizeChanged) {
+      if (this.continuous && sizeChanged) {
         this.scrollToPage(this.page)
       }
     }, VIEWPORT_FRAME_DELAY)
@@ -557,7 +582,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       mode:
         patch.mode === "single" ||
         patch.mode === "double" ||
-        patch.mode === "continuous"
+        patch.mode === "continuous" || patch.mode === "webtoon"
           ? patch.mode
           : previous.mode,
       fit:
@@ -566,6 +591,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
         patch.fit === "original"
           ? patch.fit
           : previous.fit,
+      trimMargins: patch.trimMargins ?? previous.trimMargins,
       gap:
         patch.gap === "compact" ||
         patch.gap === "standard" ||
@@ -600,6 +626,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       this.pinchAnchor = null
       this.zoom = 1
     }
+    if (previous.mode === "webtoon" && merged.mode !== "webtoon") this.pageOffset = 0
     this.settings = merged
     this.updateAttributes()
     if (this.mounted) {
@@ -611,8 +638,8 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
         modeChanged ||
         directionChanged ||
         fitChanged ||
-        gapChanged ||
-        this.settings.mode === "continuous"
+        gapChanged || previous.trimMargins !== merged.trimMargins ||
+        this.continuous
       ) {
         void this.renderCurrent()
       } else {
@@ -630,7 +657,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     const target = clampPage(page ?? this.page, this.index?.pageCount ?? 1)
     this.loader?.releasePage(target)
     const slot = this.slots.get(target)
-    if (this.settings.mode === "continuous" && slot !== undefined) {
+    if (this.continuous && slot !== undefined) {
       slot.load = null
       this.clearSlot(slot)
       await this.loadSlot(slot, this.renderGeneration)
@@ -704,7 +731,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     const viewportWidth = Math.max(1, this.viewportSize().width)
     let overflow = false
     for (const slot of this.slots.values()) {
-      if (slot.image !== null && slot.image.width > viewportWidth + 1) {
+      if (slot.image !== null && Number(slot.image.dataset.renderedWidth ?? slot.image.width) > viewportWidth + 1) {
         overflow = true
         break
       }
@@ -752,7 +779,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     this.updateAttributes()
     this.setStatus(null)
     this.maybeOriginalNotice()
-    if (this.settings.mode === "continuous") {
+    if (this.continuous) {
       await this.renderContinuous(generation)
     } else {
       await this.renderStatic(generation)
@@ -812,20 +839,93 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     }
     this.slots.clear()
     const container = createElement("div", "iread-comic-reader__continuous")
-    for (let page = 1; page <= index.pageCount; page += 1) {
-      const slot = this.createSlot(page, generation)
-      container.append(slot.element)
-      this.slots.set(page, slot)
-    }
+    this.scrollObserver = null
     viewport.replaceChildren(container)
+    this.layoutContinuousPages()
+    this.syncPageSlots(this.page)
     this.continuousRendered = true
     this.updateCurrentMarker()
-    if (this.page > 1) {
+    if (this.page > 1 || this.settings.mode === "webtoon") {
       this.scrollToPage(this.page)
     }
     const opening = this.loadContinuousWindow(generation)
     this.observeContinuous(container, generation)
     await opening
+  }
+
+  // 只保存页高前缀和，远跳和滚动条拖动通过二分定位，不创建全书 DOM。
+  private layoutContinuousPages(): void {
+    const index = this.index
+    if (!index) return
+    const { width, height } = this.viewportSize()
+    const gap = this.gap
+    const settings = { ...this.settings, fit: this.fitForVariant("screen") }
+    this.offsets = [0]
+    for (let page = 1; page <= index.pageCount; page++) {
+      const item = index.pageAt(page)
+      const size = item ? computeComicBox(this.trimmed(item), settings, width, height, gap).height : height
+      this.offsets.push(this.offsets[page - 1] + Math.max(1, Math.round(size * this.zoom)) + gap)
+    }
+    this.windowStart = this.windowEnd = 0
+  }
+
+  private pageAtOffset(offset: number): number {
+    let low = 1
+    let high = this.offsets.length - 1
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2)
+      if (offset < this.offsets[mid]) high = mid
+      else low = mid + 1
+    }
+    return low
+  }
+
+  private syncPageSlots(target: number): void {
+    const container = this.viewport?.firstElementChild
+    if (!container || !this.index || !this.offsets.length) return
+    const total = this.index.pageCount
+    const height = this.root?.clientHeight || window.innerHeight
+    const start = total <= 16 ? 1 : Math.max(1, this.pageAtOffset(this.offsets[target - 1] - height) - 2)
+    const end = total <= 16 ? total : Math.min(total, this.pageAtOffset(this.offsets[target - 1] + 2 * height) + 2)
+    if (start === this.windowStart && end === this.windowEnd) return
+    // 创建占位时会测量视口，须在移除旧的总高度占位前完成，避免中途重排让滚动条归零。
+    const additions = new Map<number, PageSlot>()
+    for (let page = start; page <= end; page++) {
+      if (!this.slots.has(page)) additions.set(page, this.createSlot(page, this.renderGeneration))
+    }
+    this.windowStart = start
+    this.windowEnd = end
+    for (const [page, slot] of this.slots) {
+      if (page >= start && page <= end) continue
+      this.scrollObserver?.unobserve(slot.element)
+      this.clearSlot(slot)
+      slot.element.remove()
+      this.slots.delete(page)
+    }
+    for (const spacer of container.querySelectorAll("[data-comic-spacer]")) spacer.remove()
+    let next: HTMLElement | null = null
+    for (let page = end; page >= start; page--) {
+      let slot = this.slots.get(page)
+      if (!slot) {
+        slot = additions.get(page)!
+        this.slots.set(page, slot)
+        container.insertBefore(slot.element, next)
+        this.scrollObserver?.observe(slot.element)
+      }
+      next = slot.element
+    }
+    const gap = this.gap
+    const spacer = (size: number) => {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+      svg.setAttribute("data-comic-spacer", "")
+      svg.setAttribute("aria-hidden", "true")
+      svg.setAttribute("width", "1")
+      svg.setAttribute("height", String(size - gap))
+      return svg
+    }
+    if (start > 1) container.prepend(spacer(this.offsets[start - 1]))
+    if (end < total) container.append(spacer(this.offsets[total] - this.offsets[end]))
+    container.toggleAttribute("data-windowed", start > 1 || end < total)
   }
 
   private observeContinuous(container: HTMLElement, generation: number): void {
@@ -845,7 +945,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
         for (const entry of entries) {
           const page = Number((entry.target as HTMLElement).dataset.page)
           const slot = this.slots.get(page)
-          if (slot !== undefined) {
+          if (slot !== undefined && slot.element === entry.target) {
             const rect = slot.element.getBoundingClientRect()
             const near = entry.isIntersecting && rect.bottom > viewport.top && rect.top < viewport.bottom
             slot.element.setAttribute(
@@ -934,14 +1034,14 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     }
     const size = this.viewportSize()
     const box = computeComicBox(
-      manifestPage,
+      this.trimmed(manifestPage),
       {
         ...this.settings,
         fit: this.fitForVariant(this.variantForPage(manifestPage)),
       },
       size.width,
       size.height,
-      COMIC_GAP_PIXELS[this.settings.gap],
+      this.gap,
     )
     const spacer = document.createElementNS(
       "http://www.w3.org/2000/svg",
@@ -1034,7 +1134,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
 
   private variantForPage(page: ComicPage): ComicVariant {
     if (
-      this.settings.fit === "original" &&
+      this.settings.mode !== "webtoon" && this.settings.fit === "original" &&
       page.page === this.page &&
       originalAvailable(page)
     ) {
@@ -1044,6 +1144,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
   }
 
   private fitForVariant(variant: ComicVariant): ComicReaderSettings["fit"] {
+    if (this.settings.mode === "webtoon") return "width"
     if (variant === "original") {
       return "original"
     }
@@ -1063,6 +1164,23 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
   }
 
   private applyLoadedPage(slot: PageSlot, image: HTMLImageElement, variant: ComicVariant, manifestPage: ComicPage): void {
+    if (this.settings.trimMargins && !this.margins.has(slot.page)) {
+      const margins = measureMargins(image)
+      this.margins.set(slot.page, margins)
+      if (margins && this.continuous && this.root) {
+        // 裁边只改变本页高度，保留其他页的测量结果和当前页锚点。
+        const { width, height } = this.viewportSize()
+        const box = computeComicBox(this.trimmed(manifestPage), { ...this.settings, fit: this.fitForVariant(variant) }, width, height, this.gap)
+        const delta = Math.max(1, Math.round(box.height * this.zoom)) + this.gap - (this.offsets[slot.page] - this.offsets[slot.page - 1])
+        if (delta) {
+          for (let i = slot.page; i < this.offsets.length; ++i) this.offsets[i] += delta
+          this.windowStart = this.windowEnd = 0
+          this.syncPageSlots(this.page)
+          if (slot.page < this.page) this.root.scrollTop += delta
+        }
+        if (this.slots.get(slot.page) !== slot) return
+      }
+    }
     this.applyImageBox(image, manifestPage, variant)
     this.clearSlot(slot)
     slot.image = image
@@ -1070,6 +1188,9 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     slot.element.setAttribute("data-state", "ready")
     slot.element.setAttribute("data-variant", variant)
     slot.element.append(image)
+    if (this.settings.mode === "webtoon" && this.settings.trimMargins && slot.page === this.page) {
+      this.scrollToPage(this.page)
+    }
     this.registerRenderedPage(
       slot,
       image,
@@ -1134,16 +1255,31 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
   ): void {
     const size = this.viewportSize()
     const box = computeComicBox(
-      page,
+      this.trimmed(page),
       { ...this.settings, fit: this.fitForVariant(variant) },
       size.width,
       size.height,
-      COMIC_GAP_PIXELS[this.settings.gap],
+      this.gap,
     )
     const width = Math.max(1, Math.round(box.width * this.zoom))
     const height = Math.max(1, Math.round(box.height * this.zoom))
-    image.width = width
-    image.height = height
+    const m = this.settings.trimMargins && this.margins.get(page.page)
+    image.toggleAttribute("data-trimmed", !!m)
+    if (m) {
+      const fullWidth = Math.round(width / (1 - m.left - m.right))
+      const fullHeight = Math.round(height / (1 - m.top - m.bottom))
+      const left = Math.round(m.left * fullWidth), top = Math.round(m.top * fullHeight)
+      const cuts = [top, fullWidth - width - left, fullHeight - height - top, left]
+      image.style.clipPath = "inset(" + cuts.map(n => n + "px").join(" ") + ")"
+      image.style.margin = cuts.map(n => -n + "px").join(" ")
+      image.width = fullWidth
+      image.height = fullHeight
+      image.style.height = fullHeight + "px"
+    } else {
+      image.style.clipPath = image.style.margin = image.style.height = ""
+      image.width = width
+      image.height = height
+    }
     image.setAttribute("data-rendered-width", String(width))
     image.setAttribute("data-rendered-height", String(height))
   }
@@ -1213,6 +1349,10 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     if (index === null) {
       return
     }
+    if (this.continuous) {
+      this.layoutContinuousPages()
+      this.syncPageSlots(this.page)
+    }
     for (const slot of this.slots.values()) {
       const page = index.pageAt(slot.page)
       if (page === null) {
@@ -1227,14 +1367,14 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
         if (spacer !== null) {
           const size = this.viewportSize()
           const box = computeComicBox(
-            page,
+            this.trimmed(page),
             {
               ...this.settings,
               fit: this.fitForVariant(this.variantForPage(page)),
             },
             size.width,
             size.height,
-            COMIC_GAP_PIXELS[this.settings.gap],
+            this.gap,
           )
           spacer.setAttribute("height", String(Math.round(box.height * this.zoom)))
           spacer.setAttribute(
@@ -1255,7 +1395,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       return
     }
     const keep = this.keepPages()
-    if (this.settings.mode === "continuous") {
+    if (this.continuous) {
       for (const [page, slot] of this.slots) {
         if (page !== this.page && slot.image !== null && !keep.has(page)) {
           this.resetSlotToPending(slot)
@@ -1311,7 +1451,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
         keep.add(page)
       }
     }
-    if (this.settings.mode === "continuous") {
+    if (this.continuous) {
       for (const slot of this.slots.values()) {
         if (slot.element.dataset.nearby === "true" || slot.element.dataset.visible === "true") {
           keep.add(slot.page)
@@ -1352,7 +1492,7 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
   }
 
   private maybeOriginalNotice(): void {
-    if (this.settings.fit !== "original") {
+    if (this.settings.mode === "webtoon" || this.settings.fit !== "original") {
       return
     }
     const page = this.index?.pageAt(this.page) ?? null
@@ -1381,11 +1521,12 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
   }
 
   private scrollToPage(page: number): void {
+    if (this.continuous) this.syncPageSlots(page)
     const slot = this.slots.get(page)
     if (slot === undefined) {
       return
     }
-    if (this.settings.mode === "continuous") {
+    if (this.continuous) {
       for (const previous of this.slots.values()) {
         previous.element.removeAttribute("data-nearby")
         previous.element.removeAttribute("data-visible")
@@ -1394,6 +1535,13 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     // 程序化滚动期间的异步 scroll 事件可能带着旧布局；先让目标页稳定下来，
     // 避免把用户刚跳到的页又“读”回中间页。
     this.suppressScrollUntil = performance.now() + 500
+    if (this.settings.mode === "webtoon" && this.root) {
+      const rect = slot.element.getBoundingClientRect()
+      const offset = displayOffset(this.pageOffset, this.settings.trimMargins ? this.margins.get(page) : null)
+      this.root.scrollTop += rect.top - this.root.getBoundingClientRect().top + rect.height * offset
+      this.programmaticTop = this.root.scrollTop
+      return
+    }
     let node = slot.element.parentElement
     let scrolled = false
     while (node !== null) {
@@ -1416,13 +1564,14 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     if (index === null) {
       return
     }
-    const location = comicLocation(this.page, index.pageCount, this.settings)
+    const location = comicLocation(this.page, index.pageCount, this.settings, this.pageOffset)
     this.lastLocation = location
     if (location.locatorType !== "comic-page") {
       return
     }
     const payload = location.locatorPayload
     const key = [
+      payload.pageOffset.toFixed(4),
       payload.page,
       payload.direction,
       payload.mode,
@@ -1457,10 +1606,10 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     this.travelDirection = normalized < previous ? -1 : 1
     this.updateCurrentMarker()
     this.emitLocation()
-    if (this.settings.mode === "continuous") {
+    if (this.continuous) {
       this.setStatus(null)
       this.maybeOriginalNotice()
-      if (this.settings.fit === "original") {
+      if (this.settings.mode !== "webtoon" && this.settings.fit === "original") {
         this.refreshOriginalForPageChange(previous)
       }
       void this.loadContinuousWindow(this.renderGeneration)
@@ -1480,10 +1629,11 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
 
   private handleScrolled(): void {
     if (
-      this.settings.mode !== "continuous" ||
+      !this.continuous ||
       this.slots.size === 0 ||
       this.pinchActive ||
-      performance.now() < this.suppressScrollUntil
+      (performance.now() < this.suppressScrollUntil &&
+        (this.settings.mode !== "webtoon" || Math.abs(this.programmaticTop - (this.root?.scrollTop ?? 0)) < 1))
     ) {
       return
     }
@@ -1492,7 +1642,10 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       return
     }
     const hostRect = host.getBoundingClientRect()
-    const visibleTop = hostRect.top + Math.min(80, hostRect.height * 0.2)
+    const webtoon = this.settings.mode === "webtoon"
+    const visibleTop = hostRect.top + (webtoon ? 0 : Math.min(80, hostRect.height * 0.2))
+    const container = this.viewport?.firstElementChild
+    if (container) this.syncPageSlots(this.pageAtOffset(visibleTop - container.getBoundingClientRect().top))
     let bestPage = this.page
     let bestDistance = Number.POSITIVE_INFINITY
     for (const [page, slot] of this.slots) {
@@ -1500,15 +1653,21 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
       const visible =
         rect.bottom > hostRect.top && rect.top < hostRect.bottom
       slot.element.setAttribute("data-visible", visible ? "true" : "false")
-      const distance = Math.abs(rect.top - visibleTop)
+      const distance = webtoon && rect.top <= visibleTop && rect.bottom > visibleTop ? -1 : Math.abs(rect.top - visibleTop)
       if (visible && distance < bestDistance) {
         bestDistance = distance
         bestPage = page
       }
     }
-    if (bestPage !== this.page) {
-      this.setCurrentPage(bestPage)
+    if (webtoon) {
+      const rect = this.slots.get(bestPage)?.element.getBoundingClientRect()
+      if (rect && rect.height > 0) {
+        const offset = (visibleTop - rect.top) / rect.height
+        this.pageOffset = offset <= 0 ? 0 : originalOffset(offset, this.settings.trimMargins ? this.margins.get(bestPage) : null)
+      }
     }
+    if (bestPage !== this.page) this.setCurrentPage(bestPage)
+    else if (webtoon) this.emitLocation()
   }
 
   private readonly handleScroll = (): void => {
@@ -1554,11 +1713,13 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
         direction = event.shiftKey ? "previous" : "next"
         break
       case "Home":
+        this.pageOffset = 0
         this.page = 1
         void this.renderCurrent()
         event.preventDefault()
         return
       case "End":
+        this.pageOffset = 0
         this.page = this.index?.pageCount ?? 1
         void this.renderCurrent()
         event.preventDefault()

@@ -42,14 +42,16 @@ type Options struct {
 	Library *library.Service
 	Jobs    *jobs.Manager
 	// Metadata 为在线元数据抓取服务；为空时不注册元数据路由。
-	Metadata         *metadataservice.Service
-	TranslationURL   string
-	TranslationToken string
-	ReaderFontsDir   string
+	Metadata                               *metadataservice.Service
+	SiyuanURL, SiyuanToken, SiyuanNotebook string
+	TranslationURL                         string
+	TranslationToken                       string
+	ReaderFontsDir                         string
 }
 
 // Server 是阶段2 HTTP 处理器集合。
 type Server struct {
+	siyuan           siyuanConfig
 	store            *store.Store
 	webDir           string
 	version          string
@@ -109,6 +111,7 @@ func New(options Options) (*Server, error) {
 		webDir:        options.WebDir,
 		version:       version,
 		logger:        logger,
+		siyuan:        siyuanConfig{options.SiyuanURL, options.SiyuanToken, options.SiyuanNotebook},
 		storageDirs:   append([]string(nil), options.StorageDirs...),
 		publicOrigin:  canonicalOrigin,
 		secureCookies: secureCookies,
@@ -235,6 +238,9 @@ func New(options Options) (*Server, error) {
 		if err != nil {
 			return nil, err
 		}
+		if server.comicHandlers != nil {
+			handlers.comic = server.comicHandlers.builder
+		}
 		server.cacheHandlers = handlers
 	}
 
@@ -251,6 +257,9 @@ func New(options Options) (*Server, error) {
 
 // Close 释放阅读器资源，尤其是漫画索引器缓存的 RAR 会话与文件句柄。
 func (s *Server) Close() error {
+	if s != nil && s.libraryHandlers != nil {
+		s.libraryHandlers.service.StopSearch()
+	}
 	if s == nil || s.comicHandlers == nil {
 		return nil
 	}
@@ -266,6 +275,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(authSetupPath, s.handleAuthSetup)
 	mux.HandleFunc(authLoginPath, s.handleAuthLogin)
 	mux.HandleFunc(authLogoutPath, s.handleAuthLogout)
+	mux.HandleFunc("/api/v1/system/writer", s.handleWriterHealth)
+	mux.HandleFunc("/api/v1/auth/sessions", s.handleSessions)
+	mux.HandleFunc("/api/v1/auth/sessions/{id}", s.handleSessions)
 	mux.HandleFunc(authOIDCStartPath, s.handleOIDCStart)
 	mux.HandleFunc(authOIDCCallbackPath, s.handleOIDCCallback)
 	mux.HandleFunc("/api/v1/settings/appearance", s.handleAppearance)
@@ -294,6 +306,18 @@ func (s *Server) Handler() http.Handler {
 	// body 或轮换令牌，因此不会产生重复 401/403。
 	if s.libraryHandlers != nil {
 		s.libraryHandlers.RegisterLibraryRoutes(mux)
+		mux.HandleFunc("/api/v1/notes/siyuan", s.siyuanNotes)
+		mux.HandleFunc("/api/v1/devices", s.manageDevices)
+		mux.HandleFunc("/api/v1/devices/{id}", s.manageDevices)
+		mux.HandleFunc("/api/v1/devices/{id}/progress", s.koPreview)
+		mux.HandleFunc("/api/v1/devices/{id}/exchange", s.exchangeKO)
+		mux.HandleFunc("/kosync/", s.koSync)
+		mux.HandleFunc("/kosync/syncs/progress/{document}", s.koSync)
+		mux.HandleFunc("/kobo", s.kobo)
+		mux.HandleFunc("/kobo-sync/{device}/{secret}", s.koboSync)
+		mux.HandleFunc("/kobo-sync/{device}/{secret}/{path...}", s.koboSync)
+		mux.HandleFunc("/opds", s.serveOPDS)
+		mux.HandleFunc("/opds/books/{id}", s.serveOPDS)
 	}
 	if s.taskHandlers != nil {
 		s.taskHandlers.RegisterTaskRoutes(mux)
@@ -340,7 +364,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			}
 			s.logger.Debug("请求完成",
 				"method", r.Method,
-				"path", r.URL.Path,
+				"path", safeRequestPath(r.URL.Path),
 				"status", recorder.status,
 				"duration", time.Since(start),
 				"requestId", requestID,
@@ -349,6 +373,17 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 
 		next.ServeHTTP(recorder, r)
 	})
+}
+
+// Kobo 在路径中携带授权，KOReader 路径可能带文档标识。匹配前的异常请求也脱敏。
+func safeRequestPath(path string) string {
+	if strings.Contains(path, "/kobo-sync") {
+		return "/kobo-sync/[redacted]"
+	}
+	if strings.Contains(path, "/kosync/") {
+		return "/kosync/[redacted]"
+	}
+	return path
 }
 
 func isAPIRequest(path string) bool {

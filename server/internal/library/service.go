@@ -25,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"iread/server/internal/formats"
+	"iread/server/internal/nativebook"
 	"iread/server/internal/reader/document"
 	"iread/server/internal/store"
 )
@@ -121,6 +122,9 @@ type Config struct {
 
 // Service 是上传与书库领域服务。
 type Service struct {
+	search       searchIndexer
+	backups      backupManager
+	imports      importScanner
 	store        *store.Store
 	booksDir     string
 	stagingDir   string
@@ -202,6 +206,9 @@ func NewService(cfg Config) (*Service, error) {
 			return nil, fmt.Errorf("library: 启动恢复失败: %w", err)
 		}
 	}
+	if err := service.preserveLegacyCovers(context.Background()); err != nil {
+		return nil, fmt.Errorf("library: 迁移旧封面失败: %w", err)
+	}
 	return service, nil
 }
 
@@ -258,6 +265,9 @@ func (s *Service) removeTemporary(ctx context.Context, intent store.UploadIntent
 }
 
 func fileExtension(fileName string) string {
+	if strings.HasSuffix(strings.ToLower(fileName), ".fb2.zip") {
+		return "fb2.zip"
+	}
 	return strings.ToLower(strings.TrimPrefix(path.Ext(fileName), "."))
 }
 
@@ -285,6 +295,9 @@ func displayTitleFor(fileName, extracted string, authors []string) string {
 	title := strings.TrimSpace(extracted)
 	if title == "" {
 		base := strings.TrimSpace(strings.TrimSuffix(fileName, path.Ext(fileName)))
+		if fileExtension(fileName) == "fb2.zip" {
+			base = strings.TrimSpace(fileName[:len(fileName)-len(".fb2.zip")])
+		}
 		title = CleanTitle(base, authors)
 	}
 	if title == "" {
@@ -329,10 +342,13 @@ func (s *Service) CreateUploadIntent(ctx context.Context, clientUploadID, fileNa
 	ext := fileExtension(fileName)
 	if !allowedExtension(ext) {
 		return store.UploadIntent{}, false, newReasonError(415, "unsupported_media_type",
-			"仅支持 EPUB、PDF、CBZ、CBR、Markdown、TXT、DOCX、DOC、RTF、ODT 文件", "extension_not_allowed")
+			"仅支持 EPUB、MOBI、AZW3、FB2、FB2.ZIP、PDF、CBZ、CBR、Markdown、TXT、DOCX、DOC、RTF、ODT 文件", "extension_not_allowed")
 	}
 	if byteSize <= 0 {
 		return store.UploadIntent{}, false, newError(400, "invalid_request", "byteSize 必须大于 0")
+	}
+	if nativebook.Supported(ext) && byteSize > nativebook.MaxSize {
+		return store.UploadIntent{}, false, newError(413, "payload_too_large", "MOBI、AZW3、FB2 和 FB2.ZIP 原件不能超过 64 MiB")
 	}
 	if byteSize > MaxFileSize {
 		return store.UploadIntent{}, false, newError(413, "payload_too_large", "单文件不能超过 1 GiB")
@@ -485,6 +501,9 @@ func validateDeclaredContentType(contentType, ext string) *Error {
 		return nil
 	}
 	format, _ := formats.FormatForExtension(ext)
+	if (format == "fb2" && (mediaType == "text/xml" || mediaType == "application/xml")) || (format == "azw3" && mediaType == "application/x-mobipocket-ebook") {
+		return nil
+	}
 	if (format == formats.FormatMarkdown && mediaType == formats.MediaTypeTXT) ||
 		(format == formats.FormatRTF && mediaType == "text/rtf") {
 		return nil
@@ -799,10 +818,20 @@ func (s *Service) failValidation(ctx context.Context, intent store.UploadIntent,
 		message = "文件校验暂不可用"
 		reason = ""
 	case formats.IsRejection(err):
+		if nativebook.Supported(fileExtension(intent.FileName)) {
+			switch reason {
+			case formats.ReasonEncryptedArchive:
+				message = "原件包含 DRM 或加密内容，无法导入"
+			case formats.ReasonArchiveUncompressed:
+				message = "电子书正文、图片或解压开销超出限制"
+			case formats.ReasonCorruptContainer:
+				message = "电子书结构损坏或编码及封装暂不支持"
+			}
+		}
 		if reason == formats.ReasonExtensionNotAllowed {
 			status = 415
 			code = "unsupported_media_type"
-			message = "仅支持 EPUB、PDF、CBZ、CBR、Markdown、TXT、DOCX、DOC、RTF、ODT 文件"
+			message = "仅支持 EPUB、MOBI、AZW3、FB2、FB2.ZIP、PDF、CBZ、CBR、Markdown、TXT、DOCX、DOC、RTF、ODT 文件"
 			reason = ""
 		}
 	case errors.Is(err, context.DeadlineExceeded):

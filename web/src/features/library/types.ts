@@ -49,6 +49,8 @@ export interface BookSummary {
   favorite: boolean
   finished?: boolean
   manualFinished?: boolean
+  trashed?: boolean
+  progressCleared?: boolean
   cover: BookCover | null
   progress: BookProgress | null
   readingCapabilities: ReadingCapabilities
@@ -75,6 +77,9 @@ export interface BookMetadata {
 }
 
 export interface BookDetail extends BookSummary {
+  editions?: { bookId: string; title: string; format: string; reason: string }[]
+  tags?: string[]
+  series?: string
   fileVersion: string
   originalFileName: string
   extension: string
@@ -269,6 +274,8 @@ function parseBookBase(record: Record<string, unknown>): BookSummary {
     status: status as BookStatus,
     favorite: record.favorite === undefined ? false : readBoolean(record, "favorite", "收藏状态"),
     ...(record.finished === undefined ? {} : { finished: readBoolean(record, "finished", "读完状态") }),
+    ...(record.progressCleared === true ? { progressCleared: true } : {}),
+    ...(record.trashed === true ? { trashed: true } : {}),
     ...(record.manualFinished === undefined ? {} : { manualFinished: readBoolean(record, "manualFinished", "手动读完状态") }),
     cover: parseCover(record.cover),
     progress: parseProgress(record.progress),
@@ -334,6 +341,13 @@ export function parseBookDetail(value: unknown): BookDetail {
   }
   return {
     ...parseBookBase(value),
+    ...(Array.isArray(value.editions) ? { editions: value.editions.map((edition: unknown) => {
+      if (!isRecord(edition)) protocolError("无效的版本信息")
+      return { bookId: readString(edition, "bookId", "书籍编号"), title: readString(edition, "title", "标题"),
+        format: readString(edition, "format", "格式"), reason: readString(edition, "reason", "匹配原因") }
+    }) } : {}),
+    ...(Array.isArray(value.tags) ? { tags: value.tags.filter((tag): tag is string => typeof tag === "string") } : {}),
+    ...(typeof value.series === "string" ? { series: value.series } : {}),
     fileVersion: readString(value, "fileVersion", "文件版本"),
     originalFileName: readString(value, "originalFileName", "原始文件名"),
     extension: readString(value, "extension", "文件扩展名"),

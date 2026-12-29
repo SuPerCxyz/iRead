@@ -89,7 +89,7 @@ func (r *ReaderManifestStoreResolver) ResolveManifestBookState(ctx context.Conte
 		Source: epub.Source{
 			BookID:         detail.BookID,
 			FileVersion:    detail.File.SHA256,
-			Format:         detail.Format,
+			Format:         readerFormat(detail.Format),
 			StorageRelPath: detail.File.StorageRelPath,
 			IndexVersion:   detail.IndexVersion,
 			ByteSize:       detail.ByteSize,

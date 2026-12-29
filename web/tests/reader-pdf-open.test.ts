@@ -7,6 +7,7 @@ import {
   PDF_WRITE_BEHIND_LIMIT,
   PdfLoadError,
   HttpPdfRangeTransport,
+  PDF_RANGE_CHUNK_SIZE,
   fetchInitialRange,
   loadPdfChunk,
 } from "../src/features/reader/pdf/range"
@@ -305,6 +306,35 @@ describe("已缓存 PDF 首块的授权与版本校验", () => {
       headers: { "Content-Type": "application/pdf", "Content-Range": "bytes 0-63/64", ETag: etag },
     })
   }
+
+  it("合并相邻未缓存块，跳过中间命中，仍逐块写回", async () => {
+    const { cache, fetchImpl, persistent } = setup(false)
+    const size = PDF_RANGE_CHUNK_SIZE
+    const total = 4 * size
+    persistent.readPdfChunk.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce({
+      bytes: new Uint8Array(size).fill(2), totalBytes: total, contentType: "application/pdf", etag,
+    })
+    fetchImpl.mockImplementation(async (_, init) => {
+      const range = new Headers(init?.headers).get("Range")!
+      const [start, end] = range.slice(6).split("-").map(Number)
+      return new Response(Uint8Array.from({ length: end + 1 - start }, (_, i) => Math.floor((start + i) / size)), {
+        status: 206,
+        headers: { "Content-Range": `bytes ${start}-${end}/${total}`, "Content-Type": "application/pdf" },
+      })
+    })
+    const onRequest = vi.fn()
+    const transport = new HttpPdfRangeTransport(new URL("https://example.test/content"), {
+      length: total, initialData: new Uint8Array(), signal: new AbortController().signal,
+      fetchImpl, cache, onRequest, onError: vi.fn(),
+    })
+    const onData = vi.spyOn(transport, "onDataRange").mockImplementation(() => {})
+    transport.requestDataRange(0, total)
+    await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1))
+    expect(onRequest.mock.calls.map(([request]) => request.bytes)).toEqual([size * 2, size])
+    expect(cache.memory.set).toHaveBeenCalledTimes(4) // 命中持久缓存的块也进入内存
+    const received = onData.mock.calls[0][1]!
+    expect([0, 1, 2, 3].map(i => received[i * size])).toEqual([0, 1, 2, 3])
+  })
 
   it("在线重开校验强 ETag 和长度后无需传回 PDF 正文", async () => {
     const fixture = setup()

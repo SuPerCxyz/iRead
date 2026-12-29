@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   DEFAULT_PDF_VIEW,
   pdfLocation,
+  pdfSpread,
 } from "../src/features/reader/pdf/model"
 import {
   legacyPdfViewPatch,
@@ -37,6 +38,25 @@ function record(
     builtInVersion: 2,
   }
 }
+
+describe("PDF 双页与封面", () => {
+  it("不同页数的左右两侧都定位到同一跨页，封面与末页不出现虚页", () => {
+    for (const mode of ["double", "book"] as const) {
+      for (let count = 1; count <= 12; count++) {
+        const seen: number[] = []
+        while (seen.length < count) {
+          const first = seen.length + 1
+          const spread = pdfSpread(first, count, mode)
+          const cover = first === 1 && mode === "book"
+          expect(spread).toEqual(cover || first === count ? [first] : [first, first + 1])
+          for (const side of spread) expect(pdfSpread(side, count, mode)).toEqual(spread)
+          seen.push(...spread)
+        }
+        expect(seen).toEqual(Array.from({ length: count }, (_, index) => index + 1))
+      }
+    }
+  })
+})
 
 describe("PDF 默认视图", () => {
   it("内置默认是手动 100%，不是自动适宽", () => {

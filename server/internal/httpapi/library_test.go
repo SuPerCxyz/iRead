@@ -693,3 +693,201 @@ func TestBookListTitleSortPagination(t *testing.T) {
 		t.Fatalf("title 第二页 = %+v", page2)
 	}
 }
+
+func TestDirectoryImportAndRetry(t *testing.T) {
+	env := newLibraryHTTPEnv(t, readableTestValidator(), allowAllMiddleware, allowAllMiddleware)
+	const url = "/api/v1/imports"
+	readingData[any](t, env.request(http.MethodPost, url, nil, ""), 409)
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("alpha.epub", "identical")
+	write("sub/duplicate.epub", "identical")
+	write("invalid.txt", "")
+	write("ignored.other", "unsupported")
+	if err := os.Symlink(filepath.Join(dir, "alpha.epub"), filepath.Join(dir, "link.epub")); err != nil {
+		t.Log("symlink unsupported", err)
+	}
+	stop := env.service.StartImports(t.Context(), dir)
+	defer stop()
+	wait := func() library.ImportStatus {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			status := readingData[library.ImportStatus](t, env.request(http.MethodGet, url, nil, ""), 200)
+			if status.Enabled && !status.Running && status.FinishedAt != nil {
+				return status
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("scan timed out")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	first := wait()
+	if first.Scanned != 3 || first.Imported != 1 || first.Duplicates != 1 || first.Failed != 1 || len(first.Errors) != 1 {
+		t.Fatalf("first scan: %+v", first)
+	}
+	write("invalid.txt", "repaired")
+	readingData[any](t, env.request(http.MethodPost, url, nil, ""), 202)
+	second := wait()
+	if second.Imported != 1 || second.Duplicates != 2 || second.Failed != 0 || len(env.getList(t, "/api/v1/books").Data) != 2 {
+		t.Fatalf("retry: %+v", second)
+	}
+	if source, err := os.ReadFile(filepath.Join(dir, "sub", "duplicate.epub")); err != nil || string(source) != "identical" {
+		t.Fatal("source changed")
+	}
+	stop()
+	if err := os.Remove(filepath.Join(dir, "invalid.txt")); err != nil {
+		t.Fatal(err)
+	}
+	stopRestarted := env.service.StartImports(t.Context(), dir)
+	defer stopRestarted()
+	restarted := wait()
+	if restarted.Imported != 0 || restarted.Unchanged != 2 || restarted.Duplicates != 2 || len(env.getList(t, "/api/v1/books").Data) != 2 {
+		t.Fatalf("restart %+v", restarted)
+	}
+	write("alpha.epub", "different")
+	readingData[any](t, env.request(http.MethodPost, url, nil, ""), 202)
+	changed := wait()
+	if changed.Imported != 1 || changed.Unchanged != 1 || len(env.getList(t, "/api/v1/books").Data) != 3 {
+		t.Fatalf("changed %+v", changed)
+	}
+
+}
+
+func TestBackupCreateVerifyRestoreIsolated(t *testing.T) {
+	env := newLibraryHTTPEnv(t, readableTestValidator(), allowAllMiddleware, allowAllMiddleware)
+	original := []byte("original bytes")
+	upload := env.upload("backup.epub", original)
+	task, ok, err := env.store.ClaimNextTask(t.Context(), time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("claim %v", err)
+	}
+	if _, err := env.store.FinalizeBookIndexTask(t.Context(), task.ID, store.BookIndexData{ExtractionStatus: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := env.store.SaveExternalCover(t.Context(), *upload.BookID, "cover:1:998", "test", time.Now(), true, []byte("grid"), []byte("detail")); err != nil || !ok {
+		t.Fatalf("seed cover %v", err)
+	}
+	const api = "/api/v1/backups"
+	dir := t.TempDir()
+	db := filepath.Join(filepath.Dir(env.booksDir), "db")
+	stop := env.service.EnableBackups(t.Context(), dir, db)
+	defer stop()
+	run := func(op, id string) library.BackupStatus {
+		t.Helper()
+		body, _ := json.Marshal(map[string]string{"operation": op, "id": id})
+		readingData[any](t, env.request(http.MethodPost, api, body, "application/json"), 202)
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			status := readingData[library.BackupStatus](t, env.request(http.MethodGet, api, nil, ""), 200)
+			if !status.Running {
+				return status
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("backup timed out")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(env.booksDir, "untracked.txt"), original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	device := store.SessionRecord{ID: strings.Repeat("a", 64), UserID: "admin", CreatedAt: now, LastSeenAt: now, IdleExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(time.Hour)}
+	if ok, err := env.store.CreateAdminSession(t.Context(), "fixture", now, device, ""); err != nil || !ok {
+		t.Fatalf("seed backup session %v", err)
+	}
+	ko := store.Device{ID: strings.Repeat("b", 32), Kind: "koreader", Name: "test", CreatedAt: now.Format(time.RFC3339)}
+	if err := env.store.CreateDevice(t.Context(), ko, strings.Repeat("c", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.SaveKOProgress(t.Context(), ko.ID, "doc", []byte("{}"), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.SetSiyuanTarget(t.Context(), "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	first := run("create", "")
+	if !first.Success || first.Orphaned != 1 || len(first.Items) != 1 || first.Checked != 1 || first.Total != 1 {
+		t.Fatalf("create %+v", first)
+	}
+	id := first.Items[0].ID
+	index := readingData[library.BackupManifest](t, env.request(http.MethodGet, api+"/"+id+"/manifest", nil, ""), 200)
+	if len(index.Originals) != 1 || index.Originals[0].ID != *upload.BookID {
+		t.Fatal("backup manifest incomplete")
+	}
+	if !run("verify", id).Success || !run("restore", id).Success {
+		t.Fatal("verify/restore failed")
+	}
+	roots, err := filepath.Glob(filepath.Join(dir, "restore-*"))
+	if err != nil || len(roots) != 1 {
+		t.Fatal("restore directory not isolated")
+	}
+	restored, err := store.Open(t.Context(), filepath.Join(roots[0], "db", "iread.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if err := restored.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	restoredService, err := library.NewService(library.Config{Store: restored, BooksDir: filepath.Join(roots[0], "books")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, variant := range []string{"grid", "detail"} {
+		f, apiErr := restoredService.OpenCover(t.Context(), *upload.BookID, variant, 1)
+		if apiErr != nil {
+			t.Fatal(apiErr)
+		}
+		data, err := io.ReadAll(f.File)
+		f.File.Close()
+		if err != nil || string(data) != variant {
+			t.Fatal("restored cover mismatch")
+		}
+	}
+	if items, err := restored.KOProgress(t.Context(), ko.ID, ""); err != nil || len(items) != 0 {
+		t.Fatal("orphaned device data")
+	}
+	if target, err := restored.SiyuanTarget(t.Context()); err != nil || target != "" {
+		t.Fatal("restored external account")
+	}
+	if _, found, err := restored.GetSession(t.Context(), device.ID); err != nil || found {
+		t.Fatal("restored an old session")
+	}
+	if _, found, err := env.store.GetSession(t.Context(), device.ID); err != nil || !found {
+		t.Fatal("changed active session")
+	}
+	copy, err := restored.BookFileByBookID(t.Context(), *upload.BookID)
+	if err != nil || copy.SHA256 != index.Originals[0].SHA256 {
+		t.Fatal("restored registration mismatch")
+	}
+	backupFile := filepath.Join(dir, id, "books", copy.StorageRelPath)
+	if err := os.WriteFile(backupFile, []byte("damaged bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if report := run("verify", id); report.Success || report.Damaged != 1 || run("restore", id).Success {
+		t.Fatal("corrupted backup accepted")
+	}
+	if err := os.Remove(backupFile); err != nil {
+		t.Fatal(err)
+	}
+	if report := run("verify", id); report.Success || report.Missing != 1 {
+		t.Fatal(report)
+	}
+	for _, root := range []string{env.booksDir, filepath.Join(roots[0], "books")} {
+		content, err := os.ReadFile(filepath.Join(root, copy.StorageRelPath))
+		if err != nil || !bytes.Equal(content, original) {
+			t.Fatal("source or restored file changed")
+		}
+	}
+}

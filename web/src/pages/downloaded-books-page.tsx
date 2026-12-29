@@ -1,9 +1,12 @@
+import { ToolSync } from "@/features/offline/tool-sync"
 import { useState } from "react"
 import { Link } from "react-router-dom"
 
 import { Button } from "@/components/ui/button"
 import { useAuth } from "@/features/auth/context"
 import { FORMAT_LABELS, formatByteSize } from "@/features/library/types"
+import { SyncCenter } from "@/features/offline/sync-center"
+import { DownloadManagement } from "@/features/offline/download-management"
 import { OfflineDownloadUsage } from "@/features/offline/download-usage"
 import { cancelOfflineDownload, deleteOfflineDownload, startOfflineDownload, useOfflineCatalog, useOfflineJobs } from "@/features/offline/downloads"
 import { offlineDownloadError } from "@/features/offline/pack"
@@ -45,6 +48,8 @@ export function DownloadedBooksPage() {
           )}
         </header>
         <OfflineDownloadUsage catalog={catalog} />
+        {generation && <DownloadManagement key={generation} books={books} />}
+        {generation ? <SyncCenter connected={connected} books={books} /> : null}
         {generation !== null ? (
             <>
               {query.isSuccess && books.length === 0 && jobs.length === 0 ?
@@ -59,7 +64,7 @@ export function DownloadedBooksPage() {
                         job.message ?? "正在下载到本机…"}</p>
                     </div>
                     {job.status === "downloading" ? <Button type="button" variant="outline" onClick={() => cancelOfflineDownload(job.book.bookId)}>取消下载</Button> :
-                      connected ? <Button type="button" variant="outline" onClick={() => void startOfflineDownload(job.book)}>重试</Button> : null}
+                      connected ? <Button type="button" variant="outline" onClick={() => void startOfflineDownload(job.book, job.repair)}>重试</Button> : null}
                   </li>
                 ))}
               </ul> : null}
@@ -70,10 +75,15 @@ export function DownloadedBooksPage() {
                       <strong>{pack.book.title}</strong>
                       <p>{FORMAT_LABELS[pack.book.format]} · <span data-offline-pack-bytes={pack.bytes}>{formatByteSize(pack.bytes)}</span>
                         {pack.invalidated ? " · 原件已变化，请重新下载" : pack.complete ? null : " · 本机副本不完整"}</p>
+                      <ToolSync key={pack.id} pack={pack} connected={connected} />
                     </div>
                     <div className="iread-offline-actions">
                       {pack.complete ? <Button asChild><Link to={offlineBookPath(pack.book.bookId)}
                         state={{ from: DOWNLOADED_BOOKS_PATH, scrollY: 0 }}>打开</Link></Button> : null}
+                      {!pack.complete && connected && !jobs.some(job => job.book.bookId === pack.book.bookId) ?
+                        <Button disabled={removing !== null} onClick={() => void startOfflineDownload(pack.book, true)}>
+                          {pack.invalidated ? "下载最新版本" : "修复本机副本"}
+                        </Button> : null}
                       <Button type="button" variant="outline" disabled={removing !== null} onClick={() => void remove(pack.book.bookId)}>
                         {removing === pack.book.bookId ? "正在移除…" : "移除本机副本"}
                       </Button>

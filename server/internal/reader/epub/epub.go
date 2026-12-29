@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"iread/server/internal/bookfiles"
+	"iread/server/internal/nativebook"
 )
 
 var (
@@ -45,6 +46,7 @@ type Source struct {
 
 // Builder 读取 books 根目录下的 EPUB 原件。
 type Builder struct {
+	native   nativeCache
 	booksDir string
 }
 
@@ -74,6 +76,9 @@ func (b *Builder) Build(ctx context.Context, source Source) (Manifest, error) {
 	}
 	if err := ctx.Err(); err != nil {
 		return Manifest{}, err
+	}
+	if nativebook.Format(source.StorageRelPath) != "" {
+		return b.nativeManifest(ctx, source)
 	}
 	archive, err := b.openArchive(source.StorageRelPath)
 	if err != nil {

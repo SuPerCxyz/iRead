@@ -33,6 +33,7 @@ type DTO struct {
 	LocatorType    string          `json:"locatorType"`
 	LocatorPayload json.RawMessage `json:"locatorPayload"`
 	Label          string          `json:"label"`
+	Category       string          `json:"category"`
 	Revision       string          `json:"revision"`
 	CreatedAt      string          `json:"createdAt"`
 	UpdatedAt      string          `json:"updatedAt"`

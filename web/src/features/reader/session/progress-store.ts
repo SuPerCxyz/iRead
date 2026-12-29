@@ -171,6 +171,7 @@ export interface ProgressPersistence {
     bookId: string,
     baseRevision: string,
     restartRevision?: string,
+    expected?: ProgressOutboxRecord,
   ): Promise<ProgressOutboxRecord | null>
 }
 
@@ -614,6 +615,29 @@ export class ReaderProgressStore implements ProgressPersistence {
       } satisfies OutboxStoreRecord)
     }
     await transactionDone(tx)
+  }
+
+  async clearSynced(bookId: string, snapshot: ProgressSnapshotRecord | null, expected?: ProgressOutboxRecord): Promise<boolean> {
+    const db = await this.#requireDb()
+    const tx = db.transaction([PROGRESS_SNAPSHOT_STORE, PROGRESS_OUTBOX_STORE], "readwrite")
+    const snapshots = tx.objectStore(PROGRESS_SNAPSHOT_STORE)
+    const queue = tx.objectStore(PROGRESS_OUTBOX_STORE)
+    const [stored, pending] = await Promise.all([
+      requestToPromise<SnapshotStoreRecord | undefined>(snapshots.get(bookId)),
+      requestToPromise<OutboxStoreRecord | undefined>(queue.get(bookId)),
+    ])
+    const current = parseSnapshotRecord(stored, bookId)
+    const sameQueue = expected
+      ? expected.state === "conflict" && JSON.stringify(parseOutboxRecord(pending, bookId)) === JSON.stringify(expected)
+      : !pending || (pending.state === "idle" && !pending.pending && !pending.queued && !pending.inFlight)
+    const safe = sameQueue &&
+      (!stored || !!current) && JSON.stringify(current) === JSON.stringify(snapshot)
+    if (safe) {
+      snapshots.delete(bookId)
+      queue.delete(bookId)
+    }
+    await transactionDone(tx)
+    return safe
   }
 
   async getSnapshot(
@@ -1111,6 +1135,7 @@ export class ReaderProgressStore implements ProgressPersistence {
     bookId: string,
     baseRevision: string,
     restartRevision?: string,
+    expected?: ProgressOutboxRecord,
   ): Promise<ProgressOutboxRecord | null> {
     const db = await this.#requireDb()
     const nowIso = new Date(this.#now()).toISOString()
@@ -1132,13 +1157,14 @@ export class ReaderProgressStore implements ProgressPersistence {
       existing === undefined
         ? null
         : parseOutboxRecord(existing, bookId)
-    if (record === null || record.pending === null) {
+    if (record === null || record.pending === null || (expected && JSON.stringify(record) !== JSON.stringify(expected))) {
       await transactionDone(tx)
       return null
     }
     const next: ProgressOutboxRecord = {
       ...record,
-      pending: { ...record.pending, baseRevision, restartRevision },
+      pending: { ...(record.queued ?? record.pending), baseRevision, restartRevision },
+      queued: null,
       state: "pending",
       conflict: null,
       lastError: "",

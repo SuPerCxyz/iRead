@@ -1,5 +1,5 @@
 import type { BackgroundTask } from "@/features/library/types"
-import { bookFormatForExtension } from "@/features/library/formats"
+import { bookFormatForExtension, reflowableFormat } from "@/features/library/formats"
 import { indexTaskStatus } from "@/features/library/index-task"
 
 import type {
@@ -48,6 +48,7 @@ export interface UploadSelectionOptions {
 }
 
 function fileExtension(name: string): string {
+  if (name.toLowerCase().endsWith(".fb2.zip")) return ".fb2.zip"
   const index = name.lastIndexOf(".")
   if (index < 0) {
     return ""
@@ -117,7 +118,8 @@ export function prepareUploadSelection<T extends FileLike>(
       continue
     }
     const extension = fileExtension(file.name)
-    if (bookFormatForExtension(extension) === null) {
+    const format = bookFormatForExtension(extension)
+    if (format === null) {
       rejections.push({
         fileName: file.name,
         message: "请上传支持的电子书、漫画或文档文件。",
@@ -129,6 +131,10 @@ export function prepareUploadSelection<T extends FileLike>(
         fileName: file.name,
         message: "文件为空，无法上传。",
       })
+      continue
+    }
+    if (format !== "epub" && reflowableFormat(format) && file.size > 64 * 2 ** 20) {
+      rejections.push({ fileName: file.name, message: "该格式文件超过 64 MiB，无法上传。" })
       continue
     }
     if (file.size > MAX_UPLOAD_BYTES) {

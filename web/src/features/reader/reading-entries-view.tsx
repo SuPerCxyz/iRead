@@ -8,14 +8,18 @@ import { Button } from "@/components/ui/button"
 import { PageEmpty } from "@/components/app/page-empty"
 import { QueryError } from "@/features/library/components/query-error"
 import { describeApiError } from "@/features/library/errors"
+import { AlertDialogConfirm } from "@/features/library/shelves/confirm-dialog"
+import { siyuanPath, type SiyuanConfig } from "@/features/settings/content-privacy"
+import { ApiError, apiGet, apiPost } from "@/lib/api"
 import { useLoginOnAuthError } from "@/features/library/hooks"
 
-import { chapterFavoritesKey, getReadingEntries, readingNotesMarkdown, setChapterFavorite, updateChapterFavorite, useReadingEntries, type ReadingEntry } from "./reading-entries"
+import { chapterFavoritesKey, getReadingEntries, readingLibraryMarkdown, readingNotesMarkdown, setChapterFavorite, updateChapterFavorite, useReadingEntries, type ReadingEntry } from "./reading-entries"
 import { ReadingNoteDialog } from "./reading-note-dialog"
 import { annotationKey, readingEntriesKey, setAnnotationNote, setAnnotationState, setSelectionAnnotation } from "./reading-tools"
 
-export function ReadingEntriesList({ query, showBook, canRead = true }: {
+export function ReadingEntriesList({ query, showBook, canRead = true, searching = false }: {
   query: ReturnType<typeof useReadingEntries>
+  searching?: boolean
   showBook: boolean
   canRead?: boolean
 }) {
@@ -52,7 +56,17 @@ export function ReadingEntriesList({ query, showBook, canRead = true }: {
     },
   })
   useLoginOnAuthError(query.error ?? change.error)
-  const entries = query.data?.pages.flatMap(page => page.items) ?? []
+  const [review, setReview] = useState<number | null>(null)
+  const all = query.data?.pages.flatMap(page => page.items) ?? []
+  const index = Math.max(0, Math.min(review ?? 0, all.length - 1))
+  const entries = review === null ? all : all.slice(index, index + 1)
+  async function advance() {
+    if (query.hasNextPage && index + 1 === all.length) {
+      const more = await query.fetchNextPage()
+      if (more.isError) return
+    }
+    setReview(index + 1)
+  }
 
   return (
     <>
@@ -74,10 +88,19 @@ export function ReadingEntriesList({ query, showBook, canRead = true }: {
         </AlertDescription></Alert>
       ) : null}
       {query.isSuccess && !entries.length ? (
-        showBook ? <PageEmpty icon={Bookmark} title="暂无书摘"
+        searching ? <PageEmpty icon={Bookmark} title="未找到匹配的书摘" description="请更换关键词或切换书籍。" /> : showBook ? <PageEmpty icon={Bookmark} title="暂无书摘"
           description="阅读时可以收藏章节，或者选中文字后添加划线、收藏和笔记。" />
           : <p className="iread-book__muted">暂无划线与收藏。</p>
       ) : null}
+      {showBook && !!all.length && <div className="iread-excerpts__header">
+        {review === null ? <Button variant="outline" size="sm" onClick={() => setReview(0)}>逐条回顾</Button> : <>
+          <Button variant="outline" size="sm" disabled={!index} onClick={() => setReview(index - 1)}>上一条</Button>
+          <span role="status">第 {index + 1} 条</span>
+          <Button variant="outline" size="sm" disabled={query.isFetchingNextPage || (!query.hasNextPage && index + 1 === all.length)}
+            onClick={() => void advance()}>下一条</Button>
+          <Button variant="ghost" size="sm" onClick={() => setReview(null)}>结束回顾</Button>
+        </>}
+      </div>}
       {entries.length ? (
         <ul className="iread-annotation-list">
           {entries.map(item => {
@@ -87,6 +110,7 @@ export function ReadingEntriesList({ query, showBook, canRead = true }: {
             return (
               <li key={`${item.kind}:${target.id}`}>
                 {showBook ? <p className="iread-excerpts__book">{target.bookTitle}</p> : null}
+                {item.createdAt && <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString()}</time>}
                 {labels?.length ? <p className="iread-reading-entry__path">{labels.join(" / ")}</p> : null}
                 {item.kind === "selection" ? <blockquote>{item.selection.quote}</blockquote> : null}
                 {target.note ? <p className="iread-reading-entry__note">{target.note}</p> : null}
@@ -96,6 +120,9 @@ export function ReadingEntriesList({ query, showBook, canRead = true }: {
                     <Link to={to} state={{ from: location.pathname + location.search, scrollY: window.scrollY }}>
                       {item.kind === "chapter" ? "前往章节" : "回到原文"}
                     </Link>
+                  </Button> : null}
+                  {!target.available && (item.kind === "selection" || labels?.length) ? <Button asChild size="sm" variant="outline">
+                    <Link to="/library?scope=text" state={{ relocate: item.kind === "selection" ? item.selection.quote : labels?.at(-1) }}>重新查找原文</Link>
                   </Button> : null}
                   {target.saved || target.available ? <Button size="sm" variant="ghost" disabled={change.isPending}
                     onClick={() => change.mutate({ item })}>{target.saved ? "取消收藏" : "收藏"}</Button> : null}
@@ -108,7 +135,7 @@ export function ReadingEntriesList({ query, showBook, canRead = true }: {
           })}
         </ul>
       ) : null}
-      {query.hasNextPage ? <Button variant="outline" disabled={query.isFetchingNextPage}
+      {review === null && query.hasNextPage ? <Button variant="outline" disabled={query.isFetchingNextPage}
         onClick={() => { void query.fetchNextPage() }}>{query.isFetchingNextPage ? "正在加载…" : "加载更多"}</Button> : null}
       {editor ? <ReadingNoteDialog
         note={(editor.item.kind === "chapter" ? editor.item.chapter.note : editor.item.selection.note) ?? ""}
@@ -127,32 +154,82 @@ export function ReadingEntriesList({ query, showBook, canRead = true }: {
   )
 }
 
-export function ReadingNotesExport({ bookId, bookTitle, disabled }: { bookId: string; bookTitle: string; disabled?: boolean }) {
+function selectNoteFile(title: string) {
+  const browser = window as Window & {
+    showSaveFilePicker?: (options: { suggestedName: string; types: { description: string; accept: Record<string, string[]> }[] }) => Promise<FileSystemFileHandle>
+  }
+  const name = Array.from(title.replace(/[^\p{L}\p{N} _-]/gu, "-")).slice(0, 80).join("").trim()
+  return browser.showSaveFilePicker?.({ suggestedName: (name || "阅读笔记") + ".md",
+    types: [{ description: "Markdown", accept: { "text/markdown": [".md"] } }] })
+}
+
+export function ReadingNotesExport({ bookId, bookTitle, disabled, search = "", tag = "" }: { tag?: string; search?: string; bookId: string; bookTitle: string; disabled?: boolean }) {
+  const [concise, setConcise] = useState(false)
+  const [preview, setPreview] = useState<{ notebook: string; title: string; count: number; markdown: string; bookIds: string[] } | null>(null)
   const active = useRef<AbortController | null>(null)
   const [state, setState] = useState<{ busy?: boolean; error?: unknown; message?: string }>({})
   useEffect(() => () => active.current?.abort(), [])
 
-  const download = async () => {
+  const download = async (destination: "markdown" | "obsidian" | "siyuan" = "markdown") => {
     if (active.current) return
     const request = new AbortController()
     active.current = request
     setState({ busy: true })
     try {
+      const handle = destination === "obsidian" ? await selectNoteFile(bookTitle) : undefined
+      if (destination === "obsidian" && !handle) {
+        setState({ message: "当前浏览器不支持直接保存文件，请导出 Markdown 后移入 Obsidian 仓库。" })
+        return
+      }
       const entries: ReadingEntry[] = []
       let before: string | undefined
       do {
-        const page = await getReadingEntries(bookId, false, before, request.signal)
+        const page = await getReadingEntries(bookId, true, before, request.signal, search, tag)
         entries.push(...page.items)
         before = page.next ?? undefined
       } while (before)
       if (request.signal.aborted) return
       if (!entries.length) {
-        setState({ message: "本书没有可导出的收藏和笔记。" })
+        setState({ message: "当前范围内没有可导出的书摘。" })
         return
       }
-      const title = entries[0].kind === "chapter" ? entries[0].chapter.bookTitle : entries[0].selection.bookTitle
+      const title = !bookId ? bookTitle : entries[0].kind === "chapter" ? entries[0].chapter.bookTitle : entries[0].selection.bookTitle
       const fileName = Array.from((title || bookTitle).replace(/[^\p{L}\p{N} _-]/gu, "-")).slice(0, 80).join("").trim() || "阅读笔记"
-      const href = URL.createObjectURL(new Blob([readingNotesMarkdown(title || bookTitle, entries)], { type: "text/markdown;charset=utf-8" }))
+      const markdown = bookId ? readingNotesMarkdown(title || bookTitle, entries, concise) : readingLibraryMarkdown(entries, concise)
+      if (destination === "siyuan") {
+        const config = await apiGet<SiyuanConfig>(siyuanPath, request.signal)
+        if (!config.enabled) {
+          setState({ message: "思源尚未授权，请在设置的隐私与联网中配置并授权。" })
+          return
+        }
+        const bookIds = [...new Set(entries.map(entry => entry.kind === "chapter" ? entry.chapter.bookId : entry.selection.bookId))]
+        if (bookIds.length > 1000 || new Blob([JSON.stringify({ title: fileName, markdown, bookIds })]).size > 2 ** 20) {
+          setState({ message: "超出思源单次发送上限，请按书籍或关键词缩小范围。" })
+          return
+        }
+        setPreview({ title: fileName, count: entries.length, notebook: config.notebookId, bookIds, markdown })
+        setState({})
+        return
+      }
+      if (handle) {
+        if (!handle.name.toLowerCase().endsWith(".md")) {
+          setState({ message: "请选择 Markdown 文件（.md）。" })
+          return
+        }
+        const stream = await handle.createWritable()
+        try {
+          request.signal.throwIfAborted()
+          await stream.write(markdown)
+          request.signal.throwIfAborted()
+          await stream.close()
+        } catch (error) {
+          await stream.abort().catch(() => undefined)
+          throw error
+        }
+        setState({ message: "已写入选定的 Markdown 文件，本次文件授权已结束。" })
+        return
+      }
+      const href = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }))
       const link = document.createElement("a")
       link.href = href
       link.download = `${fileName}.md`
@@ -162,17 +239,48 @@ export function ReadingNotesExport({ bookId, bookTitle, disabled }: { bookId: st
       window.setTimeout(() => URL.revokeObjectURL(href), 1000)
       setState({ message: "已导出 Markdown。" })
     } catch (error) {
-      if (!request.signal.aborted) setState({ error })
+      if (!request.signal.aborted) setState(error instanceof DOMException && error.name === "AbortError"
+        ? { message: "已取消保存。" } : { error })
     } finally {
       if (active.current === request) active.current = null
     }
   }
 
+  async function send() {
+    if (!preview || state.busy) return
+    setState({ busy: true })
+    try {
+      const { title, markdown, bookIds } = preview
+      await apiPost(siyuanPath, { title, markdown, bookIds })
+      setState({ message: "已发送到思源。" })
+    } catch (error) {
+      setState({ message: error instanceof ApiError && error.status === 403 ? "发送被阻止，请核对思源授权与书籍隐私设置。"
+        : "未确认发送结果。请先核对目标笔记本，再决定是否重试。" })
+    } finally {
+      setPreview(null)
+    }
+  }
+
   return (
     <div className="iread-reading-export">
+      <div className="iread-excerpts__header">
       <Button size="sm" variant="outline" disabled={state.busy || disabled} onClick={() => void download()}>
         <Download aria-hidden="true" />{state.busy ? "正在导出…" : state.error ? "重试导出 Markdown" : "导出 Markdown"}
       </Button>
+      <details>
+        <summary>导出模板与笔记服务</summary>
+        <label><input type="checkbox" disabled={state.busy} checked={concise} onChange={e => setConcise(e.target.checked)} /> 精简模板（隐藏原文位置）</label>
+        <p>选择 Obsidian 仓库中的 Markdown 文件，保存会替换所选文件，不保留本次文件句柄。</p>
+        <div className="iread-excerpts__header">
+          <Button size="sm" variant="outline" disabled={state.busy || disabled} onClick={() => void download("obsidian")}>保存到 Obsidian</Button>
+          <Button size="sm" variant="outline" disabled={state.busy || disabled} onClick={() => void download("siyuan")}>发送到思源</Button>
+          <Link to="/settings?group=privacy">管理思源授权</Link>
+        </div>
+      </details>
+      </div>
+      <AlertDialogConfirm open={!!preview} title="发送到思源？" busy={state.busy} confirmLabel="确认发送"
+        description={preview ? `目标笔记本 ${preview.notebook}。将发送“${preview.title}”中 ${preview.bookIds.length} 本书的 ${preview.count} 条书摘，包含书名、章节、选段和笔记${concise ? "。" : "以及位置。"}` : ""}
+        onOpenChange={open => { if (!open && !state.busy) setPreview(null) }} onConfirm={() => void send()} />
       {state.error ? <p role="alert">{describeApiError(state.error, { fallback: "导出失败，请重试。" })}</p> : null}
       {state.message ? <p role="status">{state.message}</p> : null}
     </div>

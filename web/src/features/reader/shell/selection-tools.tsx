@@ -18,6 +18,8 @@ type TranslationState = {
 }
 
 export function ReaderSelectionTools({
+  offline,
+  bookId,
   selection,
   annotations,
   busy,
@@ -25,6 +27,8 @@ export function ReaderSelectionTools({
   onEditNote,
   onNotice,
 }: {
+  offline?: boolean
+  bookId: string
   selection: ReaderSelection | null
   annotations: ReaderAnnotation[]
   busy: boolean
@@ -54,13 +58,13 @@ export function ReaderSelectionTools({
     request.current = controller
     setTranslation({ quote, to, pending: true })
     try {
-      const output = await translateSelection(quote, to, controller.signal)
+      const output = await translateSelection(bookId, quote, to, controller.signal)
       if (!controller.signal.aborted) setTranslation({ quote, to, output, pending: false })
     } catch (error) {
       if (controller.signal.aborted) return
       setTranslation({
         quote, to, pending: false,
-        error: error instanceof ApiError && (error.code === "translation_busy" || error.code === "translation_unavailable")
+        error: error instanceof ApiError && (error.code === "content_offline" || error.code === "translation_busy" || error.code === "translation_unavailable")
           ? error.message
           : describeApiError(error, { fallback: "暂时无法翻译，请重试。" }),
       })
@@ -82,7 +86,7 @@ export function ReaderSelectionTools({
             onClick={() => onToggle(selection, "highlighted", marked)}>
             <Highlighter aria-hidden="true" />{marked?.highlighted ? "取消高亮" : "高亮"}
           </Button>
-          <Button size="sm" variant="ghost" aria-describedby={translationHintId}
+          <Button size="sm" variant="ghost" disabled={offline} aria-describedby={translationHintId}
             onClick={() => {
               const quote = selection.quote.trim()
               void translate(quote, /\p{Script=Han}/u.test(quote) ? "en" : "zh-Hans")
@@ -94,7 +98,7 @@ export function ReaderSelectionTools({
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => onEditNote(selection, marked)}>
             <StickyNote aria-hidden="true" />{marked?.note ? "编辑笔记" : "笔记"}
           </Button>
-          <span id={translationHintId} className="iread-reader-selection-tools__hint">在线翻译会将所选文字发送给当前翻译服务。</span>
+          <span id={translationHintId} className="iread-reader-selection-tools__hint"> {offline ? "离线阅读时不能使用翻译。" : "在线翻译会将所选文字发送给当前翻译服务。"}</span>
         </div>
       ) : null}
       {translation ? (

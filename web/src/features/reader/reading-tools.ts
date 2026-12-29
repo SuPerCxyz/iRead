@@ -172,8 +172,8 @@ export function sameSelection(selection: ReaderSelection, item: ReaderAnnotation
     })
 }
 
-export async function translateSelection(text: string, to: "en" | "zh-Hans", signal: AbortSignal) {
-  const data = await apiPost<unknown>("/api/v1/translate", { text, to }, signal)
+export async function translateSelection(bookId: string, text: string, to: "en" | "zh-Hans", signal: AbortSignal) {
+  const data = await apiPost<unknown>("/api/v1/translate", { bookId, text, to }, signal)
   if (!isRecord(data) || typeof data.text !== "string") invalidReadingResponse()
   return data.text
 }

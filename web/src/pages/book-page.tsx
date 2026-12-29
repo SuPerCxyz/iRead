@@ -1,3 +1,4 @@
+import { reflowableFormat } from "@/features/library/formats"
 import { BookOpen } from "lucide-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
@@ -538,7 +539,7 @@ function BookDetails({ bookId }: { bookId: string | undefined }) {
             </section>
             <BookReview book={book} onSaved={() => feedback.report(book, { action: "review", message: "已保存个人评价。" })} />
             <BookActivity book={book} />
-            {book.status === "ready" ? <ReadingCoverageBar key={book.bookId} bookId={book.bookId} epub={book.format === "epub"} /> : null}
+            {book.status === "ready" ? <ReadingCoverageBar key={book.bookId} bookId={book.bookId} epub={reflowableFormat(book.format)} /> : null}
             <BookCollections bookId={book.bookId} />
             {renderStatus()}
           </div>

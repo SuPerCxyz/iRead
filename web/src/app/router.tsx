@@ -1,22 +1,28 @@
+import { lazy } from "react"
 import { Route, Routes, useLocation } from "react-router-dom"
 
 import { AppShell } from "./app-shell"
 import { AuthGate } from "@/features/auth/auth-gate"
-import { ExcerptsPage } from "@/pages/excerpts-page"
-import { BookPage } from "@/pages/book-page"
-import { DocumentPreviewPage } from "@/pages/document-preview-page"
+import { DownloadedBooksPage } from "@/pages/downloaded-books-page"
 import { HomePage } from "@/pages/home-page"
 import { LibraryPage } from "@/pages/library-page"
-import { DownloadedBooksPage } from "@/pages/downloaded-books-page"
-import { MetadataSourcesPage } from "@/pages/metadata-sources-page"
 import { NotFoundPage } from "@/pages/not-found-page"
-import { ReaderPage } from "@/pages/reader-page"
-import { SettingsPage } from "@/pages/settings-page"
 import { isShellPath, SHELL_PATHS } from "@/lib/path"
 import { isDownloadedLibrary } from "@/features/offline/routes"
 
+const OrganizePage = lazy(() => import("@/pages/organize-page").then(module => ({ default: module.OrganizePage })))
+const TextSearchPage = lazy(() => import("@/pages/text-search-page").then(module => ({ default: module.TextSearchPage })))
+const ExcerptsPage = lazy(() => import("@/pages/excerpts-page").then(module => ({ default: module.ExcerptsPage })))
+const BookPage = lazy(() => import("@/pages/book-page").then(module => ({ default: module.BookPage })))
+const DocumentPreviewPage = lazy(() => import("@/pages/document-preview-page").then(module => ({ default: module.DocumentPreviewPage })))
+const MetadataSourcesPage = lazy(() => import("@/pages/metadata-sources-page").then(module => ({ default: module.MetadataSourcesPage })))
+const ReaderPage = lazy(() => import("@/pages/reader-page").then(module => ({ default: module.ReaderPage })))
+const SettingsPage = lazy(() => import("@/pages/settings-page").then(module => ({ default: module.SettingsPage })))
+
 function LibraryRoute() {
   const { pathname, search } = useLocation()
+  if (new URLSearchParams(search).get("scope") === "text") return <TextSearchPage key={search} />
+  if (new URLSearchParams(search).has("manage")) return <OrganizePage key={search} />
   return isDownloadedLibrary(pathname, search) ? <DownloadedBooksPage /> : <LibraryPage />
 }
 

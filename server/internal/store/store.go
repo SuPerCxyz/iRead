@@ -174,12 +174,28 @@ var requiredTables = []string{
 	"upload_intents",
 	"book_manifests",
 	"reading_progress",
+	"reading_resets",
+	"saved_filters",
+	"external_covers",
+	"import_index", "kobo_changes", "kobo_deliveries", "kobo_states",
 	"progress_mutations",
 	"bookmarks",
 	"book_reader_overrides",
 	"reading_sessions",
 	"reading_annotations",
 	"reading_chapter_favorites",
+	"reading_entry_order",
+	"document_positions",
+	"content_privacy",
+	"private_books",
+	"content_access_log",
+	"reading_devices",
+	"kosync_progress",
+	"search_books",
+	"book_tags",
+	"book_trash",
+	"search_passages",
+	"search_text",
 	"reading_coverage",
 	"collections",
 	"collection_books",
@@ -451,8 +467,8 @@ func applyMigration(ctx context.Context, db *sql.DB, name string, version int, s
 	defer conn.Close()
 
 	// 重建父表时避免 DROP 的级联删除。同一连接在退出前恢复原外键设置。
-	const documentFormatMigration = 15
-	if version == documentFormatMigration {
+	rebuildParents := version == 15 || version == 29 || version == 31
+	if rebuildParents {
 		var foreignKeys int
 		if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
 			return fmt.Errorf("读取迁移连接外键状态失败: %w", err)
@@ -478,7 +494,7 @@ func applyMigration(ctx context.Context, db *sql.DB, name string, version int, s
 	if _, err := tx.ExecContext(ctx, string(script)); err != nil {
 		return fmt.Errorf("执行迁移 %s 失败: %w", name, err)
 	}
-	if version == documentFormatMigration {
+	if rebuildParents {
 		var mismatch int
 		err := tx.QueryRowContext(ctx, "SELECT 1 FROM pragma_foreign_key_check LIMIT 1").Scan(&mismatch)
 		if !errors.Is(err, sql.ErrNoRows) {

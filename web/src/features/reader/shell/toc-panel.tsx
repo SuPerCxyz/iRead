@@ -1,3 +1,4 @@
+import type { OfflineBook } from "@/features/offline/pack-store"
 import { useEffect, useMemo, useState, type ReactNode, type RefObject } from "react"
 import { ListTree } from "lucide-react"
 
@@ -10,7 +11,8 @@ import type { View } from "@/vendor/foliate-js/view.js"
 
 import { ManifestEpubBook } from "../epub/book"
 import type { PdfChapterTarget, PdfOutlineEntry, PdfReaderEngine } from "../pdf"
-import { chapterNodeKey, type ChapterFavoriteTarget } from "../reading-entries"
+import { ReadingNoteDialog } from "../reading-note-dialog"
+import { chapterNodeKey, type ChapterRecord, type ChapterFavoriteTarget } from "../reading-entries"
 import type { ReaderBookmark, ReaderLocation, ReaderManifest, ReaderTocItem } from "../types"
 import { ReaderBookmarksPanel } from "./bookmarks-panel"
 import { PdfPageThumbnails } from "./pdf-page-thumbnails"
@@ -47,6 +49,7 @@ function safePdfOutlineUrl(value: string): string | null {
 
 interface ReaderTocPanelProps {
   bookId: string
+  offlineBook?: OfflineBook
   tocOnly?: boolean
   manifest: ReaderManifest | null
   open: boolean
@@ -79,6 +82,7 @@ interface ReaderTocPanelProps {
 
 export function ReaderTocPanel({
   bookId,
+  offlineBook,
   tocOnly,
   manifest,
   open,
@@ -108,13 +112,16 @@ export function ReaderTocPanel({
   onJumpToBookmark,
   annotations,
 }: ReaderTocPanelProps) {
-  const favoriteFor = (target: ChapterFavoriteTarget) => {
-    if (!chapterFavorites) return null
-    const saved = chapterFavorites.keys.has(chapterNodeKey(target))
-    return { saved, disabled: !chapterFavorites.ready || chapterFavorites.mutation.isPending,
-      toggle: () => {
-        if (manifest) chapterFavorites.mutation.mutate({ target, saved: !saved, version: manifest.fileVersion })
-      } }
+  const [chapterNote, setChapterNote] = useState<{ record: ChapterRecord; original?: ChapterRecord; version: string } | null>(null)
+  const favoriteFor = (target: ChapterFavoriteTarget, titles: string[]) => {
+    if (!chapterFavorites || !manifest) return null
+    const original = chapterFavorites.entries.get(chapterNodeKey(target))
+    const record = { id: original?.id ?? 0, saved: !!original?.saved, note: original?.note ?? "", title: titles.join(" / "), target }
+    const version = manifest.fileVersion
+    return { saved: record.saved, hasNote: !!record.note, disabled: !chapterFavorites.ready || chapterFavorites.mutation.isPending,
+      editNote: () => setChapterNote({ record, original, version }),
+      toggle: () => chapterFavorites.mutation.mutate({ record: { ...record, saved: !record.saved }, original, version }),
+    }
   }
   const [tab, setTab] = useState("toc")
   const [previousOpen, setPreviousOpen] = useState(open)
@@ -220,6 +227,10 @@ export function ReaderTocPanel({
       onValueChange={setTab}
       className="iread-reader-panel__tabs"
     >
+      {chapterNote && chapterFavorites && <ReadingNoteDialog note={chapterNote.record.note} excerpt={chapterNote.record.title}
+        onClose={() => setChapterNote(null)} onSave={note => chapterFavorites.mutation.mutateAsync({
+          ...chapterNote, record: { ...chapterNote.record, note: note.trim() },
+        })} />}
       <TabsList className="iread-reader-panel__tabs-list">
         <TabsTrigger
           value="toc"
@@ -295,10 +306,10 @@ export function ReaderTocPanel({
                   destinationFor={(item) => tocItemHasTarget(manifest, item)
                     ? { kind: "jump", onSelect: () => onSelectTocItem(item) }
                     : null}
-                  favoriteFor={(item, path) => {
+                  favoriteFor={(item, path, titles) => {
                     if (manifest.format !== "epub" || !manifest.formatData.spine.some(section => section.resourceId === item.resourceId) ||
                       !locationForTocEntry(manifest, item, null)) return null
-                    return favoriteFor({ source: "epub-toc", path })
+                    return favoriteFor({ source: "epub-toc", path }, titles)
                   }}
                 />
               ) : null}
@@ -342,7 +353,7 @@ export function ReaderTocPanel({
                         return externalUrl === null ? null : { kind: "external", href: externalUrl }
                       }}
                       favoriteFor={(entry, path, titles) => entry.destination
-                        ? favoriteFor({ source: "pdf-outline", path, titles, locator: entry.destination }) : null}
+                        ? favoriteFor({ source: "pdf-outline", path, titles, locator: entry.destination }, titles) : null}
                     />
                   )}
                 </section>
@@ -372,7 +383,7 @@ export function ReaderTocPanel({
               阅读清单就绪后才能读取书签。
             </p>
           ) : (
-            <ReaderBookmarksPanel
+            <ReaderBookmarksPanel offlineBook={offlineBook}
               bookId={bookId}
               manifest={manifest}
               location={location}

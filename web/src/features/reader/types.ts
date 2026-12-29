@@ -76,7 +76,7 @@ export interface PdfPageLocatorPayload {
 export const COMIC_DIRECTIONS = ["ltr", "rtl"] as const
 export type ComicDirection = (typeof COMIC_DIRECTIONS)[number]
 
-export const COMIC_MODES = ["single", "double", "continuous"] as const
+export const COMIC_MODES = ["single", "double", "continuous", "webtoon"] as const
 export type ComicMode = (typeof COMIC_MODES)[number]
 
 export const COMIC_FITS = ["screen", "width", "original"] as const
@@ -210,6 +210,7 @@ export type ReaderProgress = ReaderProgressMeta & ReaderLocation
 export interface ReaderBookmarkMeta {
   schemaVersion: number
   bookmarkId: string
+  category?: string
   bookId: string
   fileVersion: string
   format: BookFormat
@@ -699,6 +700,7 @@ export function parseReaderBookmark(value: unknown): ReaderBookmark {
     schemaVersion:
       typeof record.schemaVersion === "number" ? record.schemaVersion : 1,
     bookmarkId: readString(record, "bookmarkId", "书签编号"),
+    category: readOptionalString(record, "category", "书签分类"),
     bookId: readString(record, "bookId", "书签书籍编号"),
     fileVersion: readString(record, "fileVersion", "书签文件版本"),
     format: readFormat(record),

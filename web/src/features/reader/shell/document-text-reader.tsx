@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { QueryError } from "@/features/library/components/query-error"
-import { readDocumentPosition, writeDocumentPosition, type DocumentPosition } from "@/features/library/document-position"
+import type { DocumentSession, DocumentPosition } from "@/features/library/document-position"
 import {
   fetchDocumentTextExcerpt, fetchDocumentTextWindow,
   type DocumentTextTarget, type DocumentTextWindow, type TextPreview,
@@ -99,16 +99,17 @@ function sourceLineTop(element: HTMLElement, chunk: DocumentTextWindow, line: nu
   return (closest ?? element).getBoundingClientRect().top
 }
 
-export function DocumentTextReader({ preview, refresh }: { preview: TextPreview; refresh: () => void }) {
+export function DocumentTextReader({ preview, refresh, session }: { session: DocumentSession; preview: TextPreview; refresh: () => void }) {
   const plain = preview.kind === "text"
   const [saved] = useState(() => {
-    const position = readDocumentPosition(preview.bookId, preview.fileVersion)
+    const position = session.initial
     return position?.kind === "line" ? position : null
   })
   const [cache] = useState(() => createReaderCacheRuntime({ bookId: preview.bookId, fileVersion: preview.fileVersion }))
   const initial = useQuery({
-    queryKey: ["document-window", preview.bookId, preview.fileVersion, saved?.chunk],
+    queryKey: ["document-window", preview.bookId, preview.fileVersion, saved?.chunk, saved?.line],
     queryFn: async ({ signal }) => {
+      if (saved && saved.chunk < 0) return fetchDocumentTextWindow(preview, cache, { mode: "line", number: saved.line }, signal)
       try {
         const window = await fetchDocumentTextWindow(preview, cache, { mode: "chunk", number: saved?.chunk ?? 0 }, signal)
         if (!saved || saved.line >= window.firstLine && saved.line <= window.lastLine) return window
@@ -197,11 +198,11 @@ export function DocumentTextReader({ preview, refresh }: { preview: TextPreview;
   const saveVisible = useCallback(() => {
     if (!restored.current) return null
     const position = visiblePosition()
-    if (position) writeDocumentPosition(preview.bookId, preview.fileVersion, position)
+    if (position) session.save(position)
     return position
-  }, [preview.bookId, preview.fileVersion, visiblePosition])
+  }, [session, visiblePosition])
 
-  const request = useCallback(async (target: DocumentTextTarget, move: WindowMove) => {
+  const request = useCallback(async (target: DocumentTextTarget, move: WindowMove, restorePlan?: ScrollPlan) => {
     if (navigation.current && move !== "jump") return
     navigation.current?.abort()
     if (target.mode === "line" || prefetch.current?.chunk !== target.number) cancelPrefetch()
@@ -224,7 +225,8 @@ export function DocumentTextReader({ preview, refresh }: { preview: TextPreview;
         const existing = windows.filter(chunk => chunk.chunk !== result.chunk)
         const next = move === "append" ? [...existing, result].slice(-retainedWindows) : [result, ...existing].slice(0, retainedWindows)
         if (visible && !next.some(chunk => chunk.chunk === visible.chunk)) return
-        if (anchor && visible) scrollPlan.current = { chunk: visible.chunk, top: anchor.getBoundingClientRect().top }
+        if (restorePlan) scrollPlan.current = restorePlan
+        else if (anchor && visible) scrollPlan.current = { chunk: visible.chunk, top: anchor.getBoundingClientRect().top }
         setOpened(next)
       }
     } catch (error) {
@@ -255,7 +257,13 @@ export function DocumentTextReader({ preview, refresh }: { preview: TextPreview;
         const box = element.getBoundingClientRect()
         const destination = plan.offset !== undefined && (!plain || chunk.firstLine === chunk.lastLine)
           ? box.top + plan.offset * box.height : sourceLineTop(element, chunk, plan.line, plain) ?? box.top
-        window.scrollBy({ top: destination - readingViewportTop(toolbarRef.current), behavior: "instant" })
+        const delta = destination - readingViewportTop(toolbarRef.current)
+        const start = window.scrollY
+        window.scrollBy({ top: delta, behavior: "instant" })
+        // 目标在窗口末端时，先补齐下一段，再把目标行放到工具栏下方。
+        if (window.scrollY < start + delta - 1 && chunk === windows.at(-1) && chunk.chunk + 1 < chunk.chunks) {
+          void request({ mode: "chunk", number: chunk.chunk + 1 }, "append", plan)
+        }
       }
     }
     restored.current = true
@@ -263,7 +271,7 @@ export function DocumentTextReader({ preview, refresh }: { preview: TextPreview;
     lastScroll.current = window.scrollY
     const current = saveVisible()
     schedulePrefetch(windows.find(item => item.chunk === current?.chunk) ?? first, 1)
-  }, [plain, saved, saveVisible, schedulePrefetch, windows])
+  }, [plain, request, saved, saveVisible, schedulePrefetch, windows])
 
   useEffect(() => {
     if (!windows.length) return

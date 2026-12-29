@@ -20,22 +20,27 @@ Go 服务同源提供 Web 静态资源、图书原件、阅读数据和 `/api/v1
 | `IREAD_WEB_DIR` | `../web/dist` | 前端构建产物目录，不自动创建 |
 | `IREAD_LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `IREAD_LOG_FORMAT` | `text` | `text`/`json` |
-| `IREAD_INDEX_WORKERS` | `1` | 阶段2索引 worker 数；上限固定为 1，非法/越界值收敛为 1 |
+| `IREAD_INDEX_WORKERS` | `1` | 索引 worker 数；上限固定为 1，非法/越界值收敛为 1 |
 | `IREAD_PDF_COVER` | `auto` | PDF 首屏封面：`auto` 用 `pdftoppm` 渲染第一页（工具缺失/失败/超时只 WARN，不阻断索引）；`off` 完全跳过 |
-| `IREAD_METADATA_AUTO` | `on` | 索引完成且书籍 `ready` 后异步抓取在线元数据；失败只记录，不改变本地元数据 |
+| `IREAD_BACKUP_DIR` | 未启用 | 独立私有的已存在可写目录，备份、校验和独立恢复使用 |
+| `IREAD_IMPORT_DIR` | 未启用 | 只读递归扫描目录，须与 Web 及存储目录隔离，启动和每 30 分钟扫描一次 |
+| `IREAD_METADATA_AUTO` | `off` | 开启时仅对 EPUB、PDF、CBZ、CBR 在索引成功后异步查询，TXT、Markdown 和 Office 不自动联网 |
 | `IREAD_METADATA_PROVIDERS` | `google,openlibrary` | 内置 provider 启用顺序；仅支持 `google/openlibrary/douban`，未知值启动失败 |
 | `IREAD_GOOGLE_BOOKS_KEY` | 空 | 可选 Google Books API key；未设置时走免 key 配额，不写入日志 |
 | `IREAD_DOUBAN_ENABLED` | `0` | 是否启用豆瓣 provider（HTML 解析，默认关闭） |
+| `IREAD_SIYUAN_URL` | 空 | 思源 HTTPS 根地址，仅本机回环允许 HTTP |
+| `IREAD_SIYUAN_NOTEBOOK` | 空 | 已打开的可写笔记本 ID |
+| `IREAD_SIYUAN_TOKEN` | 空 | 服务端保存的 API 令牌，不返回浏览器 |
 | `IREAD_TRANSLATION_URL` | `https://mtrans.soocoo.xyz/imme` | 可配置服务可达的 MTranServer 兼容地址，使用 `/imme` 协议 |
 | `IREAD_TRANSLATION_TOKEN` | 空 | 自定义服务可选令牌，仅随显式配置的地址发送 |
 
 启动时会将路径转为绝对路径并清理，创建三个存储目录（权限 `0750`），再写入临时文件验证可写。三个存储目录与 `IREAD_WEB_DIR` 规范化并解析符号链接后不得相同或相互包含（含父子关系）；`IREAD_WEB_DIR` 必须存在、不得为 `/`，并通过 `os.Stat`/`os.SameFile` 检查是否与存储目录指向同一底层目录（含 bind mount）。配置或数据库初始化失败会输出错误并以非零状态退出，不会静默换目录。Web 目录内缺少或清空 `index.html` 时，客户端路由统一 404，健康检查返回 503。
 
-`IREAD_PUBLIC_ORIGIN` 必须是仅含 scheme/host/port 的绝对 URL（可带结尾 `/`），不得包含路径、查询、片段或用户信息；启动时会规范化为显式端口。它必须与浏览器地址栏一致，否则登录/setup/logout 等写操作会因 `invalid_origin` 被拒绝。HTTPS 来源下 `iread_session`/`iread_preauth` 自动带 `Secure`。阶段2.1 不读取 `X-Forwarded-*`，也没有可信代理配置。根目录 `.env.example`/compose 属于 ops 维护范围；公网/HTTPS 部署时需由 ops 文档显式加入该变量。
+`IREAD_PUBLIC_ORIGIN` 必须是仅含 scheme/host/port 的绝对 URL（可带结尾 `/`），不得包含路径、查询、片段或用户信息；启动时会规范化为显式端口。它必须与浏览器地址栏一致，否则登录/setup/logout 等写操作会因 `invalid_origin` 被拒绝。HTTPS 来源下 `iread_session`/`iread_preauth` 自动带 `Secure`。服务不从 `X-Forwarded-*` 推断浏览器来源。反向代理场景请显式配置 `IREAD_PUBLIC_ORIGIN`。
 
 ## API 摘要
 
-所有 JSON 成功响应为 `{"data": ...}`；错误为：
+管理 API 的成功响应遵循 `{"data": ...}` 结构。以下为典型错误响应。
 
 ```json
 {"error":{"code":"invalid_request","message":"可理解的中文","requestId":"32位十六进制","details":{}}}
@@ -96,7 +101,7 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
   ```
   前端应以 `devNoAuth:true` 判断免登录模式，无需保存 CSRF 或跳转登录页。
 - `POST /api/v1/auth/setup` 返回 `409 already_initialized`；`POST /api/v1/auth/login` 返回同一开发状态且不校验密码、不签发会话；`POST /api/v1/auth/logout` 返回 `204` 并清理残留 Cookie。
-- 所有读/写 API（含上传、阅读进度、书签、设置）无需 Cookie 或 `X-CSRF-Token`；`health` 行为不变。
+- 上传、阅读进度、书签和一般设置无需 Cookie 或 `X-CSRF-Token`。设备与思源授权仍要求真实会话，开发身份不能代替设备凭据。
 - 启动时输出 WARN；非回环监听时 WARN 明确提示任何能访问端口的人都可读写数据。日志不输出令牌。
 - 生产保护：`IREAD_ENV=production` 与 `IREAD_DEV_NO_AUTH=1` 同时设置时配置加载失败、进程以非零状态退出；未知 `IREAD_ENV` 也直接拒绝，避免拼写错误绕过保护。该开关仅可用于本机或可信开发网络。
 
@@ -104,11 +109,12 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 
 以下端点均要求有效会话；所有非只读请求还必须携带 `X-CSRF-Token` 并通过同源校验。成功统一为 `{"data":...}`，分页列表额外返回 `meta.nextCursor/total`。
 
-- `POST /api/v1/uploads`：JSON `{clientUploadId,fileName,byteSize}`，创建 `201`；同一 `clientUploadId` 且元信息一致返回 `200` 既有意图；同名不同大小 `409 state_conflict`。接受 EPUB、PDF、CBZ、CBR、Markdown（`.md` 和 `.markdown`）、TXT、DOCX、DOC、RTF 和 ODT，单文件上限 1 GiB。文档预览另有格式和资源上限。
+- `POST /api/v1/uploads`：JSON `{clientUploadId,fileName,byteSize}`，创建 `201`；同一 `clientUploadId` 且元信息一致返回 `200` 既有意图；同名不同大小 `409 state_conflict`。接受 EPUB、MOBI、AZW3、FB2、FB2.ZIP、PDF、CBZ、CBR、Markdown（`.md` 和 `.markdown`）、TXT、DOCX、DOC、RTF 和 ODT，一般单文件上限 1 GiB，MOBI、AZW3、FB2 和 FB2.ZIP 原件各限 64 MiB。文档预览另有格式和资源上限。
 - `PUT /api/v1/uploads/{uploadId}/content`：原始字节流（不接受 multipart），`Content-Length` 必须等于预留大小；成功返回 `stored` 或 `duplicate` 的 UploadDTO。服务端流式写 `books/.staging/<uploadId>.part`、校验 SHA-256/大小、真实格式与归档安全，再原子保存并排入 `book.index` 任务。校验失败返回 `422 invalid_file`，`details.reason` 为稳定白名单原因，并同步写入 `upload_intents.error_reason` 与 WARN 日志（仅 uploadId、展示名、预留大小和原因，不含文件内容或绝对路径）。EPUB 的 `mimetype` 允许被 deflate 压缩或不在首个条目，但解压后必须严格等于 `application/epub+zip`（读取上限 64 字节）；ZIP 加密、路径穿越、重复条目、解压预算与压缩比检查仍全部生效。CBR 的上传校验只确认 RAR4/RAR5 签名与 1 GiB 大小：签名有效即 `Readable=true`、`UnsupportedReason=""`、`PageCount=0` 并排入索引，页数由漫画索引/C6 manifest 解析；加密、多卷、损坏等无法仅靠签名判定的问题不在上传期下结论，由 C6 返回真实错误。
 - `GET /api/v1/uploads/{uploadId}`：查询上传状态；失败记录的 `error` 对象在 `code/message/retryable` 之外可带 `reason`，与 PUT 错误包络的 `details.reason` 一致。`POST /api/v1/uploads/{uploadId}/cancel`：仅取消尚未保存原件的意图，已完成返回 `409 upload_completed`。
-- `GET /api/v1/books`：真实书库分页；支持 `q`（标题/作者/原始文件名）、`format`、`readingState=unread|reading|finished`、`sort=recent-added|recent-read|title|updated`、`cursor`、`limit`（1–100）。`recent-read` 按 `reading_progress.updated_at DESC`，无进度书籍排后；cursor 绑定 q/format/readingState/sort。书库筛选与智能书架共用读态。`finished` 沿用人工完成与自然完成的统一判定。未完成且有正进度或已确认重读属于 `reading`。未完成、未确认重读且无进度或进度为 0 属于 `unread`。列表项包含 `subtitle`（来自 `book_metadata.subtitle`，无值为 `null`），其余字段、游标与 `meta.total` 语义不变。
-- `GET /api/v1/books/{bookId}`：详情含原件 SHA-256 `fileVersion`、格式、大小、副标题、元数据、索引任务与 `readingCapabilities`。`readingCapabilities` 与对应格式 manifest 对齐：EPUB `ready` 可读（`toc/bookmarks/settings/text-selection`）；PDF 仅 `ready` 且元数据提取状态非 `unsupported` 可读（`bookmarks/settings/text-selection`）；CBZ `ready` 可读（`bookmarks/settings`）；CBR 只要书籍记录存在即 `canRead=true`（`bookmarks/settings`、`unavailableReason=""`），与 `books.status` 是 `ready` 还是 `unsupported` 无关——C6 漫画 manifest 会做真实 RAR4/RAR5 解析，加密/多卷等错误在打开 manifest 或页资源时返回 `409 book_not_readable`（如 `encrypted_archive`、`unsupported_archive`、`archive_limit`）。其余不可读原因为稳定的 `not_ready`/`index_failed`/`drm_protected`/`pdf_encrypted`/`unsupported_archive`；capability 列表只声明 Server 实际支持项，不把前端搜索等能力混入 manifest 能力位。
+- `GET /api/v1/reading-entries` 返回 `{items,next,books?}`。可用 `bookId` 按书过滤，默认只含章节及选段收藏和有笔记的记录。可用 `tag` 精确筛选书籍标签。单书及全库均可选 `view=all`，加入仅划线记录。首页的 `books` 为该视图可选书目。可选 `q` 为去除首尾空白后最多 500 个字符的字面子串，匹配选文、笔记和章节标题，ASCII 大小写不敏感。每页最多 100 条，下一页在 `before` 原样传上页 `next`。两类记录按统一创建序号降序，重复编辑不改变位置。迁移前条目保留原相对顺序，之后新增条目返回 UTC `createdAt`。旧版类型游标在对应记录存在时可继续使用。`/api/v1/excerpts` 保持仅返回收藏选段。
+- `GET /api/v1/books`：真实书库分页；支持 `q`（标题/副标题/作者/标识符/出版社/系列/原始文件名）、`format`、`readingState=unread|reading|finished`、`sort=recent-added|recent-read|title|updated`、`cursor`、`limit`（1–100）。`recent-read` 按 `reading_progress.updated_at DESC`，无进度书籍排后；cursor 绑定 q/format/readingState/sort。书库筛选与智能书架共用读态。`finished` 沿用人工完成与自然完成的统一判定。未完成且有正进度或已确认重读属于 `reading`。未完成、未确认重读且无进度或进度为 0 属于 `unread`。列表项包含 `subtitle`（来自 `book_metadata.subtitle`，无值为 `null`），其余字段、游标与 `meta.total` 语义不变。
+- `GET /api/v1/books/{bookId}`：详情含原件 SHA-256 `fileVersion`、格式、大小、副标题、元数据、索引任务与 `readingCapabilities`。`readingCapabilities` 与对应格式 manifest 对齐：EPUB `ready` 可读（`toc/bookmarks/settings/text-selection`）；PDF 仅 `ready` 且元数据提取状态非 `unsupported` 可读（`bookmarks/settings/text-selection`）；CBZ `ready` 可读（`bookmarks/settings`）；CBR 完成索引并进入 ready 后可读，旧版 unsupported 返回 `cbr_parser_pending`，索引错误为 `cbr_index_failed`。其余不可读原因为稳定的 `not_ready`/`index_failed`/`drm_protected`/`pdf_encrypted`/`unsupported_archive`；capability 列表只声明 Server 实际支持项，不把前端搜索等能力混入 manifest 能力位。
 - `PATCH /api/v1/books/{bookId}`：JSON `{"title":"..."}` + CSRF/Origin。`title` trim 后 1–500 个 Unicode 字符，拒绝 NUL/控制字符与非法 UTF-8；空/纯空白/超长/控制字符/非法 UTF-8/未知字段/类型不符等语义校验统一返回 `422 invalid_request`，`details` 含 `field` 与 `reason`；JSON 语法错误 `400`，非 JSON Content-Type `415`，超过 64 KiB `413`，未知书 `404`，`books.status=indexing` 返回 `409 state_conflict`（`details.reason=index_in_progress`）。成功 `200` 返回完整 BookDetail。磁盘原件同步重命名为 `books/<bookId>/<安全书名>.<原扩展名>`：替换 `/ \ : * ? " < > |`、控制字符与 NUL，折叠空白、去首尾点和空格、UTF-8 截断到约 200 字节，空回退 `book-<bookId>`；目标已存在时追加 ` (2)`、` (3)`…，不覆盖其他文件。随后单事务更新 `books.display_title`、`books.updated_at`、`book_files.original_file_name`、`book_files.storage_rel_path`；数据库失败时把文件移回旧路径。`fileVersion` 仍是内容 SHA-256，改名不改变下载/阅读 URL 的版本语义；允许重名，重复提交同名不移动文件。
 - `GET/HEAD /api/v1/books/{bookId}/download`：认证后流式返回当前原件；`Content-Type` 取 `book_files.media_type`（空则 `application/octet-stream`），`Content-Disposition: attachment` 文件名为显示书名+原扩展名（中文/非 ASCII 使用 `filename*`），带强 `ETag: "<sha256>"`、`Cache-Control: private, no-cache`、`Accept-Ranges: bytes`，支持 HEAD、Range 与 304。书/文件不存在 `404`，登记大小与磁盘文件不一致等存储异常 `503 storage_unavailable`；非 GET/HEAD 返回 `405` 与 `Allow: GET, HEAD`。该端点与 PDF `/versions/{fileVersion}/content` 相互独立，后者 header 语义不变。上传初始仍保存为 `books/<bookId>/<sha256>.<ext>`，只有显式改名才切换为书名；旧书不做批量迁移，所有阅读/索引/下载路径均读取数据库 `storage_rel_path`。
 - `GET /api/v1/books/{bookId}/cover?variant=grid|detail&v=<indexVersion>`：受限派生 JPEG；`ETag`/`If-None-Match` 返回 304，成功为 `Cache-Control: private, no-cache`，旧版本/未提取返回 404。当前未持久化封面像素尺寸，`cover.width`/`cover.height` 恒为 `null`；前端 `coverRatio=original` 暂回退 2:3，待索引持久化尺寸后再按原始比例展示。
@@ -129,7 +135,12 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 
 ### Markdown、TXT 和 Office 预览
 
-书库保留文档原件及扩展名。Markdown 和 TXT 预览支持不超过 8 MiB 的 UTF-8 或带 BOM 的 UTF-16 文件，显示内容转为 UTF-8。DOCX、DOC、RTF、ODT 使用服务器本地 LibreOffice Writer 与中文字体生成派生 PDF。Docker 运行层包含这两项依赖，裸机运行时需自行安装。预览失败可在书籍详情重试，原件仍可下载。
+书库保留文档原件及扩展名。Markdown 和 TXT 预览支持不超过 8 MiB 的 UTF-8 或带 BOM 的 UTF-16 文件，显示内容转为 UTF-8。DOCX、DOC、RTF、ODT 使用服务器本地 LibreOffice Writer 与中文字体生成派生 PDF。Docker 运行层包含这两项依赖，裸机运行时需自行安装。Linux 内核还需支持 [Writer 进程隔离](../docs/deployment.md#office-转换隔离)。预览失败可在书籍详情重试，原件仍可下载。
+
+### 目录导入与文档进度
+
+- `GET /api/v1/books/{bookId}/document-preview` 另返回 `position` 和 `revision`，无进度时为 null 和 0。`PUT /api/v1/books/{bookId}/document-position` 接收 `{fileVersion,previewVersion?,baseRevision,position}`。TXT/Markdown 位置为 `{kind:"line",line,chunk,offset}`，行号从 1 开始，块从 0 开始。Office 位置为 `{kind:"page",page,offset}`，页码从 1 开始，必须传派生版本。offset 范围 0–1。成功返回 `{position,revision}`，相同位置重试不增加修订。版本或修订冲突返回 409，重新查询后选择，越界返回 400。
+- `GET /api/v1/imports` 返回 `{enabled,running,scanned,imported,duplicates,unchanged,failed,errors,finishedAt?}`。导入目录只能由部署者设置，POST 同一路径启动一次扫描，返回 202 和状态。未配置或已有任务执行时返回 409。错误列表最多 50 条 `{file,reason}`，仅含文件名。自动和手动扫描复用已有上传校验与索引。新增路由沿用管理员认证，写操作要求同源和 CSRF。
 
 书籍详情从 `GET /api/v1/books/{bookId}/document-preview` 取得内容地址和当前版本。Office 的派生文件支持 `HEAD` 和 Range，原件下载继续使用 `/api/v1/books/{bookId}/download`。清理服务端派生文件后可重新生成预览。这些文档入口以在线预览为主，PDF、EPUB 和漫画的正式阅读记录继续由各自引擎保存。
 
@@ -186,7 +197,7 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 
 索引任务现在会写入系列：EPUB 优先 `calibre:series`/`calibre:series_index`，其次 EPUB3 `belongs-to-collection`（`collection-type=series`）与 `group-position`；CBZ/CBR 从原始文件名解析 `第N卷/册/集/部`、`Vol./Volume N`、`#N`，去掉卷号后的文本作为系列名，纯卷号文件名不生成数字系列；PDF 本期不提取。系列为空保持 `NULL`，不视为索引失败。`smart_scopes` 表本期只建结构，内置六类范围规则固定为服务端 SQL，后续自定义规则编辑器再启用。
 
-本目录只声明 Server 端点与数据边界；阅读引擎、共享 ReaderShell、搜索与设置编辑器在 `web/`。阶段3–6 前端已由独立 Web E2E 覆盖，阶段8 独立 E2E/Q 尚未收口；未注册端点仍按未实现处理，UI 不得把 manifest 存在当作“阅读器已验收”。
+前端业务验收及环境边界见[验收记录](../docs/verification.md)。
 
 ### 外观设置
 
@@ -228,9 +239,30 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
   - `value` 内未知字段/非法枚举/columns 范围返回 422 `invalid_request`；顶层未知字段、缺字段、错误 schema/baseRevision 返回 400。请求体上限 64 KiB。
 - `GET/PUT /api/v1/settings/{reader|other}`：由对应模块处理；未接入分组如实返回 `404 not_found`，不伪装成功。
 
-**阶段1实现决策（与 Web 写入者一致）：** `PUT` 的 `value` 是完整组值而非补丁，7 个字段全部必填；`accent` 只接受 `default|blue|green` 或小写 `#rrggbb`。该决策记录在本服务 README，不改共享 `contracts.md`；后续如需部分更新或扩展字段，必须同步契约与 Web。
+`PUT` 写入完整外观分组，7 个字段全部必填。`accent` 只接受 `default|blue|green` 或小写 `#rrggbb`。
 
 `revision` 与 `updatedAt` 均由服务端生成；API 时间输出 UTC RFC3339，数据库存 UTC RFC3339Nano。
+
+### 书库管理和设备
+
+- `GET /api/v1/system/writer` 需要登录，用于检查 Writer 安装与隔离。两个公开健康端点保持原结构。
+- `/api/v1/library/saved-filters` 同步动态书架。整理数据通过 `/api/v1/library/organization` 预览、合并和导出。
+- `/api/v1/books/{bookId}/reading-reset` 提供进度重置、标未读及一次撤销。手动完成与历史统计分开处理。
+- `/api/v1/devices` 管理分用途授权。思源只读取环境配置，启用和撤销使用 `/api/v1/notes/siyuan`。详见[部署文档](../docs/deployment.md#阅读设备)。
+- 搜索、批量操作、备份、缓存用量、选段并发和隐私契约见[接口契约第 26–31 节](../openspec/changes/build-iread-pwa/contracts.md)。
+
+### 设备、任务与内容隐私
+
+- `GET /api/v1/auth/sessions` 返回真实管理员会话的 `{items:[{id,userAgent,current,createdAt,lastSeenAt,expiresAt}]}`。管理标识独立于登录令牌和存储的会话摘要。用 `DELETE /api/v1/auth/sessions/{id}` 撤销其他会话，成功返回 204。当前会话返回 409，须经退出登录操作。撤销会话无法即时清除一台已离线设备的本地数据。
+- `GET /api/v1/tasks` 返回 `{items,next}`，每页 50 项，按创建时间倒序，支持可选的 `state` 和 `before`。task 与单项接口结构一致。下一页将 next 作为不透明字符串通过 URL 编码传给 before。重试、取消沿用单项修订接口。
+- `GET/PUT /api/v1/settings/privacy` 读取或提交 `{offline:boolean}`，`GET/PUT /api/v1/books/{bookId}/privacy` 读取或提交 `{private:boolean}`。任一启用都拒绝对应内容外联。POST 翻译增加可选 `bookId`，旧调用缺少标识且存在私密书时拒绝。隐私拒绝返回 403 `content_offline`。
+- `GET /api/v1/settings/privacy/activity` 返回最近 100 条权限决定 `{items:[{bookId?,action,allowed,createdAt}]}`，action 为 metadata、candidates、cover、translation 或 siyuan。保留上限 500 条，随书删除。日志不含查询词、正文、地址或授权信息。
+
+### 封面预览、备份与设备接入
+
+- `GET /api/v1/books/{bookId}/privacy` 增加 `metadataQuery:{title,author,isbn}`，预览当前匹配字段。`POST /api/v1/books/{bookId}/cover-preview` 接收 `{url}`，仅接受最近十分钟本书实际返回的候选，最多缓存 128 个候选标识。服务端校验权限与来源后返回 JPEG，不持久化封面。候选失效需重新检索。私网封面须匹配启用且已授权来源的名称、协议、主机及端口，不跟随重定向。应用后两种尺寸 JPEG 与元数据引用在同一事务保存，随数据库备份，重建索引或清缓存仍保留。
+- `GET /api/v1/backups` 返回任务状态、进度、孤立数及已发布的备份摘要。`POST /api/v1/backups` 以 `{operation:"create"}` 创建，`{operation:"verify"|"restore",id}` 校验或恢复既有备份至独立新目录，202 仅表示任务启动，轮询至 running 为 false 后检查 success。`GET /api/v1/backups/{id}/manifest` 导出清单。启用需要独立可写目录 `IREAD_BACKUP_DIR`。
+- `GET /api/v1/devices` 返回设备列表，`POST /api/v1/devices` 接收 `{name,kind?,bookId?}`，成功 201 返回 `{id,name,kind,createdAt,password,bookId?,expiresAt?}`，密码仅在此时可见。`DELETE /api/v1/devices/{id}` 撤销并返回 204。管理接口要求真实登录会话。OPDS 设备以独立 HTTP Basic 凭据请求 `GET /opds` 和 `GET /opds/books/{id}`，按 Atom 获取分页目录和授权原件；全局内容离线或单书隐私优先。设备凭据不能调用管理员 API。
 
 ### 健康检查
 
@@ -253,7 +285,7 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 
 ## SQLite 与原件
 
-服务启动时执行未登记的迁移。`0015` 保留既有书目关系并接入文字文档类型。读取和写入基于同一当前原件版本，版本为原件的 SHA-256。改名和刷新索引保留原件字节，已失效的阅读位置不应用于新版本。
+服务启动时执行未登记的迁移。`0031` 增加 Kobo 同步，`0030` 保存扫描身份，`0029` 扩展原件类型，`0028` 新增书签分类。`0027` 持久保存外部封面，旧版升级时保留 cache/covers 供启动迁移。`0026` 保存跨端动态书架。`0025` 为进度重置保留一次可撤销的状态。`0024` 记录思源授权目标摘要，`0023` 分离设备权限并存储 KOReader 进度，`0022` 保存回收状态，`0021` 新增书籍标签，`0020` 新增本地全文索引。详见[部署及检索限制](../docs/deployment.md#全文搜索)。`0019` 保存阅读设备口令摘要。`0018` 保存内容隐私策略和访问记录。`0017` 按原件和派生版本保存文档位置。`0016` 统一两类书摘的创建序号，历史记录保留旧顺序，新增记录带 UTC 时间。`0015` 保留既有书目关系并接入文字文档类型。读取和写入基于同一当前原件版本，版本为原件的 SHA-256。改名和刷新索引保留原件字节，已失效的阅读位置不应用于新版本。
 
 每个实例使用独立的数据库、原件和派生缓存目录。由一个服务进程写入同一数据库。冷备包含完整 DB 目录和图书原件。WAL 或 SHM 文件存在时一起保留。可删除的派生缓存使用独立路径，Office 预览可从原件重建。[升级与恢复步骤](../docs/deployment.md#备份升级和恢复)
 
@@ -265,7 +297,27 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 go test ./... -count=1
 ```
 
-容器外的真实 Office 预览用例依赖 LibreOffice Writer，PDF 首屏封面用例依赖 `pdftoppm`。安全和版本相关变化应定向验证无会话、写保护、原件路径、Range 响应与数据库迁移。验收使用隔离数据和合成书籍。
+容器外的真实 Office 预览用例依赖 LibreOffice Writer 与 Linux 隔离能力。PDF 首屏封面用例依赖 `pdftoppm`，全文检索用例依赖 `pdftotext`。安全和版本相关变化应定向验证无会话、写保护、原件路径、Range 响应与数据库迁移。验收使用隔离数据和合成书籍。
 
 - [接口与数据契约](../openspec/changes/build-iread-pwa/contracts.md)
 - [格式、设备和验收记录](../docs/verification.md)
+
+## 阅读与设备接口补充（阶段 56–61）
+
+### 可重排阅读与偏好
+
+- 书库列表、详情、筛选和原件接口使用真实 `format`，新增 `mobi`、`azw3`、`fb2`、`fb2.zip`。原件上限 64 MiB，按实际文件签名、内容及解压预算校验。超大意图返回 413，格式错误、加密、解析超限分别可返回 422 和 `corrupt_container`、`encrypted_archive`、`archive_uncompressed_limit`。
+- 新增四种格式的清单、可读资源、进度、选区、章节笔记、书签和设置沿用 EPUB 协议。清单及阅读位置 `format=epub`，`fileVersion` 仍为原件 SHA-256，章节资源以白名单 XHTML 和本地图片返回。无整本转码的 EPUB 副本。
+- `pdf.layoutMode` 和 PDF 定位器的 `view.layoutMode` 新增 `double`（从第 1 页配对）及 `book`（单独封面）。`comic.mode` 及漫画定位器增加 `webtoon`。布尔偏好 `comic.trimMargins` 默认关闭，切换版式仍保留原件页码。
+
+### 书签与章节
+
+- 书签 DTO 增加 `category`，默认空字符串。管理员 `POST /api/v1/books/{bookId}/bookmarks/batch` 接收 `{items:[{bookmarkId,revision}],action,label?,category?}`。revision 为十进制字符串，同一本书每批 1–200 项。edit 支持单条改名（1–200 字符）及单条或批量改分类（最多 60 字符，空串清除）。delete 不带编辑字段。成功返回 `{count}`，任一修订失效返回 409，整批回滚。
+- `GET /api/v1/books/{bookId}/chapter-favorites?view=all` 返回当前版本的 `{fileVersion,items}`，含未收藏但有笔记的完整章节条目。保留不带参数的轻量收藏列表。
+- 同路径 PUT 可用 `expected:{id,saved,note}` 与 `desired:{saved,note}` 代替顶层 saved，保留原格式的路径、定位和文件版本。0 表示预期不存在。事务比较后覆盖收藏和笔记，空笔记且未收藏时删除。冲突分别为 `409 annotation_conflict` 或 `409 file_version_conflict`，重新读取后显式选择。
+
+### 扫描和设备
+
+- `GET /api/v1/imports` 新增 `unchanged`，为 duplicates 中按文件身份直接跳过的数量。文件身份摘要和图书关联跨进程保留，移除源文件不会删除原件。
+- 管理员 `POST /api/v1/devices/{id}/exchange` 接收 `{bookId,document,action:"preview"}`，返回 `{token,localPage,remotePage,pageCount,canPull,canPush,reason}`。显式选择 pull 或 push 时携带相同上下文与 token，分页图书按 1 起算，不能映射时拒绝。版本、撤销、隐私或任一进度已变不得继续，重新获取预览。
+- `POST /api/v1/devices` 支持 `kind:"kobo-sync"`。创建响应额外返回一次性显示的完整 endpoint，含凭据，禁止日志记录。该端点下 GET `/v1/initialization` 和 `/v1/library/sync` 支持同步初始化与分批目录，使用 `X-Kobo-SyncToken`，有余项时 `X-Kobo-Sync: continue`。GET `/v1/library/{Ids}/metadata`、GET/PUT `/v1/library/{Ids}/state`、登记的原件和封面链接仅对已授权非私密 EPUB 开放。Kobo 定位独立保存。管理员 DELETE 设备后凭据失效，备份和恢复不带设备及关联状态。既有 kind=kobo 的一次性浏览器单书领取保留。

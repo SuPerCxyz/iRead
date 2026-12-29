@@ -99,6 +99,19 @@ describe("upload selection", () => {
     expect(isDocumentFormat("pdf")).toBe(false)
   })
 
+  it("accepts non-DRM native formats at the 64 MiB limit, including multi-dot FB2.ZIP", () => {
+    const files = ["MOBI", "AZW3", "FB2", "Fb2.Zip"]
+    const limit = 64 * 2 ** 20
+    const result = prepareUploadSelection(files.flatMap(ext => [
+      file("valid." + ext, limit), file("oversize." + ext, limit + 1),
+    ]), [])
+    expect(result.selections.map(item => item.fileName)).toEqual(files.map(ext => "valid." + ext))
+    expect(result.rejections.map(item => item.fileName)).toEqual(files.map(ext => "oversize." + ext))
+    expect(describeUploadError({ code: "invalid_file", reason: "encrypted_archive", retryable: false,
+      message: "encrypted" })).toContain("已拒绝上传")
+    expect(prepareUploadSelection([file("book.zip")], []).selections).toHaveLength(0)
+  })
+
   it("accepts supported files and rejects empty, oversized and unknown types", () => {
     const result = prepareUploadSelection(
       [

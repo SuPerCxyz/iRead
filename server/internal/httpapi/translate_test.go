@@ -112,6 +112,18 @@ func TestOnlineTranslationRoute(t *testing.T) {
 			}
 		})
 	}
+	book, _ := env.insertBook("pdf")
+	if err := env.store.SetContentPrivacy(t.Context(), book, true); err != nil {
+		t.Fatal(err)
+	}
+	before := calls.Load()
+	for _, id := range []string{"", book} {
+		body, _ := json.Marshal(map[string]string{"text": "The reader opens the book.", "to": "zh-Hans", "bookId": id})
+		res := env.request(http.MethodPost, "/api/v1/translate", string(body), true, true, nil)
+		if res.Code != 403 || calls.Load() != before {
+			t.Fatal("private translation forwarded")
+		}
+	}
 	if strings.Contains(logs.String(), "test + token") || strings.Contains(logs.String(), "test+%2B+token") ||
 		strings.Contains(logs.String(), "The reader opens the book.") {
 		t.Error("服务日志含上游令牌或选段")

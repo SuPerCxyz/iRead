@@ -22,6 +22,8 @@ type ChapterFavorite struct {
 }
 
 type ReadingEntry struct {
+	Sequence  int64              `json:"-"`
+	CreatedAt *string            `json:"createdAt,omitempty"`
 	Kind      string             `json:"kind"`
 	Selection *ReadingAnnotation `json:"selection,omitempty"`
 	Chapter   *ChapterFavorite   `json:"chapter,omitempty"`
@@ -90,9 +92,35 @@ func (s *Store) GetChapterFavorite(ctx context.Context, bookID string, id int64)
 	return item, err
 }
 
+type ChapterState struct {
+	ID    int64  `json:"id"`
+	Saved bool   `json:"saved"`
+	Note  string `json:"note"`
+}
+
+func (s *Store) CurrentChapterNotes(ctx context.Context, bookID, version string) ([]ChapterFavorite, error) {
+	rows, err := s.db.QueryContext(ctx, chapterProjection+" WHERE c.book_id=? AND c.file_version=? ORDER BY c.id", bookID, version)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]ChapterFavorite, 0)
+	for rows.Next() {
+		item, err := scanChapterFavorite(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (s *Store) SetChapterFavorite(ctx context.Context, target ChapterFavorite, saved bool) (*ChapterFavorite, error) {
+	return s.ChangeChapter(ctx, target, nil, ChapterState{Saved: saved})
+}
+
+func (s *Store) ChangeChapter(ctx context.Context, target ChapterFavorite, expected *ChapterState, desired ChapterState) (*ChapterFavorite, error) {
 	path, _ := json.Marshal(target.Path)
-	titles, _ := json.Marshal(target.Titles)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -105,25 +133,37 @@ func (s *Store) SetChapterFavorite(ctx context.Context, target ChapterFavorite, 
 	if current != target.FileVersion {
 		return nil, ErrReadingFileVersion
 	}
-	if saved {
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO reading_chapter_favorites (book_id, file_version, source, node_path, titles, locator, saved)
-			VALUES (?, ?, ?, ?, ?, ?, 1)
-			ON CONFLICT(book_id,file_version,source,node_path) DO NOTHING`,
-			target.BookID, current, target.Source, string(path), string(titles), string(target.Locator))
+	item, err := scanChapterFavorite(tx.QueryRowContext(ctx, chapterProjection+
+		` WHERE c.book_id=? AND c.file_version=? AND c.source=? AND c.node_path=?`, target.BookID, current, target.Source, string(path)))
+	missing := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !missing {
+		return nil, err
+	}
+	if expected != nil {
+		if *expected != (ChapterState{ID: item.ID, Saved: item.Saved, Note: item.Note}) {
+			return nil, ErrAnnotationConflict
+		}
+		item.Note = desired.Note
+	}
+	if missing {
+		if !desired.Saved && item.Note == "" {
+			return nil, nil
+		}
+		titles, _ := json.Marshal(target.Titles)
+		result, err := tx.ExecContext(ctx, `INSERT INTO reading_chapter_favorites (book_id,file_version,source,node_path,titles,locator,saved,note) VALUES(?,?,?,?,?,?,?,?)`, target.BookID, current, target.Source, string(path), string(titles), string(target.Locator), desired.Saved, item.Note)
+		if err != nil {
+			return nil, err
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			return nil, err
+		}
+		item, err = scanChapterFavorite(tx.QueryRowContext(ctx, chapterProjection+" WHERE c.id=?", id))
 		if err != nil {
 			return nil, err
 		}
 	}
-	item, err := scanChapterFavorite(tx.QueryRowContext(ctx, chapterProjection+
-		` WHERE c.book_id = ? AND c.file_version = ? AND c.source = ? AND c.node_path = ?`, target.BookID, current, target.Source, string(path)))
-	if errors.Is(err, sql.ErrNoRows) && !saved {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	item.Saved = saved
+	item.Saved = desired.Saved
 	return writeChapterFavorite(ctx, tx, item)
 }
 
@@ -173,24 +213,26 @@ func writeChapterFavorite(ctx context.Context, tx *sql.Tx, item ChapterFavorite)
 	return &item, nil
 }
 
-func (s *Store) ListReadingEntries(ctx context.Context, bookID string, all bool, before int64, beforeKind string, limit int) ([]ReadingEntry, error) {
+func (s *Store) ListReadingEntries(ctx context.Context, bookID string, all bool, before int64, search, tag string, limit int) ([]ReadingEntry, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		WITH entries AS (
-			SELECT 'selection' AS kind, id, book_id, file_version, saved, note, section_titles AS titles,
+			SELECT o.seq, o.created_at, 'selection' AS kind, a.id, book_id, file_version, saved, note, section_titles AS titles,
 				locator_payload AS locator, locator_type AS source, '' AS node_path, highlighted, quote, rects
-			FROM reading_annotations
+			FROM reading_annotations a JOIN reading_entry_order o ON o.annotation_id=a.id
 			WHERE (? = '' OR book_id = ?) AND (saved = 1 OR note <> '' OR (? = 1 AND highlighted = 1))
 			UNION ALL
-			SELECT 'chapter', id, book_id, file_version, saved, note, titles,
+			SELECT o.seq, o.created_at, 'chapter', c.id, book_id, file_version, saved, note, titles,
 				locator, source, node_path, 0, '', '[]'
-			FROM reading_chapter_favorites
+			FROM reading_chapter_favorites c JOIN reading_entry_order o ON o.chapter_id=c.id
 			WHERE (? = '' OR book_id = ?) AND (saved = 1 OR note <> '')
 		)
-		SELECT e.kind, e.id, e.book_id, b.display_title, e.file_version, e.file_version = f.sha256,
+		SELECT e.seq, e.created_at, e.kind, e.id, e.book_id, b.display_title, e.file_version, e.file_version = f.sha256,
 			e.saved, e.note, e.titles, e.locator, e.source, e.node_path, e.highlighted, e.quote, e.rects
-		FROM entries e JOIN books b ON b.id = e.book_id JOIN book_files f ON f.book_id = b.id
-		WHERE (? = 0 OR e.id < ? OR (e.id = ? AND e.kind < ?))
-		ORDER BY e.id DESC, e.kind DESC LIMIT ?`, bookID, bookID, all, bookID, bookID, before, before, before, beforeKind, limit)
+		FROM entries e JOIN active_books b ON b.id = e.book_id JOIN book_files f ON f.book_id = b.id
+		WHERE (? = 0 OR e.seq < ?) AND (?='' OR EXISTS(SELECT 1 FROM book_tags t WHERE t.book_id=e.book_id AND t.tag=?))
+          AND (? = '' OR instr(lower(e.quote),lower(?)) OR instr(lower(e.note),lower(?))
+               OR EXISTS (SELECT 1 FROM json_each(e.titles) WHERE instr(lower(value),lower(?))))
+		ORDER BY e.seq DESC LIMIT ?`, bookID, bookID, all, bookID, bookID, before, before, tag, tag, search, search, search, search, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +242,7 @@ func (s *Store) ListReadingEntries(ctx context.Context, bookID string, all bool,
 		var entry ReadingEntry
 		var item ReadingAnnotation
 		var titles, path, locator, rects string
-		err := rows.Scan(&entry.Kind, &item.ID, &item.BookID, &item.BookTitle, &item.FileVersion, &item.Available,
+		err := rows.Scan(&entry.Sequence, &entry.CreatedAt, &entry.Kind, &item.ID, &item.BookID, &item.BookTitle, &item.FileVersion, &item.Available,
 			&item.Saved, &item.Note, &titles, &locator, &item.LocatorType, &path, &item.Highlighted, &item.Quote, &rects)
 		if err != nil {
 			return nil, err
@@ -224,12 +266,12 @@ func (s *Store) ListReadingEntries(ctx context.Context, bookID string, all bool,
 	return entries, rows.Err()
 }
 
-func (s *Store) ListReadingEntryBooks(ctx context.Context) ([]AnnotationBook, error) {
+func (s *Store) ListReadingEntryBooks(ctx context.Context, all bool, tag string) ([]AnnotationBook, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT b.id, b.display_title FROM books b
-		WHERE EXISTS (SELECT 1 FROM reading_annotations a WHERE a.book_id = b.id AND (a.saved = 1 OR a.note <> ''))
-		   OR EXISTS (SELECT 1 FROM reading_chapter_favorites c WHERE c.book_id = b.id AND (c.saved = 1 OR c.note <> ''))
-		ORDER BY b.display_title COLLATE NOCASE, b.id`)
+		SELECT b.id, b.display_title FROM active_books b
+		WHERE (?='' OR EXISTS(SELECT 1 FROM book_tags t WHERE t.book_id=b.id AND t.tag=?)) AND (EXISTS (SELECT 1 FROM reading_annotations a WHERE a.book_id = b.id AND (a.saved = 1 OR a.note <> '' OR (? = 1 AND a.highlighted = 1)))
+		   OR EXISTS (SELECT 1 FROM reading_chapter_favorites c WHERE c.book_id = b.id AND (c.saved = 1 OR c.note <> '')))
+		ORDER BY b.display_title COLLATE NOCASE, b.id`, tag, tag, all)
 	if err != nil {
 		return nil, err
 	}
@@ -243,4 +285,18 @@ func (s *Store) ListReadingEntryBooks(ctx context.Context) ([]AnnotationBook, er
 		books = append(books, book)
 	}
 	return books, rows.Err()
+}
+
+// LegacyReadingSequence resolves opaque cursors issued before migration 0016.
+func (s *Store) LegacyReadingSequence(ctx context.Context, kind string, id int64) (int64, error) {
+	query := "SELECT seq FROM reading_entry_order WHERE annotation_id = ?"
+	if kind == "chapter" {
+		query = "SELECT seq FROM reading_entry_order WHERE chapter_id = ?"
+	}
+	var seq int64
+	err := s.db.QueryRowContext(ctx, query, id).Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrReaderInvalidInput
+	}
+	return seq, err
 }

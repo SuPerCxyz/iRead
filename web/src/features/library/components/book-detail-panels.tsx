@@ -1,9 +1,12 @@
+import { ReadingReset } from "./reading-reset"
+import { KoboDelivery } from "@/features/settings/opds-devices"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { Link, createPath, useLocation } from "react-router-dom"
 
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
+import { ContentPrivacy } from "@/features/settings/content-privacy"
 import { BookOfflinePanel } from "@/features/offline/book-offline-panel"
 import { formatReadingDuration } from "@/features/reading/types"
 
@@ -31,6 +34,24 @@ export function BookFilePanel({ book }: { book: BookDetail }) {
         <div className="iread-book__fact"><dt>格式</dt><dd>{FORMAT_LABELS[book.format]}</dd></div>
         <div className="iread-book__fact"><dt>文件大小</dt><dd>{formatByteSize(book.byteSize)}</dd></div>
       </dl>
+      <div className="iread-excerpts__header">
+        {book.series && <Button asChild variant="outline"><Link to={"/library?manage=series&series=" + encodeURIComponent(book.series)}>
+          查看系列 · {book.series}
+        </Link></Button>}
+        {book.tags?.map(tag => <Button key={tag} asChild variant="ghost"><Link to={"/library?tag=" + encodeURIComponent(tag)}>#{tag}</Link></Button>)}
+      </div>
+      {!!book.editions?.length && <details>
+        <summary>可能的其他版本 · {book.editions.length} 本</summary>
+        <p>原件、进度和笔记各自保留。</p>
+        {book.editions.map(item => <Button variant="ghost" asChild key={item.bookId}>
+          <Link to={"/books/" + encodeURIComponent(item.bookId)}>{item.title} · {item.format.toUpperCase()} ·
+            {item.reason === "identifier" ? "标识符相同" : "书名和作者相同"}</Link>
+        </Button>)}
+      </details>}
+      <ReadingReset key={"reset-" + book.bookId} book={book} />
+      <ContentPrivacy bookId={book.bookId} />
+      {book.status === "ready" && ["epub", "pdf", "cbz", "cbr", "txt"].includes(book.format) &&
+        <KoboDelivery key={"kobo-" + book.bookId} bookId={book.bookId} title={book.title} />}
       {isDocumentFormat(book.format) ? <p className="iread-book__status-note">支持在线预览和下载原件。</p> : <BookOfflinePanel book={book} />}
     </section>
   )
@@ -48,6 +69,8 @@ export function BookActivity({ book }: { book: BookDetail }) {
           <span>{formatProgressPercent(progress)}</span>
         </div>
       )}
+      {total >= 60 && progress !== undefined && progress > 0 && progress < 100 && !book.finished ?
+        <p>按当前阅读速度，预计还需 {formatDuration(Math.ceil(total * (100 - progress) / progress))}</p> : null}
       <p>{total > 0 ? `累计阅读 ${formatDuration(total)}` : "暂无累计时长"}</p>
     </section>
   )

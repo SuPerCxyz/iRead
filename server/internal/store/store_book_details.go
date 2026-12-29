@@ -131,7 +131,7 @@ func (s *Store) ListRelatedBooks(ctx context.Context, bookID string) ([]RelatedB
 					WHERE a.type = 'text' AND other.type = 'text' AND trim(a.value) <> ''
 				) AS same_author,
 				b.id IN (SELECT book_id FROM shared_shelves) AS same_shelf
-			FROM books b LEFT JOIN book_metadata m ON m.book_id = b.id CROSS JOIN source
+			FROM active_books b LEFT JOIN book_metadata m ON m.book_id = b.id CROSS JOIN source
 			WHERE b.id <> source.id
 		)
 		SELECT id, display_title, index_version, cover_resource_id, same_series, same_author, same_shelf

@@ -5,6 +5,7 @@ import type { ReaderCacheRuntime } from "@/features/reader/session/reader-cache-
 import type { ResourcePriority } from "@/features/reader/session/resource-scheduler"
 import { ApiError, apiGet, apiPost, isRecord } from "@/lib/api"
 
+import { isDocumentPosition, type DocumentPosition } from "./document-position"
 import { BOOKS_ENDPOINT } from "./api"
 import { libraryQueryKeys } from "./query-keys"
 import { isDocumentFormat, type BookDetail } from "./types"
@@ -12,6 +13,8 @@ import { isDocumentFormat, type BookDetail } from "./types"
 const SHA256 = /^[0-9a-f]{64}$/
 
 interface DocumentContent {
+  revision: number
+  position: DocumentPosition | null
   bookId: string
   fileVersion: string
   indexVersion: number
@@ -44,7 +47,7 @@ function isPositiveInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0
 }
 
-async function fetchDocumentPreview(bookId: string, signal: AbortSignal): Promise<DocumentPreview> {
+export async function fetchDocumentPreview(bookId: string, signal: AbortSignal): Promise<DocumentPreview> {
   const bookPath = previewApiPath(bookId)
   const data = await apiGet<unknown>(`${bookPath}/document-preview`, signal)
   if (!isRecord(data) || data.bookId !== bookId || !isDocumentFormat(data.format) ||
@@ -52,7 +55,10 @@ async function fetchDocumentPreview(bookId: string, signal: AbortSignal): Promis
     throw protocolError()
   }
   const href = `${bookPath}/versions/${data.fileVersion}/document-preview`
-  const base = { bookId, fileVersion: data.fileVersion, indexVersion: data.indexVersion }
+  const { revision = 0, position = null } = data
+  if ((revision !== 0 && !isPositiveInteger(revision)) || (position !== null &&
+      (!isDocumentPosition(position) || (data.kind === "pdf") !== (position.kind === "page")))) throw protocolError()
+  const base = { bookId, revision, position, fileVersion: data.fileVersion, indexVersion: data.indexVersion }
   if (data.kind === "pdf" && data.format !== "md" && data.format !== "txt") {
     const { previewVersion, byteSize, pageCount } = data
     if (typeof previewVersion !== "string" || !SHA256.test(previewVersion) ||

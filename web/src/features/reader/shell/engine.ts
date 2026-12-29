@@ -1,22 +1,8 @@
 import type { BookFormat } from "@/features/library/types"
 
-import {
-  ComicReaderEngine,
-  createComicReaderEngine as createRealComicReaderEngine,
-  type ComicReaderEngineContract,
-  type ComicReaderEngineOptions,
-} from "../comic"
-import {
-  createEpubReaderEngine as createRealEpubReaderEngine,
-  type EpubReaderEngine,
-  type EpubReaderEngineOptions,
-} from "../epub"
-import {
-  PdfReaderEngine,
-  createPdfReaderEngine as createRealPdfReaderEngine,
-  type PdfMountOptions,
-  type PdfReaderEngineOptions,
-} from "../pdf"
+import type { ComicReaderEngineContract, ComicReaderEngineOptions } from "../comic"
+import type { EpubReaderEngine } from "../epub"
+import type { PdfReaderEngine, PdfMountOptions, PdfReaderEngineOptions } from "../pdf"
 import type { ReadingCoverageSample } from "../reading-tools"
 import type { ReaderFormat, ReaderLocation, ReaderManifest } from "../types"
 
@@ -92,53 +78,24 @@ const UNAVAILABLE_REASONS: Record<ReaderFormat, string> = {
   cbr: "漫画阅读引擎当前不可用。",
 }
 
-export function createEpubReaderEngine(
-  options?: EpubReaderEngineOptions,
-): EpubReaderEngine {
-  return createRealEpubReaderEngine(options)
+export type ReaderEngineOptions = PdfReaderEngineOptions & ComicReaderEngineOptions
+type Factory = (options: ReaderEngineOptions) => ReaderEngine
+const factories = new Map<ReaderFormat, Promise<Factory>>()
+
+async function loadFactory(format: ReaderFormat): Promise<Factory> {
+  if (format === "epub") return (await import("../epub")).createEpubReaderEngine
+  if (format === "pdf") return (await import("../pdf")).createPdfReaderEngine
+  const { createComicReaderEngine } = await import("../comic")
+  return options => createComicReaderEngine({ ...options, format })
 }
 
-export function createPdfReaderEngine(
-  options?: PdfReaderEngineOptions,
-): PdfReaderEngine {
-  return createRealPdfReaderEngine(options)
-}
-
-export type ReaderEngineOptions = PdfReaderEngineOptions &
-  ComicReaderEngineOptions
-
-/** 兼容 `createComicReaderEngine("cbz"|"cbr")` 与对象参数两种调用。 */
-export function createComicReaderEngine(
-  format: "cbz" | "cbr",
-  options?: ComicReaderEngineOptions,
-): ComicReaderEngineContract
-export function createComicReaderEngine(
-  options?: ComicReaderEngineOptions,
-): ComicReaderEngineContract
-export function createComicReaderEngine(
-  formatOrOptions: "cbz" | "cbr" | ComicReaderEngineOptions = {},
-  options: ComicReaderEngineOptions = {},
-): ComicReaderEngineContract {
-  if (typeof formatOrOptions === "string") {
-    return createRealComicReaderEngine({
-      ...options,
-      format: formatOrOptions,
-    })
-  }
-  return createRealComicReaderEngine(formatOrOptions)
-}
-
-export function createReaderEngine(
-  format: ReaderFormat,
-  options?: ReaderEngineOptions,
-): ReaderEngine {
-  if (format === "epub") {
-    return createEpubReaderEngine(options)
-  }
-  if (format === "pdf") {
-    return createPdfReaderEngine(options)
-  }
-  return createComicReaderEngine(format, options)
+// Suspense 重试渲染时必须复用同一个 Promise。引擎实例仍由当前阅读会话独占。
+export function readerEngineFactory(format: ReaderFormat): Promise<Factory> {
+  const existing = factories.get(format)
+  if (existing) return existing
+  const factory = loadFactory(format)
+  factories.set(format, factory)
+  return factory
 }
 
 export function isEpubReaderEngine(
@@ -150,13 +107,13 @@ export function isEpubReaderEngine(
 export function isPdfReaderEngine(
   engine: ReaderEngine | null,
 ): engine is PdfReaderEngine {
-  return engine instanceof PdfReaderEngine
+  return engine?.format === "pdf"
 }
 
 export function isComicReaderEngine(
   engine: ReaderEngine | null,
 ): engine is ComicReaderEngineContract {
-  return engine instanceof ComicReaderEngine
+  return engine?.format === "cbr" || engine?.format === "cbz"
 }
 
 export function readerEngineUnavailableMessage(format: ReaderFormat): string {

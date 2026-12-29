@@ -9,6 +9,7 @@ import (
 
 	"iread/server/internal/bookfiles"
 	"iread/server/internal/formats"
+	"iread/server/internal/nativebook"
 	"iread/server/internal/reader/document"
 	"iread/server/internal/store"
 	"iread/server/internal/titles"
@@ -121,6 +122,7 @@ func (m *Manager) indexBook(ctx context.Context, task store.Task) (store.BookInd
 		status = "partial"
 	}
 	return store.BookIndexData{
+		Format:           format,
 		Title:            title,
 		Subtitle:         result.Subtitle,
 		Description:      result.Description,
@@ -155,6 +157,12 @@ func (m *Manager) extractOriginal(ctx context.Context, source store.BookSource, 
 	}
 	defer file.Close()
 	switch format {
+	case formats.FormatMOBI, formats.FormatAZW3, formats.FormatFB2, formats.FormatFB2ZIP:
+		book, err := nativebook.Read(ctx, file, info.Size(), format)
+		if err != nil {
+			return extraction{}, newIndexError(ErrorCodeUnsupported, "无法解析电子书原件", false, err)
+		}
+		return extraction{Title: &book.Title, Authors: book.Authors, Cover: book.Cover}, nil
 	case formats.FormatEPUB:
 		return extractEPUB(ctx, file, info.Size(), source.DisplayTitle, report)
 	case formats.FormatPDF:
@@ -180,6 +188,8 @@ func (m *Manager) extractOfficeDocument(ctx context.Context, source store.BookSo
 		return extraction{}, ctx.Err()
 	case errors.Is(err, document.ErrConversionSize):
 		return extraction{}, newIndexError("document_preview_too_large", "文档超过预览大小限制，可下载原件", false, nil)
+	case errors.Is(err, document.ErrIsolation):
+		return extraction{}, newIndexError("document_isolation_unavailable", "文档隔离不可用，请检查 Linux Landlock 与 seccomp 后重试，或下载原件", true, nil)
 	case errors.Is(err, document.ErrWriterUnavailable):
 		return extraction{}, newIndexError("document_writer_unavailable", "服务器暂无法转换文档，可稍后重试", true, nil)
 	case errors.Is(err, context.DeadlineExceeded):

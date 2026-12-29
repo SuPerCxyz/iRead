@@ -32,9 +32,11 @@ func (b *Builder) EnsureScreen(ctx context.Context, source Source, page Page) (S
 		return ScreenFile{}, err
 	}
 	if info, statErr := os.Stat(cachePath); statErr == nil && info.Mode().IsRegular() && info.Size() > 0 {
+		b.screenHits.Add(1)
 		return ScreenFile{Path: cachePath, Size: info.Size(), ETag: ScreenETag(source.FileVersion, page.ResourceID)}, nil
 	}
 
+	b.screenMisses.Add(1)
 	reference, err := b.resolveEntry(ctx, source, page.ResourceID)
 	if err != nil {
 		return ScreenFile{}, err
@@ -158,4 +160,13 @@ func writeScreenAtomic(cachePath string, decoded image.Image) error {
 		return err
 	}
 	return nil
+}
+
+type ScreenUsage struct {
+	Hits   uint64 `json:"hits"`
+	Misses uint64 `json:"misses"`
+}
+
+func (b *Builder) ScreenUsage() ScreenUsage {
+	return ScreenUsage{Hits: b.screenHits.Load(), Misses: b.screenMisses.Load()}
 }

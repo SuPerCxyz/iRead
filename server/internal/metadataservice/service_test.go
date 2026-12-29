@@ -371,8 +371,8 @@ func TestRefreshAppliesCoverAndKeepsSource(t *testing.T) {
 		t.Fatalf("cover 未写入: %+v", result)
 	}
 	for _, variant := range []string{"grid", "detail"} {
-		path := filepath.Join(env.cacheDir, "covers", bookID, "1", variant+".jpg")
-		if _, err := os.Stat(path); err != nil {
+		data, err := env.service.store.ExternalCover(t.Context(), bookID, "cover:1", variant)
+		if err != nil || !bytes.HasPrefix(data, []byte{255, 216}) {
 			t.Fatalf("缺少 %s 封面: %v", variant, err)
 		}
 	}
@@ -461,8 +461,8 @@ func TestApplyReplaceCoverOffersCandidateAndReplacesExisting(t *testing.T) {
 		t.Fatalf("替换后封面引用 = %q source=%q", replacedID, source)
 	}
 	for _, variant := range []string{"grid", "detail"} {
-		path := filepath.Join(env.cacheDir, "covers", bookID, "1", variant+".jpg")
-		if _, err := os.Stat(path); err != nil {
+		data, err := env.service.store.ExternalCover(t.Context(), bookID, replacedID, variant)
+		if err != nil || !bytes.HasPrefix(data, []byte{255, 216}) {
 			t.Fatalf("缺少替换后的 %s 封面: %v", variant, err)
 		}
 	}

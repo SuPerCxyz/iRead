@@ -369,3 +369,32 @@ func rollbackAuthTx(tx *sql.Tx) error {
 	}
 	return err
 }
+
+type ActiveSession struct {
+	ID         string
+	CreatedAt  string
+	LastSeenAt string
+	ExpiresAt  string
+	UserAgent  string
+}
+
+func (s *Store) ActiveSessions(ctx context.Context, userID string, now time.Time) ([]ActiveSession, error) {
+	stamp := formatAuthTime(now)
+	rows, err := s.db.QueryContext(ctx, `
+  SELECT id, created_at,last_seen_at,min(idle_expires_at,absolute_expires_at),user_agent
+  FROM sessions WHERE user_id=? AND revoked_at IS NULL AND idle_expires_at>? AND absolute_expires_at>?
+  ORDER BY last_seen_at DESC,id`, userID, stamp, stamp)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sessions []ActiveSession
+	for rows.Next() {
+		var item ActiveSession
+		if err := rows.Scan(&item.ID, &item.CreatedAt, &item.LastSeenAt, &item.ExpiresAt, &item.UserAgent); err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, item)
+	}
+	return sessions, rows.Err()
+}

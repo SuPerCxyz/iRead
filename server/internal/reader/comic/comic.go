@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"iread/server/internal/bookfiles"
@@ -158,9 +159,10 @@ type Page struct {
 
 // Builder 读取 books 根目录下的漫画原件，并把 screen 派生图写入 cache 根目录。
 type Builder struct {
-	booksDir string
-	cacheDir string
-	rar      *rarManager
+	screenHits, screenMisses atomic.Uint64
+	booksDir                 string
+	cacheDir                 string
+	rar                      *rarManager
 
 	entriesMu sync.Mutex
 	entries   map[string]*entryIndex

@@ -131,20 +131,21 @@ func run() error {
 	}()
 
 	api, err := httpapi.New(httpapi.Options{
-		Store:            database,
-		WebDir:           cfg.WebDir,
-		Version:          version,
-		Logger:           logger,
-		StorageDirs:      []string{cfg.BooksDir, cfg.DBDir, cfg.CacheDir},
-		PublicOrigin:     cfg.PublicOrigin,
-		BooksDir:         cfg.BooksDir,
-		CacheDir:         cfg.CacheDir,
-		SetupToken:       cfg.SetupToken,
-		OIDC:             cfg.OIDC,
-		DevNoAuth:        cfg.DevNoAuth,
-		Library:          libraryService,
-		Jobs:             manager,
-		Metadata:         metadataService,
+		Store:        database,
+		WebDir:       cfg.WebDir,
+		Version:      version,
+		Logger:       logger,
+		StorageDirs:  []string{cfg.BooksDir, cfg.DBDir, cfg.CacheDir},
+		PublicOrigin: cfg.PublicOrigin,
+		BooksDir:     cfg.BooksDir,
+		CacheDir:     cfg.CacheDir,
+		SetupToken:   cfg.SetupToken,
+		OIDC:         cfg.OIDC,
+		DevNoAuth:    cfg.DevNoAuth,
+		Library:      libraryService,
+		Jobs:         manager,
+		Metadata:     metadataService,
+		SiyuanURL:    cfg.SiyuanURL, SiyuanToken: cfg.SiyuanToken, SiyuanNotebook: cfg.SiyuanNotebook,
 		TranslationURL:   cfg.TranslationURL,
 		TranslationToken: cfg.TranslationToken,
 		ReaderFontsDir:   filepath.Join(cfg.DBDir, "fonts"),
@@ -158,6 +159,14 @@ func run() error {
 		}
 	}()
 
+	if cfg.BackupDir != "" {
+		stopBackups := libraryService.EnableBackups(ctx, cfg.BackupDir, cfg.DBDir)
+		defer stopBackups()
+	}
+	if cfg.ImportDir != "" {
+		stopImport := libraryService.StartImports(ctx, cfg.ImportDir)
+		defer stopImport()
+	}
 	httpServer := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           api.Handler(),

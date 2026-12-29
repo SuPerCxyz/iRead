@@ -6,9 +6,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"io"
 	"log/slog"
@@ -750,4 +752,56 @@ func TestComicResourcePathParsingRejectsEscapedTraversal(t *testing.T) {
 		recorder.Code != http.StatusTemporaryRedirect {
 		t.Fatalf("穿越路径状态 = %d", recorder.Code)
 	}
+}
+
+// 复用本仓库的存储模式 RAR4 图片和头部，生成 3000 个真实目录项及数据段。
+func TestComicCBRThreeThousandPages(t *testing.T) {
+	sample := comicFixture(t, "comic_rar4.rar")
+	small := comicFixture(t, "page1.jpg")
+	large := comicFixture(t, "page10.jpg")
+	archive := bytes.NewBuffer(make([]byte, 0, 34<<20))
+	archive.Write(sample[:20])
+	for page := 1; page <= 3000; page++ {
+		header := bytes.Clone(sample[20:66])
+		data := small
+		if page%10 == 0 {
+			data = large
+		}
+		size := uint32(len(data))
+		binary.LittleEndian.PutUint32(header[7:], size)
+		binary.LittleEndian.PutUint32(header[11:], size)
+		binary.LittleEndian.PutUint32(header[16:], crc32.ChecksumIEEE(data))
+		copy(header[32:], fmt.Sprintf("%05d.jpg", page))
+		binary.LittleEndian.PutUint16(header[:2], uint16(crc32.ChecksumIEEE(header[2:])))
+		archive.Write(header)
+		archive.Write(data)
+	}
+	archive.Write(sample[len(sample)-7:])
+	env := newComicAPIEnv(t, comic.FormatCBR, archive.Bytes())
+	manifest := decodeComicManifest(t, env.request("GET", env.manifestURL(), true, nil))
+	if len(manifest.FormatData.Pages) != 3000 {
+		t.Fatal("wrong manifest")
+	}
+	for _, number := range []int{2990, 1, 2801, 3000, 2} {
+		page := manifest.FormatData.Pages[number-1]
+		original := env.request("GET", env.pageURL(page.ResourceID, "original"), true, nil)
+		expected := small
+		if number%10 == 0 {
+			expected = large
+		}
+		if original.Code != 200 || !bytes.Equal(original.Body.Bytes(), expected) {
+			t.Fatalf("page %d status %d", number, original.Code)
+		}
+	}
+	page := manifest.FormatData.Pages[2799]
+	for i := 0; i < 2; i++ {
+		if env.request("GET", env.pageURL(page.ResourceID, "screen"), true, nil).Code != 200 {
+			t.Fatal("screen variant failed")
+		}
+	}
+	usage := env.handlers.builder.ScreenUsage()
+	if usage.Hits != 1 || usage.Misses != 1 {
+		t.Fatal(usage)
+	}
+	t.Logf("CBR bytes=%d", archive.Len())
 }

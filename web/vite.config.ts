@@ -15,6 +15,18 @@ export default defineConfig({
   define: {
     __IREAD_BUILD_ID__: JSON.stringify(buildId),
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "react-runtime", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/, includeDependenciesRecursively: false },
+            { name: "pdf-core", test: /[\\/](pdfjs-dist[\\/]legacy[\\/]build[\\/]pdf\.mjs|pdf[\\/]pdfjs-compat\.ts)$/, includeDependenciesRecursively: false },
+          ],
+        },
+      },
+    },
+  },
   plugins: [
     react(),
     tailwindcss(),
@@ -70,6 +82,7 @@ export default defineConfig({
         ],
       },
       injectManifest: {
+        rollupFormat: "iife",
         globPatterns: [
           "**/*.{js,mjs,css,html,ico,png,svg,bcmap,ttf,pfb,wasm,icc}",
         ],

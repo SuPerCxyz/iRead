@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"iread/server/internal/reader/bookmarks"
 	"iread/server/internal/reader/progress"
@@ -22,10 +24,10 @@ func bookmarkDTO(record store.Bookmark) bookmarks.DTO {
 		Format:         record.Format,
 		LocatorType:    record.LocatorType,
 		LocatorPayload: record.LocatorPayload,
-		Label:          record.Label,
-		Revision:       formatReaderRevision(record.Revision),
-		CreatedAt:      record.CreatedAt.UTC().Format(time.RFC3339),
-		UpdatedAt:      record.UpdatedAt.UTC().Format(time.RFC3339),
+		Label:          record.Label, Category: record.Category,
+		Revision:  formatReaderRevision(record.Revision),
+		CreatedAt: record.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt: record.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 }
 
@@ -268,4 +270,65 @@ func validReaderSHA256(value string) bool {
 		}
 	}
 	return true
+}
+
+func (h *ReaderDataHandlers) batchBookmarks(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeReaderError(w, r, 405, "invalid_request", "请求方法不支持", nil)
+		return
+	}
+	var input struct {
+		Action string `json:"action"`
+		Items  []struct {
+			BookmarkID string `json:"bookmarkId"`
+			Revision   string `json:"revision"`
+		} `json:"items"`
+		Label    *string `json:"label"`
+		Category *string `json:"category"`
+	}
+	if !readToolJSON(w, r, &input) {
+		return
+	}
+	bookID := r.PathValue("bookId")
+	invalid := func() { h.writeReaderToolStoreError(w, r, store.ErrReaderInvalidInput) }
+	remove := input.Action == "delete"
+	fields := input.Label != nil || input.Category != nil
+	if !validReaderID(bookID) || len(input.Items) < 1 || len(input.Items) > 200 || (!remove && input.Action != "edit") || remove == fields {
+		invalid()
+		return
+	}
+	if input.Label != nil {
+		*input.Label = strings.TrimSpace(*input.Label)
+		if len(input.Items) != 1 || *input.Label == "" || utf8.RuneCountInString(*input.Label) > 200 || strings.ContainsFunc(*input.Label, unicode.IsControl) {
+			invalid()
+			return
+		}
+	}
+	if input.Category != nil {
+		*input.Category = strings.TrimSpace(*input.Category)
+		if utf8.RuneCountInString(*input.Category) > 60 || strings.ContainsFunc(*input.Category, unicode.IsControl) {
+			invalid()
+			return
+		}
+	}
+	revisions := make(map[string]int64)
+	for _, item := range input.Items {
+		rev, err := appsettings.ParseRevision(item.Revision)
+		if err != nil || rev < 1 || !validReaderID(item.BookmarkID) || revisions[item.BookmarkID] != 0 {
+			invalid()
+			return
+		}
+		revisions[item.BookmarkID] = rev
+	}
+	err := h.store.ChangeBookmarks(r.Context(), bookID, revisions, remove, input.Label, input.Category)
+	if errors.Is(err, store.ErrBookmarkNotFound) {
+		writeReaderError(w, r, 409, "revision_conflict", "书签已变化，请刷新", nil)
+		return
+	}
+	if err != nil {
+		h.internalError(w, r, "批量修改书签失败", err)
+		return
+	}
+	writeReaderData(w, 200, map[string]int{"count": len(revisions)})
 }

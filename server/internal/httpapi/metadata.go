@@ -42,6 +42,7 @@ func (h *MetadataHandlers) RegisterMetadataRoutes(mux *http.ServeMux) {
 	mux.Handle("/api/v1/metadata/field-priority", h.authenticated(http.HandlerFunc(h.handleFieldPriority)))
 	// 使用带 {id} 的精确子树，避免与书库已注册的 /api/v1/books/ 前缀重复
 	// 注册（Go 1.22 ServeMux 会对同一模式 panic）。更具体的模式优先匹配。
+	mux.Handle("/api/v1/books/{id}/cover-preview", h.authenticated(h.mutation(h.previewCover)))
 	mux.Handle("/api/v1/books/{id}/metadata/", h.authenticated(http.HandlerFunc(h.handleBookMetadata)))
 }
 
@@ -458,4 +459,26 @@ func priorityOrEmpty(priority map[string][]string) map[string][]string {
 		return map[string][]string{}
 	}
 	return priority
+}
+
+func (h *MetadataHandlers) previewCover(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, r, "POST")
+		return
+	}
+	input, ok := decodeMetadataBody[struct {
+		URL string `json:"url"`
+	}](w, r)
+	if !ok {
+		return
+	}
+	data, apiErr := h.service.PreviewCover(r.Context(), r.PathValue("id"), input.URL)
+	if apiErr != nil {
+		h.writeServiceError(w, r, apiErr)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(data)
 }

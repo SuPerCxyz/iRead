@@ -7,6 +7,8 @@ import { libraryQueryKeys } from "@/features/library/query-keys"
 import { OFFLINE_PROGRESS_QUEUED, ReaderProgressSync } from "@/features/reader/session/progress-outbox"
 import { readerQueryKeys } from "@/features/reader/shell/query-keys"
 import { readingQueryKeys } from "@/features/reading/query-keys"
+import { SyncCenter } from "./sync-center"
+import { isDownloadedLibrary } from "./routes"
 import { isReaderPreview } from "@/lib/path"
 
 export function OfflineProgressReplay() {
@@ -23,6 +25,7 @@ export function OfflineProgressReplay() {
     let requested = false
     const sync = new ReaderProgressSync({
       onEvent: event => {
+        if (active) void client.invalidateQueries({ queryKey: ["offline", "pending-progress"] })
         if (event.type !== "saved") return
         void client.invalidateQueries({ queryKey: readerQueryKeys.progress(event.bookId) })
         void client.invalidateQueries({ queryKey: libraryQueryKeys.book(event.bookId) })
@@ -45,6 +48,7 @@ export function OfflineProgressReplay() {
       } catch {
         // 本机库或网络暂不可用时保留队列，下次联网再尝试。
       } finally {
+        if (active) void client.invalidateQueries({ queryKey: ["offline", "pending-progress"] })
         running = false
         if (requested) {
           requested = false
@@ -66,5 +70,5 @@ export function OfflineProgressReplay() {
     }
   }, [client, previewBookId, verified])
 
-  return null
+  return verified && !isDownloadedLibrary(pathname, search) && !matchPath("/read/:id", pathname) ? <SyncCenter /> : null
 }

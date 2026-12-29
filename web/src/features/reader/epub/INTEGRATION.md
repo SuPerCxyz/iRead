@@ -1,4 +1,4 @@
-# EPUB 引擎接入说明（阶段3）
+# EPUB 引擎接入说明
 
 ## 入口
 
@@ -18,10 +18,16 @@ import {
 
 可选构造参数 `{ settings, initialLocation }`，用于挂载前预置设置或恢复位置。
 
-## 共享 Shell 需要做的事
+## 书库格式和阅读协议
+
+书库保留原始格式。非 DRM 的 MOBI、AZW3、FB2、FB2.ZIP 在服务端直接解析，提供与可重排 EPUB 相同的章节和资源清单。阅读器按 `manifest.format === "epub"` 挂载，进度、书签、章节笔记和已下载书包使用相同定位协议。下载原件使用单独的书籍下载地址。
+
+四种新格式的单个原件限制为 64 MiB。浏览器按需读取章节及其资源，整本离线会主动下载清单中的资源。测试原件由 `node tests/native-books-fixtures.mjs` 在临时目录生成，需要本机已有 Calibre 与 ImageMagick。生成工具仅用于测试。
+
+## 共享 Shell 集成
 
 1. `ReaderSurface` 在 `manifest` 为 EPUB 且 `readingCapabilities.canRead` 时渲染一个专用容器；引擎 `mount()` 会接管该容器（`replaceChildren`），因此不要把引擎容器和占位正文放在同一层。
-2. 用 `createEpubReaderEngine()` 替代现有占位工厂；`capabilities` 在挂载前为可渲染，固定布局会在 `mount()` 时以明确错误拒绝并更新 `capabilities.canRender=false`。
+2. `readerEngineFactory` 按格式动态加载 `createEpubReaderEngine`。`capabilities` 在挂载前为可渲染，固定布局会在 `mount()` 时以明确错误拒绝并更新 `capabilities.canRender=false`。
 3. 把设置面板的 `reflow` effective values 映射到 `applySettings()`；字段名与 `shell/settings-model.ts` 一致：
    `fontFamily/fontSize/lineHeight/paragraphSpacing/textIndent/align/horizontalMargin/verticalMargin/maxWidth/pagination/columns/animation/publisherCSSMode`。
    颜色字段命名为 `background/textColor/linkColor/selectionColor`（可选）。
@@ -37,12 +43,12 @@ import {
 - 不把 iframe origin 当作身份；资源请求由父页面带 same-origin 凭据发起。
 - `unload`/`unmount`/`dispose` 撤销章节与资源 object URL；资源 blob 在本次引擎实例内缓存，样式变化不重新下载。
 
-## 已知边界（后续阶段）
+## 阅读能力与边界
 
-- 未实现相邻章节预取、搜索、文字选择高亮与共享调度；属于 3.6/5.x。
+- 支持相邻章节预取、搜索、文字选择和高亮。资源遵守共享调度器的缓存及取消约束。
 - 上下边距在分页模式下映射到 Paginator 的 `margin` 和 `max-block-size`。连续滚动模式在章节滚动视口外留出等量空间，改变前从当前可见正文记录锚点。
 - 固定布局 EPUB 明确拒绝。
-- `/read/:id` 的 Shell 接线不在本模块范围内；接入前该路由仍显示共享 Shell 占位。
+- `/read/:id` 由 ReaderShell 负责加载清单并恢复位置。显式下载离线书包时一并准备 EPUB 组件。
 
 ## 校验
 

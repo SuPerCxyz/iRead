@@ -1,6 +1,6 @@
 # 开发与贡献
 
-使用 Node.js 24、pnpm 11.25.0 和 Go 1.26。Docker 构建会安装 Office 预览和 PDF 封面所需的运行依赖。在容器外测试相应功能时，分别准备 LibreOffice Writer、中文字体和 `pdftoppm`。
+使用 Node.js 24、pnpm 11.25.0 和 Go 1.26。Docker 构建会安装 Office 预览和 PDF 封面所需的运行依赖。在容器外测试相应功能时，准备 LibreOffice Writer、中文字体和 Poppler 的 `pdftoppm`、`pdftotext`。文档转换测试需要支持 [Landlock 和 seccomp](docs/deployment.md#office-转换隔离) 的 Linux 环境。
 
 ## 本地运行
 
@@ -25,7 +25,7 @@ IREAD_WEB_DIR=../web/dist \
 go run ./cmd/iread
 ```
 
-在 `web` 目录运行 `pnpm dev`，打开 `http://127.0.0.1:5173`。Vite 默认把 API 和健康请求转发到 8082。使用本次生成的令牌完成初始化。在专用可信开发环境中可显式使用免密码模式，生产配置会拒绝该组合。[后端配置](server/README.md#配置)
+在 `web` 目录运行 `pnpm dev`，打开 `http://127.0.0.1:5173`。Vite 默认把 API 和健康请求转发到 8082。设备协议测试直接向 Go 服务的 `/opds`、`/kosync` 或 `/kobo` 发送隔离测试请求。使用本次生成的令牌完成初始化。在专用可信开发环境中可显式使用免密码模式，生产配置会拒绝该组合。[后端配置](server/README.md#配置)
 
 ## 测试
 

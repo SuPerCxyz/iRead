@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"iread/server/internal/formats"
 	"iread/server/internal/store"
 )
 
@@ -406,7 +407,7 @@ func (m *Manager) executeTask(ctx context.Context, task store.Task) error {
 		}
 		// 索引已成功提交；在线元数据只在后台补充缺失字段，任何失败都不改变
 		// ready 状态，也不把索引任务标记为失败。
-		if m.metadata != nil && task.BookID != nil {
+		if m.metadata != nil && task.BookID != nil && allowAutoMetadata(data.Format) {
 			m.metadata.FetchAfterIndex(ctx, *task.BookID)
 		}
 		return nil
@@ -524,4 +525,13 @@ func (m *Manager) reportProgress(ctx context.Context, taskID, phase string, comp
 		m.phaseHook(phase)
 	}
 	return m.store.UpdateTaskProgress(ctx, taskID, phase, completed, total)
+}
+
+// 文档标题可能来自私有文件名。新增格式必须显式选择加入自动匹配。
+func allowAutoMetadata(format string) bool {
+	switch format {
+	case formats.FormatPDF, formats.FormatEPUB, formats.FormatCBZ, formats.FormatCBR:
+		return true
+	}
+	return false
 }

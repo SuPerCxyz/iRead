@@ -1162,6 +1162,54 @@ async function main() {
       `[COMIC-E2E] 连续模式 page10 已加载 ${loadedAtPage10}/12 页，page12 进度 100`,
     )
 
+    logStep("连续模式长书窗口，真实图片资源复用，远跳与滚动条定位")
+    const cdp = await page.context().newCDPSession(page)
+    async function collectHeap() {
+      await cdp.send("HeapProfiler.collectGarbage")
+      return (await cdp.send("Runtime.getHeapUsage")).usedSize
+    }
+    async function disposeHarness() {
+      return page.evaluate(() => {
+        const { engine, host } = window.__comicHarness
+        engine.dispose()
+        const left = host.querySelectorAll("img,canvas").length
+        host.remove()
+        delete window.__comicHarness
+        return left
+      })
+    }
+    assert.equal(await disposeHarness(), 0)
+    const baseline = await collectHeap()
+    const long = structuredClone(cbz.manifest)
+    const original = long.formatData.pages[0]
+    long.formatData.pageCount = 3000
+    long.formatData.pages = Array.from({ length: 3000 }, (_, n) => ({ ...original, page: n + 1 }))
+    await installHarness(page, long, { mode: "continuous", fit: "screen", gap: "standard" })
+    await waitForPage(page, 1)
+    await navigateToPage(page, 2800)
+    await waitForPage(page, 2800)
+    snapshot = await comicSnapshot(page)
+    assert.ok(snapshot.pages.length < 30)
+    assert.equal(snapshot.location.locatorPayload.page, 2800)
+    await sleep(550)
+    await page.evaluate(() => {
+      const root = window.__comicHarness.host.querySelector(".iread-comic-reader")
+      root.scrollTop = root.scrollHeight / 2
+    })
+    await page.waitForFunction(() => {
+      const page = window.__comicHarness.engine.getLocation().locatorPayload.page
+      return page >= 1498 && page <= 1503
+    })
+    await navigateToPage(page, 1)
+    await waitForPage(page, 1)
+    assert.ok((await comicSnapshot(page)).pages.length < 30)
+
+    const mounted = await collectHeap()
+    assert.equal(await disposeHarness(), 0)
+    const disposed = await collectHeap()
+    assert.ok(disposed < mounted, "销毁后应释放长书清单与可见资源引用")
+    console.log("[COMIC-E2E] JS heap bytes", { baseline, mounted, disposed })
+    await cdp.detach()
     logStep("CBR 真实归档：按页读取与最后一页 100")
     await installHarness(page, cbr.manifest, {
       direction: "ltr",

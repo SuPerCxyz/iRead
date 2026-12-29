@@ -432,3 +432,60 @@ func newSessionRecord(now time.Time, userAgent string) (store.SessionRecord, str
 		UserAgent:         normalizeUserAgent(userAgent),
 	}, csrfRaw, sessionRaw, nil
 }
+
+type sessionDTO struct {
+	ID         string `json:"id"`
+	CreatedAt  string `json:"createdAt"`
+	LastSeenAt string `json:"lastSeenAt"`
+	ExpiresAt  string `json:"expiresAt"`
+	UserAgent  string `json:"userAgent"`
+	Current    bool   `json:"current"`
+}
+
+func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
+	state := requestAuthFromContext(r.Context())
+	if state == nil || state.session == nil {
+		s.writeAPIError(w, r, 403, "forbidden", "需要管理员登录会话", nil)
+		return
+	}
+	target := r.PathValue("id")
+	if target == "" && r.Method != http.MethodGet {
+		methodNotAllowed(w, r, "GET")
+		return
+	}
+	if target != "" && r.Method != http.MethodDelete {
+		methodNotAllowed(w, r, "DELETE")
+		return
+	}
+	now := s.now()
+	active, err := s.store.ActiveSessions(r.Context(), state.session.UserID, now)
+	if err != nil {
+		s.internalError(w, r, "读取会话失败", err)
+		return
+	}
+	items := make([]sessionDTO, 0, len(active))
+	for _, session := range active {
+		// 仅向客户端公开独立的管理标识，不复用数据库中的会话摘要。
+		id := auth.HashToken("device-session:" + session.ID)
+		current := session.ID == state.session.ID
+		if target == "" {
+			items = append(items, sessionDTO{ID: id, CreatedAt: session.CreatedAt, LastSeenAt: session.LastSeenAt, ExpiresAt: session.ExpiresAt, UserAgent: session.UserAgent, Current: current})
+		} else if id == target {
+			if current {
+				s.writeAPIError(w, r, 409, "current_session", "当前会话请使用退出登录", nil)
+				return
+			}
+			if err := s.store.RevokeSession(r.Context(), session.ID, now); err != nil {
+				s.internalError(w, r, "撤销会话失败", err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	if target != "" {
+		s.writeAPIError(w, r, 404, "not_found", "会话不存在或已失效", nil)
+		return
+	}
+	writeLibraryData(w, 200, map[string]any{"items": items})
+}

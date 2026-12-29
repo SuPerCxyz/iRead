@@ -9,9 +9,14 @@ services:
         # 构建期依赖源；默认官方源，网络受限时可覆盖。
         NPM_REGISTRY: ${IREAD_NPM_REGISTRY:-https://registry.npmjs.org}
         GOPROXY: ${IREAD_GOPROXY:-https://proxy.golang.org,direct}
-    # 当前代码构建使用独立标签，避免覆盖冻结的 iread:stage1 测试镜像标签。
     image: iread:local
     restart: unless-stopped
+    cpus: "${IREAD_CPUS:-2.0}"
+    mem_limit: "${IREAD_MEMORY_LIMIT:-2g}"
+    pids_limit: ${IREAD_PIDS_LIMIT:-512}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     # 默认只发布到宿主机回环地址；认证已接入也不得直接改成 0.0.0.0 或 "8080:8080"。
     # 公网/远程访问必须先配置 HTTPS 反向代理、IREAD_PUBLIC_ORIGIN 和 setup 令牌。
     ports:
@@ -36,8 +41,8 @@ services:
       IREAD_LOG_FORMAT: ${IREAD_LOG_FORMAT:-text}
       # PDF 首屏封面：auto（默认，容器内含 pdftoppm）或 off。
       IREAD_PDF_COVER: ${IREAD_PDF_COVER:-auto}
-      # 在线元数据：默认自动抓取；无网络时抓取失败只记录，不影响索引 ready。
-      IREAD_METADATA_AUTO: ${IREAD_METADATA_AUTO:-on}
+      # 在线元数据：默认关闭，开启后仅匹配 EPUB、PDF、CBZ、CBR；无网络时抓取失败只记录，不影响索引 ready。
+      IREAD_METADATA_AUTO: ${IREAD_METADATA_AUTO:-off}
       IREAD_METADATA_PROVIDERS: ${IREAD_METADATA_PROVIDERS:-google,openlibrary}
       # Google Books 可选 API key；未设置时使用免 key 配额。
       IREAD_GOOGLE_BOOKS_KEY: ${IREAD_GOOGLE_BOOKS_KEY:-}

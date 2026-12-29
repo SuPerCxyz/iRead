@@ -1,8 +1,12 @@
 package library
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,6 +28,8 @@ type BookCursor struct {
 
 // BookListParams 是书库列表参数。
 type BookListParams struct {
+	Trash         bool
+	Tag           string
 	Query         string
 	Format        string
 	ReadingState  string
@@ -106,12 +112,14 @@ func (s *Service) ListBooks(ctx context.Context, params BookListParams) (BookLis
 	}
 
 	queryParams := store.BookListQuery{
+		Trash:         params.Trash,
 		Query:         query,
 		Format:        format,
 		ReadingState:  readingState,
 		CollectionID:  collectionID,
 		Scope:         scope,
 		Series:        series,
+		Tag:           params.Tag,
 		FavoritesOnly: params.FavoritesOnly,
 		Sort:          sortOrder,
 		Limit:         params.Limit,
@@ -255,9 +263,13 @@ func (s *Service) ReindexBook(ctx context.Context, bookID string) (store.Task, b
 	return store.Task{}, false, newError(500, "internal_error", "服务器内部错误")
 }
 
-// CoverFile 是已生成的受限封面派生文件；调用方负责关闭。
+type memoryCover struct{ *bytes.Reader }
+
+func (memoryCover) Close() error { return nil }
+
+// CoverFile 是受限封面，调用方负责关闭。
 type CoverFile struct {
-	File      *os.File
+	File      io.ReadSeekCloser
 	Name      string
 	ModTime   time.Time
 	Size      int64
@@ -277,6 +289,13 @@ func (s *Service) OpenCover(ctx context.Context, bookID, variant string, version
 	if detail.IndexVersion != version || detail.Metadata.CoverResourceID == nil ||
 		*detail.Metadata.CoverResourceID == "" {
 		return nil, newError(404, "not_found", "封面不存在")
+	}
+	data, err := s.store.ExternalCover(ctx, bookID, *detail.Metadata.CoverResourceID, variant)
+	if err != nil {
+		return nil, newError(500, "internal_error", "读取外部封面失败")
+	}
+	if len(data) > 0 {
+		return &CoverFile{File: memoryCover{bytes.NewReader(data)}, Name: variant + ".jpg", Size: int64(len(data)), ETag: fmt.Sprintf(`"%x"`, sha256.Sum256(data)), MediaType: "image/jpeg"}, nil
 	}
 	if s.coverRoot == "" {
 		return nil, newError(404, "not_found", "封面尚未生成")

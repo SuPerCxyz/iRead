@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"log/slog"
@@ -15,8 +16,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"iread/server/internal/covers"
 	"iread/server/internal/library"
+	"iread/server/internal/metadata"
 	"iread/server/internal/metadataservice"
 	"iread/server/internal/store"
 )
@@ -45,7 +49,7 @@ func newMetadataHTTPEnv(t *testing.T, upstream *httptest.Server) *metadataHTTPEn
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	var client *http.Client
+	var client metadata.HTTPDoer
 	if upstream != nil {
 		client = upstream.Client()
 	}
@@ -74,7 +78,7 @@ func newMetadataHTTPEnv(t *testing.T, upstream *httptest.Server) *metadataHTTPEn
 		t.Fatal(err)
 	}
 	libraryHandlers, err := NewLibraryHandlers(LibraryOptions{
-		Service: libraryService, Logger: logger,
+		Service: libraryService, Store: database, Logger: logger,
 		RequireAuth: allowAllMiddleware, RequireCSRF: allowAllMiddleware,
 	})
 	if err != nil {
@@ -444,6 +448,8 @@ func TestMetadataRefreshReportsCoverCandidateAndReplaceFlag(t *testing.T) {
 	if err := png.Encode(&imageData, image.NewRGBA(image.Rect(0, 0, 800, 1200))); err != nil {
 		t.Fatal(err)
 	}
+	sink := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("私网授权越过源地址") }))
+	defer sink.Close()
 	var upstream *httptest.Server
 	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -454,6 +460,8 @@ func TestMetadataRefreshReportsCoverCandidateAndReplaceFlag(t *testing.T) {
 					"coverUrl": upstream.URL + "/cover.png",
 				}},
 			})
+		case "/redirect":
+			http.Redirect(w, r, sink.URL, http.StatusFound)
 		case "/cover.png":
 			w.Header().Set("Content-Type", "image/png")
 			_, _ = w.Write(imageData.Bytes())
@@ -463,7 +471,7 @@ func TestMetadataRefreshReportsCoverCandidateAndReplaceFlag(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	env := newMetadataHTTPEnv(t, upstream)
+	env := newMetadataHTTPEnv(t, nil)
 	provider := env.request(http.MethodPost, "/api/v1/metadata/providers", map[string]any{
 		"name": "covermock", "baseUrl": upstream.URL, "enabled": true, "priority": 1, "allowPrivate": true,
 	})
@@ -497,6 +505,25 @@ func TestMetadataRefreshReportsCoverCandidateAndReplaceFlag(t *testing.T) {
 		t.Fatalf("refresh = %s", refresh.Body.String())
 	}
 
+	previewPath := "/api/v1/books/" + bookID + "/cover-preview"
+	preview := env.request(http.MethodPost, previewPath, map[string]string{"url": refreshBody.Data.CoverCandidate.URL})
+	if preview.Code != 200 || preview.Header().Get("Content-Type") != "image/jpeg" || !bytes.HasPrefix(preview.Body.Bytes(), []byte{255, 216}) {
+		t.Fatalf("invalid preview %d", preview.Code)
+	}
+	readingData[any](t, env.request(http.MethodPost, previewPath, map[string]string{"url": upstream.URL + "/unknown"}), 404)
+	if err := env.store.SetContentPrivacy(t.Context(), bookID, true); err != nil {
+		t.Fatal(err)
+	}
+	readingData[any](t, env.request(http.MethodPost, previewPath, map[string]string{"url": refreshBody.Data.CoverCandidate.URL}), 403)
+	if err := env.store.SetContentPrivacy(t.Context(), bookID, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, url := range []string{sink.URL + "/cover.png", upstream.URL + "/redirect"} {
+		denied := env.request(http.MethodPost, "/api/v1/books/"+bookID+"/metadata/apply", map[string]any{"source": "covermock", "coverUrl": url, "replaceCover": true})
+		if denied.Code != 422 || !strings.Contains(denied.Body.String(), "blocked_url") {
+			t.Fatalf("denied %d %s", denied.Code, denied.Body.String())
+		}
+	}
 	apply := env.request(http.MethodPost, "/api/v1/books/"+bookID+"/metadata/apply", map[string]any{
 		"source":   refreshBody.Data.CoverCandidate.Source,
 		"coverUrl": refreshBody.Data.CoverCandidate.URL, "replaceCover": true,
@@ -526,6 +553,11 @@ func TestMetadataRefreshReportsCoverCandidateAndReplaceFlag(t *testing.T) {
 	if cover.Code != http.StatusOK {
 		t.Fatalf("封面读取 status = %d body=%s", cover.Code, cover.Body.String())
 	}
+	if _, err := env.db.Exec("UPDATE metadata_providers SET enabled=0"); err != nil {
+		t.Fatal(err)
+	}
+	readingData[any](t, env.request(http.MethodPost, previewPath, map[string]string{"url": refreshBody.Data.CoverCandidate.URL}), 422)
+
 }
 
 func TestMetadataRouteDoesNotShadowBookDetail(t *testing.T) {
@@ -538,5 +570,67 @@ func TestMetadataRouteDoesNotShadowBookDetail(t *testing.T) {
 	}
 	if !strings.Contains(detail.Body.String(), "Shadow Check") {
 		t.Fatalf("详情被元数据路由遮蔽: %s", detail.Body.String())
+	}
+}
+
+func TestContentPrivacyDeniesMetadata(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected external metadata query") }))
+	defer upstream.Close()
+	env := newMetadataHTTPEnv(t, upstream)
+	readingData[any](t, env.request(http.MethodPost, "/api/v1/metadata/providers", map[string]any{"name": "mock", "baseUrl": upstream.URL, "enabled": true, "priority": 1, "allowPrivate": true}), 201)
+	id := strings.Repeat("a", 32)
+	env.insertBook(id, "私人标题")
+	base := "/api/v1/books/" + id
+	for _, rule := range []struct{ route, key string }{{base + "/privacy", "private"}, {"/api/v1/settings/privacy", "offline"}} {
+		readingData[any](t, env.request(http.MethodPut, rule.route, map[string]bool{rule.key: true}), 200)
+		if value := readingData[map[string]any](t, env.request(http.MethodGet, rule.route, nil), 200); value[rule.key] != true {
+			t.Fatal("privacy flag missing")
+		}
+		readingData[any](t, env.request(http.MethodGet, base+"/metadata/candidates?q=privateWord", nil), 403)
+		readingData[any](t, env.request(http.MethodPost, base+"/metadata/refresh", nil), 403)
+		readingData[any](t, env.request(http.MethodPut, rule.route, map[string]bool{rule.key: false}), 200)
+	}
+	response := env.request(http.MethodGet, "/api/v1/settings/privacy/activity", nil)
+	log := readingData[struct{ Items []store.ContentAccess }](t, response, 200)
+	if len(log.Items) != 4 || log.Items[0].Allowed || strings.Contains(response.Body.String(), "privateWord") || strings.Contains(response.Body.String(), "私人标题") {
+		t.Fatal("unexpected privacy log")
+	}
+}
+
+func TestLegacyExternalCoverSurvivesReindex(t *testing.T) {
+	env := newMetadataHTTPEnv(t, nil)
+	id := strings.Repeat("e", 32)
+	env.insertBook(id, "旧版封面")
+	if _, err := env.db.Exec("UPDATE book_metadata SET cover_resource_id='cover:1:1',cover_source='mock' WHERE book_id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	var fixture bytes.Buffer
+	if err := jpeg.Encode(&fixture, image.NewRGBA(image.Rect(0, 0, 5, 5)), nil); err != nil {
+		t.Fatal(err)
+	}
+	cache, books := t.TempDir(), t.TempDir()
+	if err := covers.WriteFiles(cache, id, 1, fixture.Bytes(), fixture.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := library.NewService(library.Config{Store: env.store, BooksDir: books, CacheDir: cache}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateBookIndexTask(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	task, ok, err := env.store.ClaimNextTask(t.Context(), time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("claim %v", err)
+	}
+	if _, err := env.store.FinalizeBookIndexTask(t.Context(), task.ID, store.BookIndexData{ExtractionStatus: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	detail := readingData[bookDetailDTO](t, env.request("GET", "/api/v1/books/"+id, nil), 200)
+	if detail.Cover == nil || !strings.Contains(detail.Cover.Href, "u=cover%3A1%3A1") {
+		t.Fatalf("missing original reference %+v", detail.Cover)
+	}
+	result := env.request("GET", detail.Cover.Href, nil)
+	if result.Code != 200 || !bytes.Equal(result.Body.Bytes(), fixture.Bytes()) {
+		t.Fatalf("lost cover %d", result.Code)
 	}
 }

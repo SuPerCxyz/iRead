@@ -15,6 +15,7 @@ import { readingQueryKeys } from "@/features/reading/query-keys"
 
 import {
   localReaderSnapshotStore,
+  localProgressRevisionStore,
   type ReaderSessionSnapshot,
 } from "../session/local-snapshot"
 import {
@@ -24,6 +25,7 @@ import {
   type ProgressFlushResult,
   type ReaderProgressSyncEvent,
 } from "../session/progress-outbox"
+import { ReaderProgressStore } from "../session/progress-store"
 import type {
   ProgressConflictInfo,
   ProgressOutboxRecord,
@@ -157,6 +159,7 @@ interface UseReaderProgressOptions {
   enabled: boolean
   restartPending: boolean
   offline?: boolean
+  cleared?: boolean
   offlineProgress?: ReaderProgress | null
 }
 
@@ -165,6 +168,7 @@ export function useReaderProgress({
   manifest,
   enabled,
   restartPending,
+  cleared = false,
   offline = false,
   offlineProgress,
 }: UseReaderProgressOptions): UseReaderProgressResult {
@@ -405,6 +409,13 @@ export function useReaderProgress({
         if (!active) {
           return
         }
+        const clearedRemotely = cleared && !offline && !storeUnavailable && sync.store instanceof ReaderProgressStore &&
+          await sync.store.clearSynced(effectBookId, local)
+        if (clearedRemotely) {
+          localReaderSnapshotStore.remove(effectBookId)
+          localProgressRevisionStore.remove(effectBookId)
+          local = null
+        }
         const usableLocal =
           local !== null && local.fileVersion === effectManifest.fileVersion
             ? local
@@ -524,6 +535,7 @@ export function useReaderProgress({
     manifest?.fileVersion,
     manifest?.format,
     manifest,
+    cleared,
     offline,
     offlineProgress,
   ])

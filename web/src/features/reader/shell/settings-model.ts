@@ -290,13 +290,15 @@ export const READER_SETTING_GROUPS: ReaderSettingGroup[] = [
       {
         key: "layoutMode",
         label: "页面布局",
-        description: "单页、连续或横向。",
+        description: "双页可将封面单独显示，从第 2 页开始配对。",
         control: "select",
         defaultValue: "single",
         options: [
           { value: "single", label: "单页" },
           { value: "continuous", label: "连续" },
           { value: "horizontal", label: "横向" },
+          { value: "double", label: "双页" },
+          { value: "book", label: "双页 · 封面单独" },
         ],
       },
       {
@@ -371,14 +373,19 @@ export const READER_SETTING_GROUPS: ReaderSettingGroup[] = [
       {
         key: "mode",
         label: "显示模式",
-        description: "单页、双页或连续。",
+        description: "条漫按屏幕宽度连续显示，覆盖适应方式和页距。",
         control: "select",
         defaultValue: "single",
         options: [
           { value: "single", label: "单页" },
           { value: "double", label: "双页" },
           { value: "continuous", label: "连续" },
+          { value: "webtoon", label: "条漫 · 无缝" },
         ],
+      },
+      {
+        key: "trimMargins", label: "裁去白边", control: "switch", defaultValue: false,
+        description: "自动隐藏页边连续空白，不改变原图和书签位置。",
       },
       {
         key: "fit",

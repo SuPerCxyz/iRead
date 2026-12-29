@@ -294,6 +294,7 @@ async function ensureCsrfToken(signal?: AbortSignal): Promise<string | null> {
 async function requestEnvelope<T>(
   path: string,
   options: ApiRequestOptions = {},
+  expectedImage?: "image/jpeg",
 ): Promise<SuccessEnvelope<T>> {
   const method = options.method ?? "GET"
   const requiresAuth = options.auth ?? true
@@ -305,7 +306,7 @@ async function requestEnvelope<T>(
   let csrfRetried = false
   for (;;) {
     const headers: Record<string, string> = {
-      Accept: "application/json",
+      Accept: expectedImage ?? "application/json",
     }
     if (typeof body === "string") {
       headers["Content-Type"] = "application/json"
@@ -324,6 +325,10 @@ async function requestEnvelope<T>(
       signal: options.signal,
       keepalive: options.keepalive,
     })
+    if (expectedImage && response.ok) {
+      if (response.headers.get("Content-Type")?.split(";")[0] !== expectedImage) throw protocolError("封面响应格式无效。")
+      return { data: await response.blob() as T }
+    }
     const parsed = await readResponse(response)
 
     if (parsed.ok) {
@@ -404,4 +409,9 @@ export function apiPatch<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   return apiRequest<T>(path, { method: "PATCH", body, signal })
+}
+
+export async function fetchCoverPreview(bookId: string, url: string, signal: AbortSignal) {
+  const path = `/api/v1/books/${encodeURIComponent(bookId)}/cover-preview`
+  return (await requestEnvelope<Blob>(path, { method: "POST", body: { url }, signal }, "image/jpeg")).data
 }

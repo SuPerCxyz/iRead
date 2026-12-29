@@ -930,3 +930,37 @@ func TestAuthPasswordValidation(t *testing.T) {
 		t.Fatalf("10 个 Unicode 字符 status = %d, body=%s", recorder.Code, recorder.Body.String())
 	}
 }
+
+func TestDeviceSessionRevocation(t *testing.T) {
+	env := newAuthenticatedTestEnv(t)
+	const route = "/api/v1/auth/sessions"
+	old := env.sessionCookieToken()
+	env.setSessionCookieValue("")
+	env.fetchStatus()
+	if result := env.login(testAdminPassword); result.Code != 200 {
+		t.Fatalf("login %d", result.Code)
+	}
+	res := env.request(http.MethodGet, route, "", "")
+	devices := readingData[struct{ Items []sessionDTO }](t, res, 200)
+	if len(devices.Items) != 2 || strings.Contains(res.Body.String(), auth.HashToken(old)) {
+		t.Fatal("session count or privacy failure")
+	}
+	for _, device := range devices.Items {
+		url := route + "/" + device.ID
+		if device.Current {
+			readingData[any](t, env.request(http.MethodDelete, url, "", ""), 409)
+			continue
+		}
+		denied := env.do(http.MethodDelete, url, "", "", func(r *http.Request) { r.Header.Del(csrfHeaderName) })
+		if denied.Code != 403 {
+			t.Fatalf("missing CSRF: %d", denied.Code)
+		}
+		if code := env.request(http.MethodDelete, url, "", "").Code; code != 204 {
+			t.Fatalf("revoke: %d", code)
+		}
+	}
+	env.setSessionCookieValue(old)
+	if env.request(http.MethodGet, route, "", "").Code != 401 {
+		t.Fatal("revoked device retained access")
+	}
+}

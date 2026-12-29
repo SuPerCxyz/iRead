@@ -21,6 +21,8 @@ const PDF_LAYOUT_MODES: readonly PdfLayoutMode[] = [
   "single",
   "continuous",
   "horizontal",
+  "double",
+  "book",
 ]
 
 const PDF_ZOOM_MODES: readonly PdfZoomMode[] = [

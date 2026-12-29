@@ -1,33 +1,15 @@
 import { ApiError } from "@/lib/api"
 
-const accessKey = "iread.offline-access.v1"
+import { accessKey, offlineGeneration, revoked, storedGeneration, supportsOfflineBooks } from "./generation"
+import { clearOfflineGeneration } from "./pack-store"
+
+export { offlineGeneration, supportsOfflineBooks }
 const listeners = new Set<() => void>()
 let generationChanges = 0
-const revoked = new Set<string>()
 let channel: BroadcastChannel | undefined
-
-export function supportsOfflineBooks(): boolean {
-  return globalThis.isSecureContext === true && typeof indexedDB !== "undefined" &&
-    typeof navigator !== "undefined" && "serviceWorker" in navigator
-}
 
 export function isOfflineNetworkError(error: unknown): boolean {
   return error instanceof ApiError && error.status === 0 && error.code === "network_error"
-}
-
-function storedGeneration(): string | null {
-  try {
-    const value = window.localStorage.getItem(accessKey)
-    return value && /^[0-9a-f-]{36}$/.test(value) ? value : null
-  } catch {
-    return null
-  }
-}
-
-export function offlineGeneration(): string | null {
-  if (!supportsOfflineBooks()) return null
-  const generation = storedGeneration()
-  return generation === null || revoked.has(generation) ? null : generation
 }
 
 function notify() {
@@ -91,7 +73,7 @@ export function revokeOfflineAccess(): string | null {
     }
     attachChannel()
     try { channel?.postMessage(generation) } catch { /* 持久授权的变化通过 storage 通知。 */ }
-    void import("./pack-store").then(store => store.clearOfflineGeneration(generation)).catch(() => undefined)
+    void clearOfflineGeneration(generation).catch(() => undefined)
   }
   notify()
   return generation

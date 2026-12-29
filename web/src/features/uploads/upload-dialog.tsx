@@ -350,7 +350,7 @@ export function UploadDialog() {
           选择文件
         </Button>
         <p className="iread-upload__hint">
-          支持 {BOOK_FORMAT_NAMES}。每个文件最大 1 GiB，一次最多 50 个。
+          支持 {BOOK_FORMAT_NAMES}。一次最多 50 个文件。MOBI、AZW3、FB2、FB2.ZIP 限 64 MiB，其他格式限 1 GiB。不支持受 DRM 保护的书籍。
         </p>
       </div>
 

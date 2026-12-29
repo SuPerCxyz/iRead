@@ -3,6 +3,7 @@ package epub
 import (
 	"context"
 	"io"
+	"iread/server/internal/nativebook"
 	"math"
 	"strings"
 )
@@ -58,6 +59,9 @@ func (b *Builder) OpenResource(ctx context.Context, source Source, manifest Mani
 		return nil, ErrUnsupportedResource
 	}
 
+	if nativebook.Format(source.StorageRelPath) != "" {
+		return b.nativeResource(ctx, source, archivePath, contentType)
+	}
 	archive, err := b.openArchive(source.StorageRelPath)
 	if err != nil {
 		return nil, err

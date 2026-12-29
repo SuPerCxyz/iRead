@@ -22,6 +22,8 @@ type bookListMeta struct {
 }
 
 type bookCursorPayload struct {
+	Trash        bool   `json:"trash,omitempty"`
+	Tag          string `json:"tag,omitempty"`
 	Version      int    `json:"v"`
 	Sort         string `json:"sort"`
 	Query        string `json:"q,omitempty"`
@@ -73,7 +75,7 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 	allowed := map[string]bool{
 		"q": true, "format": true, "sort": true, "readingState": true,
 		"cursor": true, "limit": true,
-		"collection": true, "scope": true, "series": true, "favorites": true,
+		"trash": true, "tag": true, "collection": true, "scope": true, "series": true, "favorites": true,
 	}
 	for key := range values {
 		if !allowed[key] {
@@ -96,6 +98,16 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 	if scope != "" && !store.BuiltinScopeValid(scope) {
 		writeLibraryError(w, r, http.StatusBadRequest, "invalid_request",
 			"scope 不受支持", map[string]any{"field": "scope"})
+		return
+	}
+	trash := values.Get("trash") == "true"
+	if values.Has("trash") && !trash && values.Get("trash") != "false" {
+		writeLibraryError(w, r, 400, "invalid_request", "回收站筛选参数无效", nil)
+		return
+	}
+	tag := strings.TrimSpace(values.Get("tag"))
+	if values.Has("tag") && !validTag(tag) {
+		writeLibraryError(w, r, 400, "invalid_request", "标签无效", nil)
 		return
 	}
 	series := strings.TrimSpace(values.Get("series"))
@@ -152,7 +164,7 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 		}
 		if payload.Sort != sortOrder || payload.Query != query || payload.Format != format ||
 			payload.ReadingState != readingState || payload.Collection != collectionID ||
-			payload.Scope != scope || payload.Series != series || payload.Favorites != favoritesOnly {
+			payload.Trash != trash || payload.Tag != tag || payload.Scope != scope || payload.Series != series || payload.Favorites != favoritesOnly {
 			writeLibraryError(w, r, http.StatusBadRequest, "invalid_request",
 				"cursor 与当前筛选/排序不匹配", map[string]any{"field": "cursor"})
 			return
@@ -161,12 +173,14 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	page, apiErr := h.service.ListBooks(r.Context(), library.BookListParams{
+		Trash:         trash,
 		Query:         query,
 		Format:        format,
 		ReadingState:  readingState,
 		CollectionID:  collectionID,
 		Scope:         scope,
 		Series:        series,
+		Tag:           tag,
 		FavoritesOnly: favoritesOnly,
 		Sort:          sortOrder,
 		Cursor:        cursor,
@@ -185,6 +199,7 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 	var nextCursor *string
 	if page.NextCursor != nil {
 		encoded := encodeBookCursor(bookCursorPayload{
+			Trash:        trash,
 			Version:      1,
 			Sort:         sortOrder,
 			Query:        query,
@@ -193,6 +208,7 @@ func (h *LibraryHandlers) listBooks(w http.ResponseWriter, r *http.Request) {
 			Collection:   collectionID,
 			Scope:        scope,
 			Series:       series,
+			Tag:          tag,
 			Favorites:    favoritesOnly,
 			Key:          page.NextCursor.Key,
 			ID:           page.NextCursor.ID,
@@ -241,6 +257,8 @@ func (h *LibraryHandlers) handleBookItem(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		h.downloadBook(w, r, bookID)
+	case len(parts) == 2 && parts[1] == "document-position":
+		h.mutation(func(w http.ResponseWriter, r *http.Request) { h.setDocumentPosition(w, r, bookID) }).ServeHTTP(w, r)
 	case len(parts) == 2 && parts[1] == "document-preview":
 		h.getDocumentPreview(w, r, bookID)
 	case len(parts) == 4 && parts[1] == "versions" && parts[3] == "document-preview":
@@ -303,6 +321,27 @@ func (h *LibraryHandlers) getBook(w http.ResponseWriter, r *http.Request, bookID
 		}
 		if err != nil {
 			h.internalError(w, r, "读取书籍个人评价和阅读活动失败", err)
+			return
+		}
+		dto.Trashed, err = h.store.IsTrashed(r.Context(), bookID)
+		if err != nil {
+			h.internalError(w, r, "读取回收状态失败", err)
+			return
+		}
+		state, err := h.store.ReadingReset(r.Context(), bookID, "", "", "")
+		if err != nil {
+			h.internalError(w, r, "读取进度重置状态失败", err)
+			return
+		}
+		dto.ProgressCleared = state.Cleared
+		dto.Editions, err = h.store.Editions(r.Context(), bookID)
+		if err != nil {
+			h.internalError(w, r, "读取其他版本失败", err)
+			return
+		}
+		dto.Tags, err = h.store.BookTags(r.Context(), bookID)
+		if err != nil {
+			h.internalError(w, r, "读取书籍标签失败", err)
 			return
 		}
 		dto.PersonalReview = &review

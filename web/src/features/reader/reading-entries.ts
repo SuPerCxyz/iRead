@@ -34,7 +34,7 @@ export type ChapterFavorite = FavoriteDetails & { path: number[] } & (
 
 export type ChapterFavoriteTarget = ChapterTarget
 
-export type ReadingEntry = { kind: "selection"; selection: ReaderAnnotation } | { kind: "chapter"; chapter: ChapterFavorite }
+export type ReadingEntry = { createdAt?: string } & ({ kind: "selection"; selection: ReaderAnnotation } | { kind: "chapter"; chapter: ChapterFavorite })
 
 export interface ReadingEntryPage {
   items: ReadingEntry[]
@@ -91,10 +91,31 @@ function readChapter(data: unknown): ChapterFavorite {
   return { ...shared, source: node.source, locator: location.locatorPayload }
 }
 
+export interface ChapterRecord {
+  target: ChapterTarget
+  title: string
+  id: number
+  saved: boolean
+  note: string
+}
+
+function chapterRecord(chapter: ChapterFavorite): ChapterRecord {
+  const { source, path, titles, id, saved, note } = chapter
+  const target: ChapterTarget = source === "epub-toc" ? { source, path } : { source, path, titles, locator: chapter.locator }
+  return { target, id, saved, note: note ?? "", title: titles.join(" / ") }
+}
+
+export async function saveChapterRecord(bookId: string, fileVersion: string, record: ChapterRecord, original?: ChapterRecord | null) {
+  const { target, saved, note } = record
+  const expected = { id: original?.id ?? 0, saved: original?.saved ?? false, note: original?.note ?? "" }
+  const data = await apiPut<unknown>(chapterPath(bookId), { ...target, fileVersion, expected, desired: { saved, note } })
+  return data === null ? null : chapterRecord(readChapter(data))
+}
+
 export async function getChapterFavorites(bookId: string, signal?: AbortSignal) {
-  const data = await apiGet<unknown>(chapterPath(bookId), signal)
+  const data = await apiGet<unknown>(chapterPath(bookId) + "?view=all", signal)
   if (!isRecord(data) || typeof data.fileVersion !== "string" || !Array.isArray(data.items)) invalidReadingResponse()
-  return { fileVersion: data.fileVersion, items: data.items.map(readChapterNode) }
+  return { fileVersion: data.fileVersion, items: data.items.map(item => chapterRecord(readChapter(item))) }
 }
 
 export async function getChapterFavorite(bookId: string, id: number, signal?: AbortSignal) {
@@ -113,16 +134,19 @@ export async function updateChapterFavorite(item: ChapterFavorite, change: { sav
   return data === null ? null : readChapter(data)
 }
 
-export async function getReadingEntries(bookId: string, all: boolean, before?: string, signal?: AbortSignal): Promise<ReadingEntryPage> {
+export async function getReadingEntries(bookId: string, all: boolean, before?: string, signal?: AbortSignal, search = "", tag = ""): Promise<ReadingEntryPage> {
   const query = new URLSearchParams()
   if (bookId) query.set("bookId", bookId)
   if (all) query.set("view", "all")
+  if (tag) query.set("tag", tag)
+  if (search) query.set("q", search)
   if (before) query.set("before", before)
   const data = await apiGet<unknown>(`/api/v1/reading-entries?${query}`, signal)
   if (!isRecord(data) || !Array.isArray(data.items) || (data.next !== null && typeof data.next !== "string")) invalidReadingResponse()
   const items = data.items.map((raw: unknown): ReadingEntry => {
-    if (isRecord(raw) && raw.kind === "selection") return { kind: "selection", selection: parseAnnotation(raw.selection) }
-    if (isRecord(raw) && raw.kind === "chapter") return { kind: "chapter", chapter: readChapter(raw.chapter) }
+    const createdAt = isRecord(raw) && typeof raw.createdAt === "string" && Number.isFinite(Date.parse(raw.createdAt)) ? raw.createdAt : undefined
+    if (isRecord(raw) && raw.kind === "selection") return { createdAt, kind: "selection", selection: parseAnnotation(raw.selection) }
+    if (isRecord(raw) && raw.kind === "chapter") return { createdAt, kind: "chapter", chapter: readChapter(raw.chapter) }
     return invalidReadingResponse()
   })
   const books = Array.isArray(data.books) ? data.books.map((raw: unknown) => {
@@ -132,10 +156,10 @@ export async function getReadingEntries(bookId: string, all: boolean, before?: s
   return { items, next: data.next, books }
 }
 
-export function useReadingEntries(bookId: string, all = false) {
+export function useReadingEntries(bookId: string, all = false, search = "", tag = "") {
   return useInfiniteQuery({
-    queryKey: [...readingEntriesKey, bookId, all],
-    queryFn: ({ pageParam, signal }) => getReadingEntries(bookId, all, pageParam ?? undefined, signal),
+    queryKey: [...readingEntriesKey, bookId, all, search, tag],
+    queryFn: ({ pageParam, signal }) => getReadingEntries(bookId, all, pageParam ?? undefined, signal, search, tag),
     initialPageParam: null as string | null,
     getNextPageParam: page => page.next,
     networkMode: "always",
@@ -153,7 +177,7 @@ function markdownBlock(value: string) {
   return markdownText(value).split("\n").map(line => `> ${line}`).join("\n")
 }
 
-export function readingNotesMarkdown(bookTitle: string, entries: ReadingEntry[]): string {
+export function readingNotesMarkdown(bookTitle: string, entries: ReadingEntry[], concise = false): string {
   const parts = [`# ${markdownText(bookTitle).replace(/\n/g, " ")}`]
   for (const entry of entries) {
     const item = entry.kind === "chapter" ? entry.chapter : entry.selection
@@ -161,6 +185,7 @@ export function readingNotesMarkdown(bookTitle: string, entries: ReadingEntry[])
     parts.push(`## ${titles?.length ? markdownText(titles.join(" / ")).replace(/\n/g, " ") : entry.kind === "chapter" ? "章节" : "选段"}`)
     if (entry.kind === "selection") parts.push(markdownBlock(entry.selection.quote))
     if (item.note) parts.push(`**笔记**\n\n${markdownBlock(item.note)}`)
+    if (concise) continue
     let position: string
     if (entry.kind === "chapter") {
       const chapter = entry.chapter
@@ -187,4 +212,16 @@ export function readingNotesMarkdown(bookTitle: string, entries: ReadingEntry[])
     parts.push(`**已保存的位置** ${markdownText(position)}${item.available ? "" : "（原件已更新，无法跳转）"}`)
   }
   return `${parts.join("\n\n")}\n`
+}
+
+/** 按稳定书籍 ID 分组，避免同名书籍合并，保留每本书内部的服务端顺序。 */
+export function readingLibraryMarkdown(entries: ReadingEntry[], concise = false): string {
+  const groups = new Map<string, { title: string; entries: ReadingEntry[] }>()
+  for (const entry of entries) {
+    const item = entry.kind === "chapter" ? entry.chapter : entry.selection
+    const group = groups.get(item.bookId) ?? { title: item.bookTitle, entries: [] as ReadingEntry[] }
+    group.entries.push(entry)
+    groups.set(item.bookId, group)
+  }
+  return [...groups.values()].map(group => readingNotesMarkdown(group.title, group.entries, concise)).join("\n---\n\n")
 }

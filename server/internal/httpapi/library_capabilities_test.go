@@ -80,6 +80,7 @@ func TestBookListIncludesSubtitle(t *testing.T) {
 	subtitle := "副标题"
 	finalizeBookForTest(t, env, *withSubtitle.BookID, &subtitle)
 	withoutSubtitle := env.upload("without-subtitle.epub", []byte("without-subtitle"))
+	requireBookIDs(t, env.getList(t, "/api/v1/books?q=副标题"), *withSubtitle.BookID)
 
 	page := env.getList(t, "/api/v1/books?limit=100")
 	books := map[string]bookDTO{}

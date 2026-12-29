@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { DOWNLOADED_BOOKS_PATH } from "@/features/offline/routes"
 import { useIsMobile } from "@/hooks/use-mobile"
 
-import { activeFilterCount, hasNarrowingFilters, libraryFilterSummary, type LibraryFilters } from "../filters"
+import { buildLibrarySearchParams, activeFilterCount, hasNarrowingFilters, libraryFilterSummary, type LibraryFilters } from "../filters"
 import type { LibraryViewMode } from "../settings/model"
 import { LibraryFilterFields } from "./library-filter-fields"
 
@@ -47,6 +47,10 @@ export function LibraryToolbar({ shelfTitle, count, filtering, searchText, searc
   const activeCount = activeFilterCount(filters)
   const conditions = libraryFilterSummary(draft ? { ...filters, ...draft } : filters)
   const scope = shelfTitle ?? "书库"
+  const manage = buildLibrarySearchParams(filters)
+  manage.set("manage", filters.shelf?.kind === "series" ? "series" : "batch")
+  const manageUrl = "/library?" + manage
+  const manageLabel = filters.shelf?.kind === "series" ? "管理系列" : "批量整理"
   const countPrefix = filtering ? "显示" : hasNarrowingFilters(filters) ? "匹配" : "共"
   const countLabel = count === null ? null : `${countPrefix} ${count} 本图书`
 
@@ -54,7 +58,7 @@ export function LibraryToolbar({ shelfTitle, count, filtering, searchText, searc
     <div className="iread-library__search">
       <SearchControl value={searchText} onValueChange={onSearchChange} onClear={onClearSearch} inputRef={searchInputRef}
         searchPopup={compact ? { open: searchOpen, onOpenChange: onSearchOpenChange } : undefined}
-        inputProps={{ id: "library-search", "aria-label": "搜索图书", placeholder: "搜索书名、作者或文件名",
+        inputProps={{ id: "library-search", "aria-label": "搜索图书", placeholder: "书名、作者、ISBN、系列或文件名",
           "aria-describedby": shelfTitle === null ? undefined : "library-search-scope" }}
         panel={{
           kind: "filters",
@@ -105,6 +109,10 @@ export function LibraryToolbar({ shelfTitle, count, filtering, searchText, searc
                 </DropdownMenu.RadioItem>
               ))}
             </DropdownMenu.RadioGroup>
+            <DropdownMenu.Item asChild className="iread-book-actions__item"><Link to={manageUrl}>{manageLabel}</Link></DropdownMenu.Item>
+            <DropdownMenu.Item asChild className="iread-book-actions__item">
+              <Link to={"/library?scope=text&q=" + encodeURIComponent(searchText.trim())}>搜索正文</Link>
+            </DropdownMenu.Item>
             <DropdownMenu.Item asChild className="iread-book-actions__item"><Link to={DOWNLOADED_BOOKS_PATH}>已下载</Link></DropdownMenu.Item>
             <DropdownMenu.Item asChild className="iread-book-actions__item"><Link to="/settings?group=bookshelf">视图设置</Link></DropdownMenu.Item>
             {onReturnToLibrary ? <DropdownMenu.Item className="iread-book-actions__item" onSelect={onReturnToLibrary}>
@@ -147,6 +155,8 @@ export function LibraryToolbar({ shelfTitle, count, filtering, searchText, searc
             </Button>
           ))}
         </div>
+        <Button asChild variant="ghost" size="sm"><Link to={manageUrl}>{manageLabel}</Link></Button>
+        <Button asChild variant="ghost" size="sm"><Link to={"/library?scope=text&q=" + encodeURIComponent(searchText.trim())}>搜索正文</Link></Button>
         <Button asChild variant="ghost" size="sm"><Link to={DOWNLOADED_BOOKS_PATH}>已下载</Link></Button>
         <Button asChild variant="ghost" size="sm"><Link to="/settings?group=bookshelf">视图设置</Link></Button>
         {onReturnToLibrary ? <Button type="button" size="sm" variant="outline" onClick={onReturnToLibrary}>返回全部图书</Button> : null}

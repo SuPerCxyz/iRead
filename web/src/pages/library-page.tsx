@@ -149,6 +149,7 @@ export function LibraryPage() {
 
   const filterSignature = [
     filters.q,
+    filters.tag ?? "",
     filters.format ?? "",
     filters.readingState ?? "",
     filters.sort,
@@ -225,6 +226,7 @@ export function LibraryPage() {
         ...filtersRef.current,
         q: searchText,
         shelf: null,
+        tag: undefined,
         format: null,
         readingState: null,
         cursor: null,
@@ -241,6 +243,7 @@ export function LibraryPage() {
       buildLibrarySearchParams({
         ...current,
         q: "",
+        tag: undefined,
         format: null,
         readingState: null,
         sort: "recent-added",
@@ -363,9 +366,9 @@ export function LibraryPage() {
             ) : (
               <>
                 <LibraryResults books={books} viewKey={`${from}|${view.value.viewMode}`} loadingMore={query.isFetchingNextPage}>
-                  {view.value.viewMode === "grid" ? (
+                  {visible => view.value.viewMode === "grid" ? (
                     <div className="iread-book-grid">
-                      {books.map((book) => (
+                      {visible.map((book) => (
                         <BookCard
                           key={book.bookId}
                           book={book}
@@ -390,7 +393,7 @@ export function LibraryPage() {
                       data-show-progress={view.value.showProgress}
                       data-show-subtitle={view.value.showSubtitle}
                     >
-                      {books.map((book) => (
+                      {visible.map((book) => (
                         <BookListItem
                           key={book.bookId}
                           book={book}

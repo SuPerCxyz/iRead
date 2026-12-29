@@ -52,7 +52,7 @@ export function AlertDialogConfirm({
             disabled={busy}
             onClick={onConfirm}
           >
-            {busy ? "删除中" : confirmLabel}
+            {busy ? "处理中…" : confirmLabel}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -1,5 +1,9 @@
 const formatDirectory = {
   epub: { label: "EPUB", reading: "reader" },
+  mobi: { label: "MOBI", reading: "reader" },
+  azw3: { label: "AZW3", reading: "reader" },
+  fb2: { label: "FB2", reading: "reader" },
+  "fb2.zip": { label: "FB2.ZIP", reading: "reader" },
   pdf: { label: "PDF", reading: "reader" },
   cbz: { label: "CBZ", reading: "reader" },
   cbr: { label: "CBR", reading: "reader" },
@@ -43,4 +47,10 @@ export const DOCUMENT_FORMATS = BOOK_FORMATS.filter(isDocumentFormat)
 export function bookFormatForExtension(value: string | null): BookFormat | null {
   if (value === null) return null
   return formatsByExtension.get(value.trim().toLowerCase().replace(/^\./, "")) ?? null
+}
+
+
+// 保留书库和原件格式，正文使用相同的可重排清单与定位协议。
+export function reflowableFormat(value: string) {
+  return ["epub", "mobi", "azw3", "fb2", "fb2.zip"].includes(value)
 }

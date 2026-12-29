@@ -16,6 +16,8 @@ func setValidEnv(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("IREAD_ADDR", "127.0.0.1:18080")
+	t.Setenv("IREAD_IMPORT_DIR", "")
+	t.Setenv("IREAD_BACKUP_DIR", "")
 	t.Setenv("IREAD_BOOKS_DIR", filepath.Join(root, "books"))
 	t.Setenv("IREAD_DB_DIR", filepath.Join(root, "db"))
 	t.Setenv("IREAD_CACHE_DIR", filepath.Join(root, "cache"))
@@ -451,7 +453,7 @@ func TestLoadMetadataDefaultsAndProviders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if !cfg.MetadataAuto || cfg.DoubanEnabled {
+	if cfg.MetadataAuto || cfg.DoubanEnabled {
 		t.Fatalf("默认 = auto:%v douban:%v", cfg.MetadataAuto, cfg.DoubanEnabled)
 	}
 	if strings.Join(cfg.MetadataProviders, ",") != "google,openlibrary" {
@@ -460,7 +462,7 @@ func TestLoadMetadataDefaultsAndProviders(t *testing.T) {
 
 	t.Setenv("IREAD_METADATA_PROVIDERS", "openlibrary, google,openlibrary,douban")
 	t.Setenv("IREAD_DOUBAN_ENABLED", "1")
-	t.Setenv("IREAD_METADATA_AUTO", "off")
+	t.Setenv("IREAD_METADATA_AUTO", "on")
 	cfg, err = Load()
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -468,7 +470,7 @@ func TestLoadMetadataDefaultsAndProviders(t *testing.T) {
 	if strings.Join(cfg.MetadataProviders, ",") != "openlibrary,google,douban" {
 		t.Fatalf("provider 顺序/去重 = %v", cfg.MetadataProviders)
 	}
-	if !cfg.DoubanEnabled || cfg.MetadataAuto {
+	if !cfg.DoubanEnabled || !cfg.MetadataAuto {
 		t.Fatalf("开关 = douban:%v auto:%v", cfg.DoubanEnabled, cfg.MetadataAuto)
 	}
 
@@ -485,5 +487,20 @@ func TestLoadMetadataDefaultsAndProviders(t *testing.T) {
 	t.Setenv("IREAD_DOUBAN_ENABLED", "yes")
 	if _, err := Load(); err == nil {
 		t.Fatal("非法 IREAD_DOUBAN_ENABLED 应拒绝启动")
+	}
+}
+
+func TestImportDirBoundaries(t *testing.T) {
+	root := setValidEnv(t)
+	for _, dir := range []string{root, filepath.Join(root, "books"), filepath.Join(root, "web"), filepath.Join(root, "missing")} {
+		t.Setenv("IREAD_IMPORT_DIR", dir)
+		if _, err := Load(); err == nil {
+			t.Fatalf("accepted import path %s", dir)
+		}
+	}
+	dir := t.TempDir()
+	t.Setenv("IREAD_IMPORT_DIR", dir)
+	if cfg, err := Load(); err != nil || cfg.ImportDir != dir {
+		t.Fatalf("valid import: %v", err)
 	}
 }

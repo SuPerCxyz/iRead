@@ -530,7 +530,7 @@ func TestBookSchemaConstraints(t *testing.T) {
 		VALUES (?, ?, 'epub', 'ready', ?, ?)`, strings.Repeat("3", 32), strings.Repeat("题", 501), testTimestamp, testTimestamp)
 	expectExecError(t, db, `
 		INSERT INTO books (id, display_title, format, status, created_at, updated_at)
-		VALUES (?, '标题', 'mobi', 'ready', ?, ?)`, strings.Repeat("4", 32), testTimestamp, testTimestamp)
+		VALUES (?, '标题', 'lit', 'ready', ?, ?)`, strings.Repeat("4", 32), testTimestamp, testTimestamp)
 	expectExecError(t, db, `
 		INSERT INTO books (id, display_title, format, status, created_at, updated_at)
 		VALUES (?, '标题', 'epub', 'done', ?, ?)`, strings.Repeat("5", 32), testTimestamp, testTimestamp)
@@ -554,7 +554,7 @@ func TestBookFileConstraints(t *testing.T) {
 	mustExec(t, db, insertFile, firstBook, "示例.epub", "epub", "application/epub+zip", sha, 123, "books/a.epub", testTimestamp)
 
 	expectExecError(t, db, insertFile, secondBook, "重复.epub", "epub", "application/epub+zip", sha, 123, "books/b.epub", testTimestamp)
-	expectExecError(t, db, insertFile, secondBook, "坏.epub", "mobi", "application/epub+zip", strings.Repeat("2", 64), 123, "books/c.epub", testTimestamp)
+	expectExecError(t, db, insertFile, secondBook, "坏.epub", "lit", "application/epub+zip", strings.Repeat("2", 64), 123, "books/c.epub", testTimestamp)
 	expectExecError(t, db, insertFile, secondBook, "坏.epub", "epub", "application/epub+zip", strings.Repeat("3", 64), 0, "books/d.epub", testTimestamp)
 	expectExecError(t, db, insertFile, secondBook, "坏.epub", "epub", "application/epub+zip", strings.Repeat("4", 63), 123, "books/e.epub", testTimestamp)
 	expectExecError(t, db, insertFile, secondBook, "坏.epub", "epub", "application/epub+zip", strings.Repeat("A", 64), 123, "books/f.epub", testTimestamp)
@@ -734,5 +734,33 @@ func TestCheckFailsWhenStageTwoTableIsMissing(t *testing.T) {
 				t.Fatalf("Check() 错误泄露数据库路径: %v", err)
 			}
 		})
+	}
+}
+
+func TestBackupSchemaContinuity(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	source, err := Open(ctx, filepath.Join(dir, "source.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	valid := filepath.Join(dir, "valid.db")
+	if err := source.Snapshot(ctx, valid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InspectSnapshot(ctx, valid); err != nil {
+		t.Fatal(err)
+	}
+	// 行数与最大值保持不变，仍缺少中间迁移。
+	if _, err := source.db.ExecContext(ctx, "UPDATE schema_migrations SET version=0 WHERE version=16"); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(dir, "invalid.db")
+	if err := source.Snapshot(ctx, broken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InspectSnapshot(ctx, broken); err == nil {
+		t.Fatal("accepted missing migration")
 	}
 }

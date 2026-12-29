@@ -78,6 +78,10 @@ func TestDocumentMigrationPreservesLibraryAndReadingData(t *testing.T) {
 	if err := migrateFS(t.Context(), legacy, migrationFiles); err != nil {
 		t.Fatal(err)
 	}
+	var legacyOrder int
+	if err := legacy.QueryRow("SELECT count(*) FROM reading_entry_order WHERE created_at IS NULL AND annotation_id IS NOT NULL").Scan(&legacyOrder); err != nil || legacyOrder != 1 {
+		t.Fatalf("旧书摘顺序未保留 %d, err=%v", legacyOrder, err)
+	}
 	var titleFlag int
 	var sourceHash string
 	if err := legacy.QueryRow(`SELECT display_title_user_set, sha256 FROM books JOIN book_files ON books.id=book_id WHERE books.id=? AND index_version=3`, book).Scan(&titleFlag, &sourceHash); err != nil || titleFlag != 1 || sourceHash != version {
@@ -103,7 +107,7 @@ func TestDocumentMigrationPreservesLibraryAndReadingData(t *testing.T) {
 	mustExec(t, legacy, `INSERT INTO book_files VALUES (?, '新文档.markdown', 'markdown', 'text/markdown', ?, 128, 'new.markdown', ?)`, document, strings.Repeat("e", 64), testTimestamp)
 	expectExecError(t, legacy, `INSERT INTO collection_books (collection_id, book_id, added_at) VALUES (?, ?, ?)`, shelf, strings.Repeat("f", 32), testTimestamp)
 	mustExec(t, legacy, `DELETE FROM books WHERE id=?`, book)
-	for _, table := range []string{"book_metadata", "collection_books", "reading_progress", "reading_annotations"} {
+	for _, table := range []string{"book_metadata", "collection_books", "reading_progress", "reading_annotations", "reading_entry_order"} {
 		if countRows(t, legacy, table) != 0 {
 			t.Fatalf("deleting old book did not cascade to %s", table)
 		}

@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { BookOpen, BookmarkPlus, CircleCheck, Database, Download, Ellipsis, Heart, Info, Pencil, RefreshCw, RotateCcw } from "lucide-react"
 import { DropdownMenu } from "radix-ui"
 import { useRef, useState, type ComponentProps } from "react"
@@ -12,6 +12,7 @@ import {
 import { readerQueryKeys } from "@/features/reader/shell/query-keys"
 import { newClientMutationId } from "@/features/reader/session/progress-sync"
 import { readingQueryKeys } from "@/features/reading/query-keys"
+import { apiGet } from "@/lib/api"
 import { METADATA_SOURCES_PATH } from "@/lib/path"
 
 import { bookDownloadUrl, refreshBookMetadata, replaceBookCover, setBookCompletion, setBookFavorite, type BookCoverCandidate, type BookMetadataRefreshResult } from "../api"
@@ -78,6 +79,7 @@ export function BookActions({
   onFeedback,
 }: BookActionsProps) {
   const [editor, setEditor] = useState<"title" | "metadata" | null>(null)
+  const [confirmRefresh, setConfirmRefresh] = useState(false)
   const [confirmCancel, setConfirmCancel] = useState<(() => void) | null>(null)
   const [coverCandidate, setCoverCandidate] = useState<BookCoverCandidate | null>(null)
   const [coverDialogOpen, setCoverDialogOpen] = useState(false)
@@ -244,7 +246,7 @@ export function BookActions({
               <Pencil aria-hidden="true" />手动编辑
             </DropdownMenu.Item>
             <DropdownMenu.Item className="iread-book-actions__item" disabled={refresh.isPending}
-              onSelect={() => refresh.mutate()}>
+              onSelect={() => transferFocus(() => setConfirmRefresh(true))}>
               <RefreshCw aria-hidden="true" />{refresh.isPending ? "正在刷新元数据…" : "刷新元数据"}
             </DropdownMenu.Item>
             <DropdownMenu.Item asChild className="iread-book-actions__item">
@@ -287,6 +289,8 @@ export function BookActions({
           onConfirm={(candidate) => { replaceCover.mutate(candidate) }}
         />
       ) : null}
+      {confirmRefresh ? <MetadataConsent bookId={book.bookId} onClose={() => setConfirmRefresh(false)}
+        restoreFocus={focusTrigger} onConfirm={() => refresh.mutate()} /> : null}
       <AlertDialog open={confirmCancel !== null} onOpenChange={(open) => { if (!open) setConfirmCancel(null) }}>
         <AlertDialogContent onCloseAutoFocus={focusTrigger}>
           <AlertDialogHeader>
@@ -301,4 +305,41 @@ export function BookActions({
       </AlertDialog>
     </div>
   )
+}
+
+function MetadataConsent({ bookId, onClose, onConfirm, restoreFocus }: {
+  bookId: string
+  onClose: () => void
+  onConfirm: () => void
+  restoreFocus: (event: Event) => void
+}) {
+  const query = useQuery({
+    queryKey: ["metadata-consent", bookId],
+    queryFn: async ({ signal }) => {
+      const [global, book] = await Promise.all([
+        apiGet<{ offline: boolean }>("/api/v1/settings/privacy", signal),
+        apiGet<{ private: boolean; metadataQuery: { title: string; author: string; isbn: string } }>(
+          `/api/v1/books/${encodeURIComponent(bookId)}/privacy`, signal),
+      ])
+      if (global.offline !== false || book.private !== false) return { allowed: false, text: "当前隐私设置不允许查询外部书目。" }
+      const { title, author, isbn } = book.metadataQuery
+      const fields = [title && "书名 " + title, author && "作者 " + author, isbn && "ISBN " + isbn].filter(Boolean)
+      return { allowed: fields.length > 0, text: fields.length ?
+        "已启用的外部服务可能收到以下字段，并按候选地址请求封面。" + fields.join("、") : "没有可用于查询的书目信息。" }
+    },
+    gcTime: 0, retry: false,
+  })
+  return <AlertDialog open onOpenChange={open => { if (!open) onClose() }}>
+    <AlertDialogContent onCloseAutoFocus={restoreFocus}>
+      <AlertDialogHeader>
+        <AlertDialogTitle>联网刷新元数据？</AlertDialogTitle>
+        <AlertDialogDescription>{query.isError ? "无法核对联网权限，请重试。" : query.data?.text ?? "正在核对联网权限…"}</AlertDialogDescription>
+      </AlertDialogHeader>
+      <AlertDialogFooter>
+        <AlertDialogCancel>取消</AlertDialogCancel>
+        {query.isError ? <Button variant="outline" onClick={() => void query.refetch()}>重试</Button> :
+          <AlertDialogAction disabled={!query.data?.allowed || query.isFetching} onClick={onConfirm}>确认联网查询</AlertDialogAction>}
+      </AlertDialogFooter>
+    </AlertDialogContent>
+  </AlertDialog>
 }

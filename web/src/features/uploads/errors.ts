@@ -24,6 +24,9 @@ export function describeUploadError(
   if (error === null) {
     return null
   }
+  if (error.code === "invalid_file" && error.reason === "encrypted_archive") {
+    return "文件受加密或 DRM 保护，已拒绝上传。"
+  }
   if (error.code === "rate_limited" && error.message.length > 0) {
     return error.message
   }

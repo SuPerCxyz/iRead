@@ -6,7 +6,7 @@ interface LibraryResultsProps {
   books: BookSummary[]
   viewKey: string
   loadingMore: boolean
-  children: ReactNode
+  children: (visible: BookSummary[]) => ReactNode
 }
 
 interface VisibleBook {
@@ -14,13 +14,76 @@ interface VisibleBook {
   top: number
 }
 
-export class LibraryResults extends Component<LibraryResultsProps, object, VisibleBook | null> {
+const WINDOW_THRESHOLD = 96
+const BUFFER_ROWS = 4
+
+type Layout = { first: number; end: number; above: number; below: number }
+
+export class LibraryResults extends Component<LibraryResultsProps, Layout, VisibleBook | null> {
+  state = { first: 0, end: WINDOW_THRESHOLD, above: 0, below: 0 }
+  private resize?: ResizeObserver
+  private frame = 0
+
+  componentDidMount() {
+    this.resize = new ResizeObserver(this.schedule)
+    this.observe()
+    window.addEventListener("scroll", this.schedule, { passive: true })
+    window.addEventListener("resize", this.schedule)
+    this.measure()
+  }
+
+  componentWillUnmount() {
+    this.resize?.disconnect()
+    window.removeEventListener("scroll", this.schedule)
+    window.removeEventListener("resize", this.schedule)
+    window.cancelAnimationFrame(this.frame)
+  }
+
+  private observe() {
+    this.resize?.disconnect()
+    const grid = this.results.current?.querySelector(".iread-book-grid, .iread-book-list")
+    if (grid) this.resize?.observe(grid)
+  }
+
+  private schedule = () => {
+    if (this.frame) return
+    this.frame = window.requestAnimationFrame(() => {
+      this.frame = 0
+      this.measure()
+    })
+  }
+
+  private measure() {
+    const container = this.results.current
+    const count = this.props.books.length
+    if (!container || count <= WINDOW_THRESHOLD) return
+    const grid = container.querySelector<HTMLElement>(".iread-book-grid, .iread-book-list")
+    const first = grid?.querySelector<HTMLElement>("[data-book-card]")
+    if (!grid || !first) return
+    // 读取已经应用的响应式列数与实际行距，避免在脚本里再定义一套断点。
+    const style = window.getComputedStyle(grid)
+    const columns = style.display === "grid" ? style.gridTemplateColumns.split(" ").length : 1
+    const stride = first.getBoundingClientRect().height + (Number.parseFloat(style.rowGap) || 0)
+    if (stride <= 0) return
+    const total = Math.ceil(count / columns)
+    const top = -container.getBoundingClientRect().top
+    const rows = Math.ceil(window.innerHeight / stride) + BUFFER_ROWS * 2 + 1
+    const start = Math.max(0, Math.min(total - rows, Math.floor(top / stride) - BUFFER_ROWS))
+    const finish = Math.min(total, start + rows)
+    const next = { first: start * columns, end: finish * columns, above: start * stride, below: (total - finish) * stride }
+    const previous = this.state
+    if (previous.first !== next.first || previous.end !== next.end || previous.above !== next.above || previous.below !== next.below) {
+      this.setState(next)
+    }
+  }
+
   private results = createRef<HTMLDivElement>()
 
   getSnapshotBeforeUpdate(previous: LibraryResultsProps): VisibleBook | null {
     const { books, viewKey } = this.props
     const container = this.results.current
     if (container === null || viewKey !== previous.viewKey || window.scrollY <= 0) return null
+    if (books === previous.books) return null
     if (books.length === previous.books.length && books.every((book, index) => book.bookId === previous.books[index]?.bookId)) {
       return null
     }
@@ -39,16 +102,24 @@ export class LibraryResults extends Component<LibraryResultsProps, object, Visib
     return null
   }
 
-  componentDidUpdate(_previous: LibraryResultsProps, _state: object, snapshot: VisibleBook | null) {
+  componentDidUpdate(previous: LibraryResultsProps, _state: Layout, snapshot: VisibleBook | null) {
+    if (previous.viewKey !== this.props.viewKey) this.observe()
+    if (previous !== this.props) this.measure()
     if (!snapshot?.element.isConnected) return
     const offset = snapshot.element.getBoundingClientRect().top - snapshot.top
     if (Math.abs(offset) > 1) window.scrollBy({ top: offset, behavior: "instant" })
   }
 
   render() {
+    const { books } = this.props
+    const windowed = books.length > WINDOW_THRESHOLD
+    const { first, end, above, below } = this.state
+    const visible = windowed ? books.slice(first < books.length ? first : 0, first < books.length ? end : WINDOW_THRESHOLD) : books
     return (
-      <div ref={this.results} className="iread-library__results" aria-busy={this.props.loadingMore}>
-        {this.props.children}
+      <div ref={this.results} className="iread-library__results" data-windowed={windowed} aria-busy={this.props.loadingMore}>
+        {windowed && above > 0 ? <svg aria-hidden="true" width="1" height={above} /> : null}
+        {this.props.children(visible)}
+        {windowed && below > 0 ? <svg aria-hidden="true" width="1" height={below} /> : null}
       </div>
     )
   }

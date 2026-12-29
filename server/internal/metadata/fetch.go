@@ -72,7 +72,13 @@ func NewSafeClient(allowPrivate bool, timeout time.Duration) *http.Client {
 		}
 		return nil, lastErr
 	}
-	return &http.Client{Timeout: timeout, Transport: transport}
+	client := &http.Client{Timeout: timeout, Transport: transport}
+	// 私网授权仅适用于显式配置的目标，不能通过代理或重定向传递。
+	if allowPrivate {
+		transport.Proxy = nil
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return ErrBlockedURL }
+	}
+	return client
 }
 
 func portOf(address string) string {

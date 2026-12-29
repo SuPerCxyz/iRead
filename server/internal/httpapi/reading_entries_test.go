@@ -82,6 +82,21 @@ func TestReadingEntryCoveringNotesAndLegacyExcerpts(t *testing.T) {
 	if len(result.Items) != 3 {
 		t.Fatalf("书摘视图应包含两条章节及一条选段笔记: %+v", result.Items)
 	}
+	if result.Items[0].Selection == nil || result.Items[0].Selection.ID != annotation.ID || result.Items[0].CreatedAt == nil {
+		t.Fatal("较新的选段必须排在更大 ID 的旧章节之前")
+	}
+	for _, check := range []struct {
+		query string
+		want  int
+	}{
+		{"?q=真实选文", 1}, {"?q=更新后的笔记", 1}, {"?q=repeATED", 2}, {"?q=%25", 0}, {"?view=all&q=真实选文", 2},
+	} {
+		filtered := readingData[page](t, req(http.MethodGet, "/api/v1/reading-entries"+check.query, ""), http.StatusOK)
+		if len(filtered.Items) != check.want {
+			t.Fatalf("%s got %d, want %d", check.query, len(filtered.Items), check.want)
+		}
+	}
+	readingData[any](t, req(http.MethodGet, entries+"&q="+strings.Repeat("长", 501), ""), http.StatusBadRequest)
 	for _, entry := range result.Items {
 		if entry.Kind == "selection" && (entry.Selection.ID != annotation.ID || entry.Selection.Note != "更新后的笔记") {
 			t.Fatalf("笔记和选区 ID 未保留: %+v", entry.Selection)
@@ -120,7 +135,7 @@ func TestReadingEntryCoveringNotesAndLegacyExcerpts(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := api.db.QueryRow(`SELECT (SELECT count(*) FROM reading_annotations) + (SELECT count(*) FROM reading_chapter_favorites)`).Scan(&count); err != nil || count != 0 {
+	if err := api.db.QueryRow(`SELECT (SELECT count(*) FROM reading_annotations) + (SELECT count(*) FROM reading_chapter_favorites) + (SELECT count(*) FROM reading_entry_order)`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("删除书籍应继续级联清理: %d %v", count, err)
 	}
 }
@@ -156,4 +171,99 @@ func TestReadingChapterValidatesCurrentEpubManifest(t *testing.T) {
 			t.Fatalf("应使用服务端原目录路径和章节锚点: %+v %s", item, item.Locator)
 		}
 	}
+}
+
+func TestReadingEntryPagingAndMixedCursors(t *testing.T) {
+	api := newReaderAPIEnv(t)
+	book, version := api.insertBook("pdf")
+	seedReadingToolPageCount(t, api, book, 120)
+	for page := 1; page <= 102; page++ {
+		body := fmt.Sprintf(`{"fileVersion":%q,"source":"pdf-outline","path":[%d],"titles":["Section"],"locator":{"page":%d},"saved":true}`, version, page, page)
+		readingData[store.ChapterFavorite](t, api.request(http.MethodPut, "/api/v1/books/"+book+"/chapter-favorites", body, true, true, nil), http.StatusOK)
+	}
+	type response struct {
+		Items []store.ReadingEntry
+		Next  *string
+		Books []store.AnnotationBook
+	}
+	get := func(extra string) response {
+		return readingData[response](t, api.request(http.MethodGet, "/api/v1/reading-entries?view=all&bookId="+book+"&q=section"+extra, "", true, true, nil), http.StatusOK)
+	}
+	if result := get("&tag=测试"); len(result.Items) != 0 || len(result.Books) != 0 {
+		t.Fatal("incorrect tag filter")
+	}
+	if _, err := api.db.Exec("INSERT INTO book_tags(book_id,tag) VALUES(?,?)", book, "测试"); err != nil {
+		t.Fatal(err)
+	}
+	first := get("&tag=测试")
+	if len(first.Items) != 100 || first.Next == nil || len(first.Books) != 1 {
+		t.Fatalf("unexpected first page: %d books %d next %v", len(first.Items), len(first.Books), first.Next)
+	}
+	cursorID := first.Items[99].Chapter.ID
+	legacy := get(fmt.Sprintf("&before=%d:chapter", cursorID))
+	if len(legacy.Items) != 2 || legacy.Items[0].Chapter.ID >= cursorID {
+		t.Fatal("旧版游标未正确转换")
+	}
+	if _, err := api.db.Exec("DELETE FROM reading_chapter_favorites WHERE id=?", cursorID); err != nil {
+		t.Fatal(err)
+	}
+	next := get("&before=" + *first.Next)
+	if len(next.Items) != 2 || next.Next != nil || len(next.Books) != 0 || next.Items[0].Chapter.ID != legacy.Items[0].Chapter.ID {
+		t.Fatal("已删除游标记录导致后页错位")
+	}
+}
+
+func TestReadingEntriesTenThousand(t *testing.T) {
+	api := newReaderAPIEnv(t)
+	book, version := api.insertBook("pdf")
+	seedReadingToolPageCount(t, api, book, 10000)
+	_, err := api.db.Exec(`WITH RECURSIVE pages(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM pages WHERE x<10000)
+ INSERT INTO reading_chapter_favorites(book_id,file_version,source,node_path,titles,locator,saved,note)
+ SELECT ?,?,'pdf-outline',json_array(x),json_array('章节 '||x),json_object('page',x),1,'摘录 '||x FROM pages`, book, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type page struct {
+		Items []store.ReadingEntry
+		Next  *string
+	}
+	cursor := ""
+	for i := 0; i < 100; i++ {
+		result := readingData[page](t, api.request("GET", "/api/v1/reading-entries?view=all&q=摘录"+cursor, "", true, false, nil), 200)
+		if len(result.Items) != 100 || (result.Next == nil) != (i == 99) {
+			t.Fatalf("unexpected page %d", i)
+		}
+		for j, item := range result.Items {
+			if item.Chapter.ID != int64(10000-i*100-j) {
+				t.Fatal("incorrect result order")
+			}
+		}
+		if result.Next != nil {
+			cursor = "&before=" + *result.Next
+		}
+	}
+}
+
+func TestOfflineChapterCAS(t *testing.T) {
+	api := newReaderAPIEnv(t)
+	book, version := api.insertBook("pdf")
+	seedReadingToolPageCount(t, api, book, 120)
+	path := "/api/v1/books/" + book + "/chapter-favorites"
+	body := fmt.Sprintf(`{"fileVersion":%q,"source":"pdf-outline","path":[0],"titles":["Section"],"locator":{"page":1},"expected":{"id":0,"saved":false,"note":""},"desired":{"saved":false,"note":"独立笔记"}}`, version)
+	readingData[any](t, api.request("PUT", path, strings.Replace(body, `"saved":false,"note":"独立笔记"`, "", 1), true, true, nil), 400)
+	created := readingData[store.ChapterFavorite](t, api.request("PUT", path, body, true, true, nil), 200)
+	readingData[any](t, api.request("PUT", path, strings.Replace(body, "独立笔记", "过期", 1), true, true, nil), 409)
+	items := api.request("GET", path+"?view=all", "", true, false, nil)
+	if !strings.Contains(items.Body.String(), "独立笔记") {
+		t.Fatal(items.Body.String())
+	}
+	update := strings.Replace(body, `"id":0,"saved":false,"note":""`, fmt.Sprintf(`"id":%d,"saved":false,"note":"独立笔记"`, created.ID), 1)
+	update = strings.Replace(update, `"desired":{"saved":false,"note":"独立笔记"}`, `"desired":{"saved":true,"note":"更新笔记"}`, 1)
+	readingData[store.ChapterFavorite](t, api.request("PUT", path, update, true, true, nil), 200)
+	readingData[any](t, api.request("PUT", path, strings.Replace(update, "更新笔记", "过期笔记", 1), true, true, nil), 409)
+	saved := api.request("GET", path+"?view=all", "", true, false, nil)
+	if !strings.Contains(saved.Body.String(), "更新笔记") || !strings.Contains(saved.Body.String(), `"saved":true`) {
+		t.Fatal(saved.Body.String())
+	}
+
 }

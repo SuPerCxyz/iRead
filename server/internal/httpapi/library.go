@@ -74,6 +74,9 @@ func (h *LibraryHandlers) RegisterLibraryRoutes(mux *http.ServeMux) {
 	if h == nil || mux == nil {
 		return
 	}
+	mux.Handle("/api/v1/backups", h.authenticated(http.HandlerFunc(h.backups)))
+	mux.Handle("/api/v1/backups/{id}/manifest", h.authenticated(http.HandlerFunc(h.backupManifest)))
+	mux.Handle("/api/v1/imports", h.authenticated(http.HandlerFunc(h.importDirectory)))
 	mux.Handle("/api/v1/uploads", h.authenticated(http.HandlerFunc(h.handleUploadCollection)))
 	mux.Handle("/api/v1/uploads/", h.authenticated(http.HandlerFunc(h.handleUploadItem)))
 	mux.Handle("/api/v1/books", h.authenticated(http.HandlerFunc(h.handleBookCollection)))
@@ -81,6 +84,16 @@ func (h *LibraryHandlers) RegisterLibraryRoutes(mux *http.ServeMux) {
 	mux.Handle("/api/v1/settings/library", h.authenticated(http.HandlerFunc(h.handleLibrarySettings)))
 	if h.store != nil {
 		h.registerShelfRoutes(mux)
+		mux.Handle("/api/v1/series/detail", h.authenticated(http.HandlerFunc(h.seriesDetail)))
+		mux.Handle("/api/v1/books/batch", h.authenticated(h.mutation(h.batchBooks)))
+		mux.Handle("/api/v1/library/saved-filters", h.authenticated(http.HandlerFunc(h.savedFilters)))
+		mux.Handle("/api/v1/library/organization", h.authenticated(http.HandlerFunc(h.organization)))
+		mux.Handle("/api/v1/tags", h.authenticated(http.HandlerFunc(h.tags)))
+		mux.Handle("/api/v1/search", h.authenticated(http.HandlerFunc(h.searchText)))
+		mux.Handle("/api/v1/search/index", h.authenticated(http.HandlerFunc(h.searchIndex)))
+		mux.Handle("/api/v1/settings/privacy", h.authenticated(http.HandlerFunc(h.contentPrivacy)))
+		mux.Handle("/api/v1/settings/privacy/activity", h.authenticated(http.HandlerFunc(h.privacyActivity)))
+		mux.Handle("/api/v1/books/{id}/privacy", h.authenticated(http.HandlerFunc(h.contentPrivacy)))
 		mux.Handle("/api/v1/reading/recent", h.authenticated(http.HandlerFunc(h.handleRecentReading)))
 		mux.Handle("/api/v1/books/{bookId}/last-closed", h.authenticated(http.HandlerFunc(h.handleReadingClose)))
 	}
@@ -323,4 +336,22 @@ func (d *deadlineReader) Read(p []byte) (int, error) {
 	}
 	_ = d.control.SetReadDeadline(next)
 	return d.body.Read(p)
+}
+
+func (h *LibraryHandlers) importDirectory(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeLibraryData(w, http.StatusOK, h.service.ImportStatus())
+	case http.MethodPost:
+		h.mutation(func(w http.ResponseWriter, r *http.Request) {
+			if !h.service.RequestImport() {
+				writeLibraryError(w, r, http.StatusConflict, "import_unavailable", "未启用导入目录或上次扫描尚未结束", nil)
+				return
+			}
+			writeLibraryData(w, http.StatusAccepted, h.service.ImportStatus())
+		}).ServeHTTP(w, r)
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		writeLibraryError(w, r, http.StatusMethodNotAllowed, "invalid_request", "请求方法不支持", nil)
+	}
 }

@@ -56,12 +56,16 @@ const PDF_LAYOUT_LABELS: Record<PdfLayoutMode, string> = {
   single: "单页",
   continuous: "连续",
   horizontal: "横向",
+  double: "双页",
+  book: "双页 · 封面单独",
 }
 
 const PDF_LAYOUT_ORDER: readonly PdfLayoutMode[] = [
   "single",
   "continuous",
   "horizontal",
+  "double",
+  "book",
 ]
 
 interface ReaderTopToolbarProps {

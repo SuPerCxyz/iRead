@@ -501,7 +501,7 @@ SW 预缓存仅包含版本化 Shell 静态资产、本地安装图标及阅读�
 
 - `GET/PUT /api/v1/books/{bookId}/chapter-favorites` 提供当前书的目录收藏状态与按原始目录节点设定收藏。写入含 `{fileVersion,source,path,saved}`，来源为 `epub-toc` 或 `pdf-outline`，路径是原始树各层从 0 起算的序号。EPUB 按当前清单解析章名路径和 `epub-anchor`；PDF 额外提交真实目录 `titles` 与内部目标 `locator:{page,left?,top?}`，校验版本、页码和有限坐标。按 `(bookId,fileVersion,source,path)` 去重。外链、纯分组和无目标节点不产生收藏；PDF 回看时核对当前原件解析出的目录路径和目标。
 - `GET/PUT /api/v1/books/{bookId}/chapter-favorites/{chapterId}` 按数字 ID 读取真实章名路径、定位、书名、版本及 `available`；写入分别用 `{saved}` 或 `{note}`。`PUT /annotations` 可用 `note` 代替 `{field,value}` 为已有真实选区创建或编辑笔记；`PUT /annotations/{annotationId}` 可单独提交 `{note}`。`note` 是最多 8 KiB 的纯文本，空白清空，每次只更新一个状态。新选区在有可靠目录上下文时另保存章节路径；旧选段响应保留所有既有字段，附加 `note`、`sectionTitles` 只在有值时出现。
-- `GET /api/v1/reading-entries` 为新界面提供分页 `{items,next,books?}`。可用 `bookId` 按书过滤，默认只含章节及选段收藏和有笔记的记录。单书 `view=all` 加入划线。每项按 `kind` 区分选段或章节，游标稳定区分两类记录。`/api/v1/excerpts` 继续只返回原收藏选段，首屏书目筛选及原分页不变。两个导出入口逐页读取同一单书默认投影，含仍保存的失效条目，读齐才下载。
+- `GET /api/v1/reading-entries` 返回 `{items,next,books?}`。可用 `bookId` 按书过滤，默认只含章节及选段收藏和有笔记的记录。阶段 51 允许单书及全库 `view=all`，加入仅划线记录。首页的 `books` 为该视图可选书目。可选 `q` 为去除首尾空白后最多 500 个字符的字面子串，匹配选文、笔记和章节标题，ASCII 大小写不敏感。每页最多 100 条，下一页在 `before` 原样传上页 `next`。两类记录按统一创建序号降序，重复编辑不改变位置。迁移前条目保留原相对顺序，之后新增条目返回 UTC `createdAt`。旧版类型游标在对应记录存在时可继续使用。`/api/v1/excerpts` 保持仅返回收藏选段。
 - 0012 新字段与章节记录随书籍清理。收藏和笔记事务内各自更新，重复写入不重复创建；只当没有任何保留状态才清理。迁移包含保护有笔记选段的删除触发器；旧服务关闭两个标志的删除请求保留原 ID 及笔记。版本变更后禁用回跳、新收藏及非空笔记写入，保留明确撤销已有状态和清空笔记。新路由沿用认证，所有 PUT 必须通过同源及 CSRF；非法路径、正文或目标拒绝写入。
 
 ## 21. 手动读完、撤销与重读
@@ -536,3 +536,69 @@ SW 预缓存仅包含版本化 Shell 静态资产、本地安装图标及阅读�
 - `GET /api/v1/reader-fonts` 返回字体列表 `[{id,name,format}]`。`POST` 接收一个 `multipart/form-data` 的 `font` 文件，成功返回相同结构的单个字体。ID 是原始字节的 SHA-256 小写十六进制。重复上传返回已保存的字体。格式和字节错误返回 400，超过 32 MiB 返回 413。
 - `GET /api/v1/reader-fonts/{fontId}` 返回认证范围内的 `font/woff2`、`font/ttf` 或 `font/otf` 字节，私有且不缓存。未知 ID 返回 404。`DELETE` 对同一有效 ID 重试返回 204。上传和删除沿用同源与 CSRF 校验。文件原子写入数据库卷的 `fonts` 目录，原有 SQLite 表结构保持兼容。
 - `reflow.fontFamily` 支持原枚举或 `custom:<fontId>`，沿用全局和单书修订保存与恢复。文件不可用时按设备字体渲染，已保存 ID 可在字体重新上传后继续生效。可用字体以通过浏览器验证的 Blob 应用于 EPUB 正文，沿用现有 CSP。下载书包无需增加字体资源。
+
+## 25. 文档进度和目录导入（阶段 48–49）
+
+- `GET /api/v1/books/{bookId}/document-preview` 另返回 `position` 和 `revision`，无进度时为 null 和 0。`PUT /api/v1/books/{bookId}/document-position` 接收 `{fileVersion,previewVersion?,baseRevision,position}`。TXT/Markdown 位置为 `{kind:"line",line,chunk,offset}`，行号从 1 开始，块从 0 开始。Office 位置为 `{kind:"page",page,offset}`，页码从 1 开始，必须传派生版本。offset 范围 0–1。成功返回 `{position,revision}`，相同位置重试不增加修订。版本或修订冲突返回 409，重新查询后选择，越界返回 400。
+- `GET /api/v1/imports` 返回 `{enabled,running,scanned,imported,duplicates,unchanged,failed,errors,finishedAt?}`。导入目录只能由部署者设置，POST 同一路径启动一次扫描，返回 202 和状态。未配置或已有任务执行时返回 409。错误列表最多 50 条 `{file,reason}`，仅含文件名。自动和手动扫描复用已有上传校验与索引。新增路由沿用管理员认证，写操作要求同源和 CSRF。
+
+## 26. 设备、任务与内容隐私（阶段 45、52）
+
+- `GET /api/v1/auth/sessions` 返回真实管理员会话的 `{items:[{id,userAgent,current,createdAt,lastSeenAt,expiresAt}]}`。管理标识独立于登录令牌和存储的会话摘要。用 `DELETE /api/v1/auth/sessions/{id}` 撤销其他会话，成功返回 204。当前会话返回 409，须经退出登录操作。撤销会话无法即时清除一台已离线设备的本地数据。
+- `GET /api/v1/tasks` 返回 `{items,next}`，每页 50 项，按创建时间倒序，支持可选的 `state` 和 `before`。task 与单项接口结构一致。下一页将 next 作为不透明字符串通过 URL 编码传给 before。重试、取消沿用单项修订接口。
+- `GET/PUT /api/v1/settings/privacy` 读取或提交 `{offline:boolean}`，`GET/PUT /api/v1/books/{bookId}/privacy` 读取或提交 `{private:boolean}`。任一启用都拒绝对应内容外联。POST 翻译增加可选 `bookId`，旧调用缺少标识且存在私密书时拒绝。隐私拒绝返回 403 `content_offline`。
+- `GET /api/v1/settings/privacy/activity` 返回最近 100 条权限决定 `{items:[{bookId?,action,allowed,createdAt}]}`，action 为 metadata、candidates、cover、translation 或 siyuan。保留上限 500 条，随书删除。日志不含查询词、正文、地址或授权信息。
+
+## 27. 备份、设备与封面预览（阶段 45、52、53）
+
+- `GET /api/v1/books/{bookId}/privacy` 增加 `metadataQuery:{title,author,isbn}`，预览当前匹配字段。`POST /api/v1/books/{bookId}/cover-preview` 接收 `{url}`，仅接受最近十分钟本书实际返回的候选，最多缓存 128 个候选标识。服务端校验权限与来源后返回 JPEG，不持久化封面。候选失效需重新检索。私网封面须匹配启用且已授权来源的名称、协议、主机及端口，不跟随重定向。应用后两种尺寸 JPEG 与元数据引用在同一事务保存，随数据库备份，重建索引或清缓存仍保留。
+- `GET /api/v1/backups` 返回任务状态、进度、孤立数及已发布的备份摘要。`POST /api/v1/backups` 以 `{operation:"create"}` 创建，`{operation:"verify"|"restore",id}` 校验或恢复既有备份至独立新目录，202 仅表示任务启动，轮询至 running 为 false 后检查 success。`GET /api/v1/backups/{id}/manifest` 导出清单。启用需要独立可写目录 `IREAD_BACKUP_DIR`。
+- `GET /api/v1/devices` 返回设备列表，`POST /api/v1/devices` 接收 `{name,kind?,bookId?}`，成功 201 返回 `{id,name,kind,createdAt,password,bookId?,expiresAt?}`，密码仅在此时可见。`DELETE /api/v1/devices/{id}` 撤销并返回 204。管理接口要求真实登录会话。OPDS 设备以独立 HTTP Basic 凭据请求 `GET /opds` 和 `GET /opds/books/{id}`，按 Atom 获取分页目录和授权原件；全局内容离线或单书隐私优先。设备凭据不能调用管理员 API。
+
+## 28. 全文、系列及批量操作（阶段 49–51）
+
+- `GET /api/v1/search/index` 提供 `{running,checked,total,indexed,pending,failed,skipped}`。POST 启动后台增量索引，返回 202。版本不符时隐藏旧索引，重建成功才提供新结果。
+- `GET /api/v1/search?q=…&before=…` 按 1–120 个字符字面匹配，每页 50 项。返回 `{items:[{bookId,title,format,fileVersion,indexVersion,kind,number,excerpt}],next}`。kind 为 chapter、line 或 page，number 从 1 开始。续页使用同一查询和上页 next。单次查询限时 10 秒。
+- `GET /api/v1/tags` 提供 `{items:string[]}`。书籍详情增加 tags、series、seriesIndex。书库列表支持 tag 精确过滤和 trash=true 查看回收站。系列详情 `GET /api/v1/series/detail?name=…` 返回 `{name,items:[{bookId,title,format,seriesIndex?,finished,progressPercent?,coverHref?}]}`，按数字卷号排序，空值在后。
+- `POST /api/v1/books/batch` 接收 `{bookIds,action,tag?}`。每次 1–1000 本，按去重后的 ID 返回 `{updated}`。任一 ID 不存在则 404 并回滚全部操作。action 支持 favorite、unfavorite、finish、unfinish、tag、untag、trash、restore。finish 和 unfinish 只更新手动状态，tag 和 untag 要求 1–60 字的标签。回收保留数据及管理员直接访问，隐藏常规列表、书摘、全文及设备访问，禁止相关内容联网。
+
+## 29. 隔离、进度及笔记授权（阶段 45、47、53）
+
+- 登录后的 `GET /api/v1/system/writer` 提供 writer，可为 available、missing 或 isolation_unavailable。缺少隔离时转换任务报 document_isolation_unavailable。
+- `PUT /api/v1/books/{bookId}/annotations` 保持既有定位字段，允许以 `expected:{id,highlighted,saved,note}` 和 `desired:{highlighted,saved,note}` 替代单字段修改。两组字段全部必填。空笔记使用空串，新建的 expected.id 为 0。比较失败返回 409 annotation_conflict。删除全部状态返回 null。
+- 书籍详情增加 trashed。系列项增加 status、canRead、canPreview。batch 返回 updated 为去重后处理的图书数量，含状态已经一致的图书。
+- 设备创建新增 kind，默认 opds。kobo 要求 bookId，password 是 15 分钟可用一次的配送码，`POST /kobo` 表单字段为 code。koreader 仅接受 `/kosync` 下的登录、读取和写入，不开放注册。管理员 `GET /api/v1/devices/{id}/progress` 获取最近 100 项 `{items:[{document,progress,percentage,device,device_id,timestamp}]}`，百分比为 0–1，时间戳为秒。
+- `GET /api/v1/notes/siyuan` 返回 `{configured,enabled,notebookId}`，PUT 接收 `{enabled}`，POST 接收 `{bookIds,title,markdown}` 并返回 `{id}`。仅真实会话可调用，服务端按配置固定目标，拒绝重定向。内容外联记录新增 siyuan。无法确认写入时 502 notes_unconfirmed，不自动重试。
+
+## 30. 进度重置、整理迁移和容量（阶段 48、49、51、52）
+
+- `GET /api/v1/books/{bookId}/reading-reset` 读取 `{fileVersion,baseRevision,canReset,canUnread,canUndo,cleared}`。POST 回传原件版本、不透明的 baseRevision 字符串及 action，支持 reset（保留手动已读）、unread（标未读并保留历史完成证据）、undo（恢复最近一次快照）。返回相同结构。新进度或手动完成状态更改使撤销失效，冲突返回 409 reset_conflict。重置后标准阅读器重新以修订字符串 0 保存，文档位置为空且修订号增加，必须使用最新数值。
+- 书籍详情增加 progressCleared 和 editions。每个版本提示包含 bookId、title、format 和 reason（identifier 或 title-author），最多 20 项。只提示相似，不跨版本迁移数据。
+- `GET /api/v1/library/organization` 导出 `{version:1,items:[{sha256,title,tags,favorite}]}`，仅含有收藏或标签的未回收图书。POST 同结构另加 apply，false 预览，true 补充，以原件 SHA-256 匹配，跳过缺失图书。返回 `{matched,unmatched,addedTags,addedFavorites}`。不改书名，不移除已有标签和收藏。每次导入上限 16 MiB、五万本、十万项标签。
+- `GET /api/v1/cache/usage` 增加可选 disk（totalBytes、availableBytes，缓存卷）及 comicScreen（hits、misses，自进程启动后适屏 JPEG 派生缓存请求）。不计算浏览器缓存和原件命中。
+- `GET /api/v1/reading-entries` 接受 tag，以书籍标签精确过滤结果和首页书名列表，可与 q 和 bookId 组合。
+
+## 31. 动态书架和校验反馈（阶段 49、52）
+
+- `GET /api/v1/library/saved-filters` 返回 `{items:[{id,name,params}]}`。PUT 传 `{name,params}`，同名同条件重复保存无副作用，名称 1–60 个字符，最多 500 项。params 为书库页面筛选字符串，支持 q、tag、format、readingState、shelf、sort、limit。DELETE 传查询参数 id。写入和删除均返回完整列表。
+- 备份状态的 missing 和 damaged 分别提供缺失与损坏计数。新建快照以及恢复至新目录时清除会话、设备和关联进度、思源授权。原运行目录的数据不受影响。
+
+## 阅读与设备接口补充（阶段 56–61）
+
+### 可重排阅读与偏好
+
+- 书库列表、详情、筛选和原件接口使用真实 `format`，新增 `mobi`、`azw3`、`fb2`、`fb2.zip`。原件上限 64 MiB，按实际文件签名、内容及解压预算校验。超大意图返回 413，格式错误、加密、解析超限分别可返回 422 和 `corrupt_container`、`encrypted_archive`、`archive_uncompressed_limit`。
+- 新增四种格式的清单、可读资源、进度、选区、章节笔记、书签和设置沿用 EPUB 协议。清单及阅读位置 `format=epub`，`fileVersion` 仍为原件 SHA-256，章节资源以白名单 XHTML 和本地图片返回。无整本转码的 EPUB 副本。
+- `pdf.layoutMode` 和 PDF 定位器的 `view.layoutMode` 新增 `double`（从第 1 页配对）及 `book`（单独封面）。`comic.mode` 及漫画定位器增加 `webtoon`。布尔偏好 `comic.trimMargins` 默认关闭，切换版式仍保留原件页码。
+
+### 书签与章节
+
+- 书签 DTO 增加 `category`，默认空字符串。管理员 `POST /api/v1/books/{bookId}/bookmarks/batch` 接收 `{items:[{bookmarkId,revision}],action,label?,category?}`。revision 为十进制字符串，同一本书每批 1–200 项。edit 支持单条改名（1–200 字符）及单条或批量改分类（最多 60 字符，空串清除）。delete 不带编辑字段。成功返回 `{count}`，任一修订失效返回 409，整批回滚。
+- `GET /api/v1/books/{bookId}/chapter-favorites?view=all` 返回当前版本的 `{fileVersion,items}`，含未收藏但有笔记的完整章节条目。保留不带参数的轻量收藏列表。
+- 同路径 PUT 可用 `expected:{id,saved,note}` 与 `desired:{saved,note}` 代替顶层 saved，保留原格式的路径、定位和文件版本。0 表示预期不存在。事务比较后覆盖收藏和笔记，空笔记且未收藏时删除。冲突分别为 `409 annotation_conflict` 或 `409 file_version_conflict`，重新读取后显式选择。
+
+### 扫描和设备
+
+- `GET /api/v1/imports` 新增 `unchanged`，为 duplicates 中按文件身份直接跳过的数量。文件身份摘要和图书关联跨进程保留，移除源文件不会删除原件。
+- 管理员 `POST /api/v1/devices/{id}/exchange` 接收 `{bookId,document,action:"preview"}`，返回 `{token,localPage,remotePage,pageCount,canPull,canPush,reason}`。显式选择 pull 或 push 时携带相同上下文与 token，分页图书按 1 起算，不能映射时拒绝。版本、撤销、隐私或任一进度已变不得继续，重新获取预览。
+- `POST /api/v1/devices` 支持 `kind:"kobo-sync"`。创建响应额外返回一次性显示的完整 endpoint，含凭据，禁止日志记录。该端点下 GET `/v1/initialization` 和 `/v1/library/sync` 支持同步初始化与分批目录，使用 `X-Kobo-SyncToken`，有余项时 `X-Kobo-Sync: continue`。GET `/v1/library/{Ids}/metadata`、GET/PUT `/v1/library/{Ids}/state`、登记的原件和封面链接仅对已授权非私密 EPUB 开放。Kobo 定位独立保存。管理员 DELETE 设备后凭据失效，备份和恢复不带设备及关联状态。既有 kind=kobo 的一次性浏览器单书领取保留。

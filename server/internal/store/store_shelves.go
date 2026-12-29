@@ -127,7 +127,7 @@ type CollectionBooksParams struct {
 
 const collectionColumns = `c.collection_id, c.name, c.description, c.icon, c.color,
 	c.sort_order, c.created_at, c.updated_at,
-	(SELECT COUNT(*) FROM collection_books cb WHERE cb.collection_id = c.collection_id)`
+	(SELECT COUNT(*) FROM collection_books cb JOIN active_books usable ON usable.id=cb.book_id WHERE cb.collection_id = c.collection_id)`
 
 func scanCollection(row rowScanner) (Collection, error) {
 	var item Collection
@@ -628,7 +628,7 @@ func scopeFilter(scope string, now time.Time) (string, []any, bool) {
 
 // shelfBaseFrom 是所有内置范围共用的联表来源，保持与 ListBooks 一致的可见书籍集合。
 const shelfBaseFrom = `
-	FROM books b
+	FROM active_books b
 	JOIN book_files f ON f.book_id = b.id
 	LEFT JOIN book_metadata m ON m.book_id = b.id
 	LEFT JOIN reading_progress rp ON rp.book_id = b.id`
@@ -672,7 +672,7 @@ func (s *Store) ShelfCounts(ctx context.Context, now time.Time) (ShelfCounts, er
 		return ShelfCounts{}, err
 	}
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM book_favorites bf
-		JOIN book_files f ON f.book_id = bf.book_id`).Scan(&counts.Favorites); err != nil {
+		JOIN book_files f ON f.book_id = bf.book_id JOIN active_books b ON b.id=bf.book_id`).Scan(&counts.Favorites); err != nil {
 		return ShelfCounts{}, fmt.Errorf("store: 统计收藏书籍失败: %w", err)
 	}
 	return counts, nil
@@ -683,7 +683,7 @@ func (s *Store) ListSeries(ctx context.Context) ([]SeriesSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT trim(m.series) AS series_name, COUNT(*), MAX(b.created_at)
 		FROM book_metadata m
-		JOIN books b ON b.id = m.book_id
+		JOIN active_books b ON b.id = m.book_id
 		WHERE m.series IS NOT NULL AND trim(m.series) <> ''
 		GROUP BY series_name
 		ORDER BY series_name COLLATE NOCASE ASC`)
@@ -711,7 +711,7 @@ func (s *Store) ListAuthors(ctx context.Context) ([]AuthorSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT trim(author.value) AS author_name, COUNT(*)
 		FROM book_metadata m
-		JOIN books b ON b.id = m.book_id,
+		JOIN active_books b ON b.id = m.book_id,
 		     json_each(CASE WHEN json_valid(m.authors_json) THEN m.authors_json ELSE '[]' END) AS author
 		WHERE trim(author.value) <> ''
 		GROUP BY author_name

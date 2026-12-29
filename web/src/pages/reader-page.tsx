@@ -45,6 +45,7 @@ export function ReaderPage() {
 
   const annotationId = !preview && Number.isSafeInteger(annotation) && annotation > 0 ? annotation : null
   return <ReaderShell key={`${id}:${offlineBook?.id ?? (preview ? "preview" : "reading")}`} bookId={id} preview={preview}
+    searchTarget={!preview && !offlineBook && !annotationId && !chapter && params.has("source") ? params : undefined}
     offlineBook={offlineBook} offlineRequested={offlineRequested} annotationId={offlineBook ? null : annotationId}
     chapterId={!preview && !offlineBook && annotationId === null && Number.isSafeInteger(chapter) && chapter > 0 ? chapter : null}
     restartId={offlineBook ? undefined : restartId} onRestartAccepted={clearRestart} />

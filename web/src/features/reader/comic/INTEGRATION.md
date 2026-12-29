@@ -3,17 +3,16 @@
 入口：`web/src/features/reader/comic/index.ts` 的 `createComicReaderEngine(options?)`。
 实现共享 `ReaderEngine` 接口，不依赖 Shell 内部状态；`format` 在 `mount` 后取真实 manifest 的 `cbz`/`cbr`。
 
-## Shell 需要做的事
+## 共享 Shell 集成
 
-1. 用本模块替换 `shell/engine.ts` 中漫画占位实现；`createComicReaderEngine("cbz"|"cbr")`
-   与 `createComicReaderEngine({ settings, initialLocation })` 两种调用都支持。
+1. `readerEngineFactory` 按格式动态加载漫画引擎，传入 `format`、资源请求方法和缓存。
 2. 漫画使用独立宿主元素（不要把 `ReaderSurface` 的占位子树留在同一节点）；
    `mount` 会接管宿主子节点。
-3. 设置面板的 comic 分组变化时调用 `engine.applySettings({ direction, mode, fit, gap, background })`。
-   引擎不会根据视口自动切换单/双/连续，也不会静默改用户方向。
+3. 设置面板的 comic 分组变化时调用 `engine.applySettings({ direction, mode, fit, gap, background, trimMargins })`。
+   引擎不会根据视口自动切换单/双/连续/条漫，也不会静默改用户方向。
 4. 进度 locator 直接使用 `engine.subscribeLocation` 的 `comic-page` payload；
    `restore`/`navigateTo` 只接受 `comic-page`，页码越界返回 `ok:false` 且保持当前页。
-   双页模式下，Shell 现有“页码 ±1”导航会先落在同一跨页的伴随页；接入时应改用
+   双页模式翻页使用
    `engine.advance()` 或按跨页步进（封面 1 → 2，其余 ±2），避免需要按两次才换页。
 5. 视口/旋转调用 `handleViewportChange(metrics)`；单/双页保持当前页，连续模式保持并滚回当前页。
 6. 键盘在引擎根节点内处理并 `preventDefault`，Shell 的 window 监听会因
@@ -24,23 +23,25 @@
 
 ## 运行时语义
 
-- locator：`{ locatorVersion:1, page, pageOffset:0, direction, mode, fit }`；
+- locator：`{ locatorVersion:1, page, pageOffset, direction, mode, fit }`；
+  条漫的 `pageOffset` 以原图高度为基准记录视口顶部的相对位置。其余模式使用 0。
   进度 `(page-1)/max(1,pageCount-1)*100`，最后一页强制 100。
+- 条漫模式使用适宽图片和零页距。白边裁切默认关闭，按页缩略采样近白或透明区域，保留两像素采样余量。单边空白超过该轴四分之一时保留该边。裁边不改变原件、页序和书签。
 - 双页配对：封面 1 单页；LTR 逻辑页序 `(2,3)(4,5)…`；RTL 只反转同一跨页的
   DOM 视觉顺序；末页落单。`advance` 在双页模式按跨页步进。
 - 变体：默认 `?variant=screen`；仅 `fit=original` 且当前页同时满足
   `availableVariants` 含 `original`、`size <= 64 MiB`、`width*height <= 32M`
   时请求 `original`。双页的伴随页、连续模式非当前页和所有预取都只用 screen。
   服务端返回 `variant_unavailable` 时局部回退 screen 并显示状态文案。
-- 预取：当前可见页 + 邻页，移动端 2、桌面 4 个候选页；连续模式用
-  `IntersectionObserver` 懒加载，未加载页用空 SVG 预留高度，避免首屏误判整本可见。
+- 预取：当前可见页 + 邻页，移动端 2、桌面 4 个候选页；连续和条漫模式用
+  `IntersectionObserver` 懒加载。大于 16 页时按页高前缀和定位当前窗口，两端使用 SVG 保留窗口外高度。
 - 取消/释放：同页同变体在途去重；导航 generation 和 slot generation 双重校验，
   旧响应不会写入新页；窗口外请求 abort，object URL 在离开缓存窗口时 revoke；
   连续模式远处的已加载 `<img>` 会退回占位，滚回时重新请求。
 - 局部失败：某页失败只替换该页为 `role=alert` 的局部错误 + 重试按钮，不整屏 Loading，
   不生成空白假页；清单缺页显示“漫画清单缺少第 N 页”。
 
-## 需要集成层补的 CSS（引擎未写任何 CSS/内联样式）
+## 样式约定（集中在 web/src/styles/iread.css）
 
 引擎 DOM 使用以下 class；E2E 的独立挂载用等价测试样式验证了尺寸/对齐/页距。
 
@@ -60,7 +61,7 @@
 
 根节点还暴露：
 
-- `data-direction="ltr|rtl"`、`data-mode="single|double|continuous"`、`data-fit`
+- `data-direction="ltr|rtl"`、`data-mode="single|double|continuous|webtoon"`、`data-fit`
 - `data-gap="compact|standard|relaxed"`（引擎按 4/12/24px 计算双页尺寸）
 - `data-background="inherit|paper|white|gray|midnight"`（只影响页面外背景）
 - `data-current-page`、`data-page-count`、`data-variant`、`data-mobile`

@@ -33,6 +33,7 @@ export interface ComicReaderSettings {
   fit: ComicFit
   gap: ComicGapMode
   background: ComicBackgroundMode
+  trimMargins: boolean
 }
 
 export const DEFAULT_COMIC_SETTINGS: ComicReaderSettings = {
@@ -41,6 +42,7 @@ export const DEFAULT_COMIC_SETTINGS: ComicReaderSettings = {
   fit: "screen",
   gap: "standard",
   background: "inherit",
+  trimMargins: false,
 }
 
 export type ComicVariant = "screen" | "original"
@@ -131,10 +133,11 @@ export function normalizeComicSettings(
     return { ...DEFAULT_COMIC_SETTINGS }
   }
   return {
+    trimMargins: value.trimMargins === true,
     direction: includes(["ltr", "rtl"] as const, value.direction)
       ? value.direction
       : DEFAULT_COMIC_SETTINGS.direction,
-    mode: includes(["single", "double", "continuous"] as const, value.mode)
+    mode: includes(["single", "double", "continuous", "webtoon"] as const, value.mode)
       ? value.mode
       : DEFAULT_COMIC_SETTINGS.mode,
     fit: includes(["screen", "width", "original"] as const, value.fit)
@@ -158,10 +161,11 @@ export function comicSettingsFromEffective(
   }
   const direct = isRecord(value.comic) ? value.comic : value
   const result: Partial<ComicReaderSettings> = {}
+  if (typeof direct.trimMargins === "boolean") result.trimMargins = direct.trimMargins
   if (includes(["ltr", "rtl"] as const, direct.direction)) {
     result.direction = direct.direction
   }
-  if (includes(["single", "double", "continuous"] as const, direct.mode)) {
+  if (includes(["single", "double", "continuous", "webtoon"] as const, direct.mode)) {
     result.mode = direct.mode
   }
   if (includes(["screen", "width", "original"] as const, direct.fit)) {

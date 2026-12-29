@@ -334,6 +334,12 @@ export function ServerCacheSection() {
             </div> : null}
           </div>
 
+          {usage.disk && <p className="iread-settings-note">缓存卷可用 {formatBytes(usage.disk.availableBytes)} / 总容量 {formatBytes(usage.disk.totalBytes)}</p>}
+          {usage.comicScreen && <p className="iread-settings-note">
+            服务器启动以来漫画适屏 JPEG 命中率 {usage.comicScreen.hits + usage.comicScreen.misses
+              ? Math.round(100 * usage.comicScreen.hits / (usage.comicScreen.hits + usage.comicScreen.misses)) + "%" : "暂无请求"}
+            （命中 {usage.comicScreen.hits} 次，未命中 {usage.comicScreen.misses} 次）。
+          </p>}
           {empty ? (
             <div className="iread-cache-empty">
               <Database aria-hidden="true" />

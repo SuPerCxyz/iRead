@@ -231,6 +231,66 @@ function memoryBytes(
  * 首块有缓存时先用 HEAD 验证当前权限、版本和总长度。代理缺少所需的
  * 响应头时仍读取真实 206。网络不可达时沿用同版本缓存。
  */
+type BatchFetch = (range: ResourceRange, signal: AbortSignal) => Promise<PdfChunkPayload>
+interface PendingChunk {
+  range: ResourceRange
+  signal: AbortSignal
+  resolve: (payload: PdfChunkPayload) => void
+  reject: (error: unknown) => void
+}
+
+// 只合并同一本书当前已获调度且未命中缓存的连续分块。单块缓存键、调度优先级和取消独立。
+function batchAdjacentMisses(fetchBytes: BatchFetch): BatchFetch {
+  let queue: PendingChunk[] = []
+  async function deliver(group: PendingChunk[]) {
+    const start = group[0].range.start
+    const end = group[group.length - 1].range.end
+    const controller = new AbortController()
+    const cancel = () => {
+      if (group.every(item => item.signal.aborted)) controller.abort()
+    }
+    for (const item of group) item.signal.addEventListener("abort", cancel, { once: true })
+    try {
+      const payload = await fetchBytes({ start, end }, controller.signal)
+      for (const item of group) {
+        if (item.signal.aborted) {
+          item.reject(item.signal.reason)
+          continue
+        }
+        const { start: begin, end: last } = item.range
+        const bytes = group.length === 1 ? payload.bytes : payload.bytes.slice(begin - start, last + 1 - start)
+        item.resolve({ ...payload, begin, end: last, bytes })
+      }
+    } catch (error) {
+      for (const item of group) item.reject(item.signal.aborted ? item.signal.reason : error)
+    } finally {
+      for (const item of group) item.signal.removeEventListener("abort", cancel)
+    }
+  }
+  function flush() {
+    const ready = queue.sort((a, b) => a.range.start - b.range.start)
+    queue = []
+    let group: PendingChunk[] = []
+    for (const item of ready) {
+      if (item.signal.aborted) {
+        item.reject(item.signal.reason)
+        continue
+      }
+      const last = group.at(-1)
+      if (last && (last.range.end + 1 !== item.range.start || group.length >= 16)) {
+        void deliver(group)
+        group = []
+      }
+      group.push(item)
+    }
+    if (group.length) void deliver(group)
+  }
+  return (range, signal) => new Promise((resolve, reject) => {
+    if (!queue.length) setTimeout(flush, 0)
+    queue.push({ range, signal, resolve, reject })
+  })
+}
+
 export async function loadPdfChunk(
   cache: ReaderCacheRuntime,
   contentUrl: URL,
@@ -239,6 +299,7 @@ export async function loadPdfChunk(
     signal: AbortSignal
     fetchImpl?: typeof fetch
     onRequest?: (request: PdfNetworkRequest) => void
+    batch?: BatchFetch
     priority?: ResourcePriority
     initialLength?: number
   },
@@ -413,6 +474,41 @@ async function fetchPdfChunk(
   options: {
     fetchImpl?: typeof fetch
     onRequest?: (request: PdfNetworkRequest) => void
+    batch?: BatchFetch
+    initialLength?: number
+  },
+): Promise<PdfChunkPayload> {
+  const payload = options.batch
+    ? await options.batch(range, signal)
+    : await requestPdfBytes(contentUrl, range, signal, options)
+  signal.throwIfAborted()
+  const { bytes, totalBytes, contentType, etag } = payload
+  cache.memory.set(
+    resourceKeyId(key),
+    bytes,
+    { mediaType: contentType, version: String(totalBytes), etag },
+  )
+  // 写缓存不阻塞返回 PDF 字节；慢 IndexedDB 或预算整理不应卡住首开。
+  pdfChunkWriteBehind(cache.persistent).enqueue({
+    key,
+    range,
+    bytes,
+    status: 206,
+    totalBytes,
+    contentType,
+    etag,
+    generation,
+  })
+  return payload
+}
+
+async function requestPdfBytes(
+  contentUrl: URL,
+  range: ResourceRange,
+  signal: AbortSignal,
+  options: {
+    fetchImpl?: typeof fetch
+    onRequest?: (request: PdfNetworkRequest) => void
     initialLength?: number
   },
 ): Promise<PdfChunkPayload> {
@@ -486,22 +582,6 @@ async function fetchPdfChunk(
   }
   const contentType = response.headers.get("Content-Type") ?? "application/pdf"
   const etag = response.headers.get("ETag") ?? ""
-  cache.memory.set(
-    resourceKeyId(key),
-    bytes,
-    { mediaType: contentType, version: String(contentRange.total), etag },
-  )
-  // 写缓存不阻塞返回 PDF 字节；慢 IndexedDB 或预算整理不应卡住首开。
-  pdfChunkWriteBehind(cache.persistent).enqueue({
-    key,
-    range,
-    bytes,
-    status: response.status,
-    totalBytes: contentRange.total,
-    contentType,
-    etag,
-    generation,
-  })
   options.onRequest?.({
     begin: range.start,
     end: range.end,
@@ -715,6 +795,9 @@ export class HttpPdfRangeTransport extends PDFDataRangeTransport {
   readonly #cache: ReaderCacheRuntime | null
   readonly #length: number
   readonly #rangePriority: () => "critical" | "visible"
+  readonly #batch = batchAdjacentMisses((range, signal) => requestPdfBytes(this.#url, range, signal, {
+    fetchImpl: this.#fetchImpl, onRequest: this.#onRequest, initialLength: this.#length,
+  }))
   readonly #pending = new Map<string, AbortController>()
   #aborted = false
 
@@ -815,6 +898,7 @@ export class HttpPdfRangeTransport extends PDFDataRangeTransport {
             signal,
             fetchImpl: this.#fetchImpl,
             onRequest: this.#onRequest,
+            batch: this.#batch,
             priority,
           }),
         ),

@@ -157,6 +157,9 @@ type BookDetail struct {
 
 // BookListQuery 是书库 keyset 分页查询。
 type BookListQuery struct {
+	Trash             bool
+	Tag               string
+	PublicCatalog     bool
 	Query             string
 	Format            string
 	ReadingState      string
@@ -880,7 +883,19 @@ func (s *Store) ListBooks(ctx context.Context, query BookListQuery) (BookListRes
 
 func bookListFilter(query BookListQuery) (string, []any) {
 	clauses := make([]string, 0, 7)
-	args := make([]any, 0, 10)
+	args := make([]any, 0, 16)
+	if query.Trash && !query.PublicCatalog {
+		clauses = append(clauses, " AND EXISTS(SELECT 1 FROM book_trash WHERE book_id=b.id)")
+	} else {
+		clauses = append(clauses, " AND NOT EXISTS(SELECT 1 FROM book_trash WHERE book_id=b.id)")
+	}
+	if query.Tag != "" {
+		clauses = append(clauses, " AND EXISTS(SELECT 1 FROM book_tags WHERE book_id=b.id AND tag=?)")
+		args = append(args, query.Tag)
+	}
+	if query.PublicCatalog {
+		clauses = append(clauses, " AND b.status='ready' AND NOT EXISTS (SELECT 1 FROM private_books pb WHERE pb.book_id=b.id)")
+	}
 	if query.Format != "" {
 		clauses = append(clauses, " AND b.format = ?")
 		args = append(args, query.Format)
@@ -890,9 +905,13 @@ func bookListFilter(query BookListQuery) (string, []any) {
 		clauses = append(clauses, ` AND (
 			b.display_title LIKE ? ESCAPE '\' OR
 			COALESCE(m.title, '') LIKE ? ESCAPE '\' OR
+			COALESCE(m.subtitle, '') LIKE ? ESCAPE '\' OR
+			COALESCE(m.identifier, '') LIKE ? ESCAPE '\' OR
+			COALESCE(m.publisher, '') LIKE ? ESCAPE '\' OR
+			COALESCE(m.series, '') LIKE ? ESCAPE '\' OR
 			COALESCE(m.authors_json, '') LIKE ? ESCAPE '\' OR
 			COALESCE(f.original_file_name, '') LIKE ? ESCAPE '\')`)
-		args = append(args, pattern, pattern, pattern, pattern)
+		args = append(args, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern)
 	}
 	if query.CollectionID != "" {
 		clauses = append(clauses, ` AND EXISTS (

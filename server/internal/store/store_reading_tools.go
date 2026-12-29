@@ -27,13 +27,25 @@ type ReadingAnnotation struct {
 	SectionTitles  []string        `json:"sectionTitles,omitempty"`
 }
 
+var ErrAnnotationConflict = errors.New("annotation conflict")
+
+type AnnotationState struct {
+	ID                 int64
+	Highlighted, Saved bool
+	Note               string
+}
+
 type ReadingAnnotationChange struct {
-	Field string
-	Value bool
-	Note  string
+	Expected, Desired *AnnotationState
+	Field             string
+	Value             bool
+	Note              string
 }
 
 func (c ReadingAnnotationChange) addsState() bool {
+	if c.Desired != nil {
+		return c.Desired.Highlighted || c.Desired.Saved || c.Desired.Note != ""
+	}
 	return c.Value || c.Note != ""
 }
 
@@ -62,7 +74,7 @@ func scanAnnotation(row rowScanner) (ReadingAnnotation, error) {
 
 func (s *Store) ListReadingAnnotations(ctx context.Context, bookID string, savedOnly bool, before int64, limit int) ([]ReadingAnnotation, error) {
 	rows, err := s.db.QueryContext(ctx, annotationProjection+`
-		WHERE (? = '' OR a.book_id = ?) AND (? = 0 OR a.saved = 1) AND (? = 0 OR a.id < ?)
+		WHERE NOT EXISTS(SELECT 1 FROM book_trash WHERE book_id=a.book_id) AND (? = '' OR a.book_id = ?) AND (? = 0 OR a.saved = 1) AND (? = 0 OR a.id < ?)
 		ORDER BY a.id DESC LIMIT ?`, bookID, bookID, savedOnly, before, before, limit)
 	if err != nil {
 		return nil, err
@@ -81,7 +93,7 @@ func (s *Store) ListReadingAnnotations(ctx context.Context, bookID string, saved
 
 func (s *Store) ListExcerptBooks(ctx context.Context) ([]AnnotationBook, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT b.id, b.display_title FROM books b
+		SELECT b.id, b.display_title FROM active_books b
 		WHERE EXISTS (SELECT 1 FROM reading_annotations a WHERE a.book_id = b.id AND a.saved = 1)
 		ORDER BY b.display_title COLLATE NOCASE, b.id`)
 	if err != nil {
@@ -120,6 +132,16 @@ func (s *Store) SetReadingAnnotation(ctx context.Context, bookID, version, key s
 	}
 	if current != version {
 		return nil, ErrReadingFileVersion
+	}
+	if change.Expected != nil {
+		var state AnnotationState
+		err := tx.QueryRowContext(ctx, "SELECT id,highlighted,saved,note FROM reading_annotations WHERE book_id=? AND file_version=? AND anchor_key=?", bookID, version, key).Scan(&state.ID, &state.Highlighted, &state.Saved, &state.Note)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if state != *change.Expected {
+			return nil, ErrAnnotationConflict
+		}
 	}
 	if change.addsState() {
 		titles, err := json.Marshal(input.SectionTitles)
@@ -172,6 +194,11 @@ func (s *Store) SetReadingAnnotationByID(ctx context.Context, bookID string, id 
 }
 
 func writeAnnotationState(ctx context.Context, tx *sql.Tx, item ReadingAnnotation, change ReadingAnnotationChange) (*ReadingAnnotation, error) {
+	if d := change.Desired; d != nil {
+		item.Highlighted, item.Saved = d.Highlighted, d.Saved
+		// 使用显式笔记写入路径，以便在三个字段同时清空时正确删除。
+		change.Field, change.Note = "note", d.Note
+	}
 	switch change.Field {
 	case "highlighted":
 		item.Highlighted = change.Value

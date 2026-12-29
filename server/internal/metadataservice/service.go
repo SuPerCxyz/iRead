@@ -1,5 +1,5 @@
 // Package metadataservice 把 metadata provider 与本地书库连接起来：索引完成后
-// 自动补写缺失字段、手动刷新、候选检索与字段级 apply、封面下载与缓存。
+// 自动补写缺失字段、手动刷新、候选检索与字段级 apply、封面下载与保存。
 //
 // 所有路径都必须满足：外部失败不改变本地元数据；只填空字段；不覆盖用户手动
 // 改名；不把外部 HTML 或密钥写进数据库、日志或响应。
@@ -72,13 +72,15 @@ func newError(status int, code, message string) *Error {
 
 // Service 是元数据抓取与应用服务。
 type Service struct {
-	store    *store.Store
-	cacheDir string
-	logger   *slog.Logger
-	auto     bool
-	cacheTTL time.Duration
-	now      func() time.Time
-	fetcher  *metadata.Fetcher
+	previewMu     sync.Mutex
+	previews      []coverPreview
+	store         *store.Store
+	logger        *slog.Logger
+	auto          bool
+	cacheTTL      time.Duration
+	now           func() time.Time
+	fetcher       *metadata.Fetcher
+	privateCovers *metadata.Fetcher
 
 	mu      sync.Mutex
 	builtin []metadata.Provider
@@ -107,19 +109,22 @@ func NewService(cfg Config) (*Service, error) {
 		cacheTTL = DefaultCacheTTL
 	}
 	client := cfg.HTTPClient
+	privateCovers := client
 	if client == nil {
 		// 默认客户端在拨号阶段再次校验 IP，防止 DNS 重绑定；私有源由
 		// 各自的 ExternalProvider 使用 allowPrivate 客户端。
 		client = metadata.NewSafeClient(false, 10*time.Second)
+		// 仅注册并启用的同源封面允许私网拨号，禁止转发至代理和重定向地址。
+		privateCovers = metadata.NewSafeClient(true, 10*time.Second)
 	}
 	service := &Service{
-		store:    cfg.Store,
-		cacheDir: strings.TrimSpace(cfg.CacheDir),
-		logger:   logger,
-		auto:     cfg.Auto,
-		cacheTTL: cacheTTL,
-		now:      now,
-		fetcher:  metadata.NewFetcher(client),
+		store:         cfg.Store,
+		logger:        logger,
+		auto:          cfg.Auto,
+		cacheTTL:      cacheTTL,
+		now:           now,
+		fetcher:       metadata.NewFetcher(client),
+		privateCovers: metadata.NewFetcher(privateCovers),
 	}
 	service.builtin = buildBuiltinProviders(cfg.Providers, cfg.GoogleBooksAPIKey, cfg.DoubanEnabled, service.fetcher)
 	return service, nil
@@ -248,11 +253,14 @@ func (s *Service) Refresh(ctx context.Context, bookID string, applyCover bool) (
 		s.logger.Error("读取元数据快照失败", "bookId", bookID, "error", err)
 		return RefreshResult{}, newError(500, "internal_error", "服务器内部错误")
 	}
-	query := s.queryForSnapshot(snapshot)
+	query := QueryForSnapshot(snapshot)
 	if query.Empty() {
 		return RefreshResult{}, newError(422, "invalid_request", "缺少可用于检索的书名或 ISBN")
 	}
 
+	if apiErr := s.authorize(ctx, bookID, "metadata"); apiErr != nil {
+		return RefreshResult{}, apiErr
+	}
 	candidates, providerErrors := s.search(ctx, query)
 	result := RefreshResult{
 		BookID:        bookID,
@@ -301,6 +309,7 @@ func (s *Service) Refresh(ctx context.Context, bookID string, applyCover bool) (
 		}
 	} else if hasCover && strings.TrimSpace(best.CoverURL) != "" {
 		// 已有封面时不自动替换，交给前端预览确认。
+		s.rememberCover(bookID, best)
 		result.CoverCandidate = &CoverCandidate{
 			URL:    strings.TrimSpace(best.CoverURL),
 			Source: best.Source,
@@ -354,7 +363,7 @@ func (s *Service) SearchCandidates(ctx context.Context, bookID, query string) ([
 		s.logger.Error("读取元数据快照失败", "bookId", bookID, "error", err)
 		return nil, newError(500, "internal_error", "服务器内部错误")
 	}
-	searchQuery := s.queryForSnapshot(snapshot)
+	searchQuery := QueryForSnapshot(snapshot)
 	if trimmed := strings.TrimSpace(query); trimmed != "" {
 		if utf8.RuneCountInString(trimmed) > maxFieldRunes || strings.ContainsRune(trimmed, 0) {
 			return nil, &Error{Status: 422, Code: "invalid_request", Message: "检索词过长或包含非法字符", Field: "q", Reason: "invalid_value"}
@@ -364,9 +373,13 @@ func (s *Service) SearchCandidates(ctx context.Context, bookID, query string) ([
 	if searchQuery.Empty() {
 		return nil, newError(422, "invalid_request", "缺少可用于检索的书名或 ISBN")
 	}
+	if apiErr := s.authorize(ctx, bookID, "candidates"); apiErr != nil {
+		return nil, apiErr
+	}
 	candidates, _ := s.search(ctx, searchQuery)
 	dtos := make([]CandidateDTO, 0, len(candidates))
 	for _, candidate := range candidates {
+		s.rememberCover(bookID, candidate)
 		dtos = append(dtos, candidateDTO(candidate))
 	}
 	return dtos, nil
@@ -771,8 +784,65 @@ func providerErrorNames(errs []error) []string {
 }
 
 func coverApplyError(err error) *Error {
+	var apiErr *Error
+	if errors.As(err, &apiErr) {
+		return apiErr
+	}
 	if metadata.IsBlockedURLError(err) {
 		return &Error{Status: 422, Code: "invalid_request", Message: "封面地址被安全策略拒绝", Field: "coverUrl", Reason: "blocked_url"}
 	}
 	return newError(502, "metadata_unavailable", "封面下载失败，请稍后重试")
+}
+
+func (s *Service) authorize(ctx context.Context, bookID, action string) *Error {
+	allowed, err := s.store.AuthorizeContentAccess(ctx, bookID, action)
+	if err != nil {
+		return newError(500, "internal_error", "无法确认联网权限")
+	}
+	if !allowed {
+		return newError(403, "content_offline", "隐私设置不允许访问外部内容服务")
+	}
+	return nil
+}
+
+type coverPreview struct {
+	bookID  string
+	url     string
+	source  string
+	expires time.Time
+}
+
+// 只允许预览近期已返回给这本书的候选，不能将调用方提供的任意 URL 当作图片源。
+func (s *Service) rememberCover(bookID string, candidate metadata.Candidate) {
+	url := strings.TrimSpace(candidate.CoverURL)
+	if url == "" || len(url) > 8192 {
+		return
+	}
+	s.previewMu.Lock()
+	defer s.previewMu.Unlock()
+	const maxCandidates = 128
+	if len(s.previews) >= maxCandidates {
+		s.previews = s.previews[1:]
+	}
+	s.previews = append(s.previews, coverPreview{bookID, url, candidate.Source, s.now().Add(10 * time.Minute)})
+}
+
+func (s *Service) PreviewCover(ctx context.Context, bookID, url string) ([]byte, *Error) {
+	s.previewMu.Lock()
+	var selected *metadata.Candidate
+	for _, entry := range s.previews {
+		if entry.bookID == bookID && entry.url == url && entry.expires.After(s.now()) {
+			selected = &metadata.Candidate{CoverURL: url, Source: entry.source}
+			break
+		}
+	}
+	s.previewMu.Unlock()
+	if selected == nil {
+		return nil, newError(404, "not_found", "封面候选已失效，请重新检索")
+	}
+	_, detail, err := s.fetchCover(ctx, bookID, *selected)
+	if err != nil {
+		return nil, coverApplyError(err)
+	}
+	return detail, nil
 }

@@ -8,7 +8,18 @@ import { ReaderMemoryCache } from "../cache/memory-cache"
 import { ReaderPersistentCache } from "../cache/persistent-cache"
 import { closeAfterPdfChunkWrites } from "../cache/pdf-write-behind"
 import { ReaderRenderCache } from "../cache/render-cache"
-import { ReaderResourceScheduler } from "./resource-scheduler"
+import { ReaderResourceScheduler, type ReaderResourceSchedulerEvent } from "./resource-scheduler"
+
+// 只记本次应用运行期间的调度计数，不保留书籍、地址或资源标识。
+const counters = { hits: 0, starts: 0 }
+function countResources(event: ReaderResourceSchedulerEvent) {
+  if (event.type === "hit") counters.hits++
+  else if (event.type === "started") counters.starts++
+}
+
+export function cacheActivity() {
+  return { hits: counters.hits, total: counters.hits + counters.starts }
+}
 
 /**
  * 单本书阅读会话的缓存运行时。
@@ -57,6 +68,7 @@ export function createReaderCacheRuntime(
     options.scheduler ??
     new ReaderResourceScheduler({
       concurrency: options.concurrency ?? budget.concurrency,
+      onEvent: countResources,
     })
   let disposed = false
   return {

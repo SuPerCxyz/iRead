@@ -52,7 +52,7 @@ const EXPECTED_FIELDS = {
     "gap",
     "background",
   ],
-  comic: ["direction", "mode", "fit", "gap", "background"],
+  comic: ["direction", "mode", "fit", "gap", "background", "trimMargins"],
 } as const
 
 describe("全局阅读默认字段矩阵", () => {
@@ -178,17 +178,17 @@ describe("全局默认来源与草稿", () => {
   })
 
   it("字段改回保存值后不再标记未保存，改回默认仍区别于已保存自定义值", () => {
-    const saved = { pdf: { manualScale: 1.5 } }
+    const saved = { pdf: { manualScale: 1.5, layoutMode: "book" } }
     expect(globalDraftIsDirty(saved, saved)).toBe(false)
     expect(
       globalDraftIsDirty({ pdf: { manualScale: 2 } }, saved),
     ).toBe(true)
     expect(
-      globalDraftIsDirty({ pdf: { manualScale: 1.5 } }, saved),
+      globalDraftIsDirty({ pdf: { manualScale: 1.5, layoutMode: "book" } }, saved),
     ).toBe(false)
     expect(
       globalFieldIsDirty(
-        { pdf: { manualScale: 1.5 } },
+        { pdf: { manualScale: 1.5, layoutMode: "book" } },
         saved,
         "pdf",
         "manualScale",
@@ -219,8 +219,8 @@ describe("全局默认来源与草稿", () => {
     expect(
       validateGlobalDraft({
         reflow: { fontSize: 18, lineHeight: 1.8, text: "#112233" },
-        pdf: { manualScale: 1.5 },
-        comic: { direction: "rtl", gap: "compact" },
+        pdf: { manualScale: 1.5, layoutMode: "book" },
+        comic: { direction: "rtl", gap: "compact", mode: "webtoon", trimMargins: true },
       }),
     ).toEqual({})
     expect(

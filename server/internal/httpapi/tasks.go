@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"iread/server/internal/store"
@@ -94,6 +95,7 @@ func (h *TaskHandlers) RegisterTaskRoutes(mux *http.ServeMux) {
 	if h == nil || mux == nil {
 		return
 	}
+	mux.Handle("/api/v1/tasks", h.secured(h.listTasks, false))
 	mux.Handle("/api/v1/tasks/{id}", h.secured(h.handleGetTask, false))
 	mux.Handle("/api/v1/tasks/{id}/retry", h.secured(h.handleRetryTask, true))
 	mux.Handle("/api/v1/tasks/{id}/cancel", h.secured(h.handleCancelTask, true))
@@ -350,4 +352,48 @@ func toTaskDTO(task store.Task) taskDTO {
 		CreatedAt:             task.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt:             task.UpdatedAt.UTC().Format(time.RFC3339),
 	}
+}
+
+func (h *TaskHandlers) listTasks(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		methodNotAllowed(w, r, "GET")
+		return
+	}
+	query := r.URL.Query()
+	state := query.Get("state")
+	switch state {
+	case "", store.TaskStateQueued, store.TaskStateRunning, store.TaskStateSucceeded, store.TaskStateFailed, store.TaskStateCancelled:
+	default:
+		h.writeTaskError(w, r, 400, "invalid_request", "任务状态无效", nil)
+		return
+	}
+	var before string
+	var id string
+	if query.Has("before") {
+		stamp, key, found := strings.Cut(query.Get("before"), "|")
+		_, err := time.Parse(time.RFC3339Nano, stamp)
+		if !found || err != nil || !validReaderID(key) {
+			h.writeTaskError(w, r, 400, "invalid_request", "任务游标无效", nil)
+			return
+		}
+		before, id = stamp, key
+	}
+	const limit = 50
+	tasks, err := h.Store.ListTasks(r.Context(), state, before, id, limit+1)
+	if err != nil {
+		h.writeTaskStoreError(w, r, err)
+		return
+	}
+	var next *string
+	if len(tasks) > limit {
+		tasks = tasks[:limit]
+		last := tasks[limit-1]
+		cursor := last.CreatedKey + "|" + last.ID
+		next = &cursor
+	}
+	items := make([]taskDTO, 0, len(tasks))
+	for _, task := range tasks {
+		items = append(items, toTaskDTO(task))
+	}
+	writeLibraryData(w, 200, map[string]any{"items": items, "next": next})
 }

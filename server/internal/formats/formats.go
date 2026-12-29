@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"iread/server/internal/nativebook"
 	"os"
 	"strings"
 	"time"
@@ -26,6 +27,10 @@ import (
 
 // 允许的图书格式。
 const (
+	FormatMOBI     = "mobi"
+	FormatAZW3     = "azw3"
+	FormatFB2      = "fb2"
+	FormatFB2ZIP   = "fb2.zip"
 	FormatEPUB     = "epub"
 	FormatPDF      = "pdf"
 	FormatCBZ      = "cbz"
@@ -234,6 +239,20 @@ func validateOpenFile(ctx context.Context, f *os.File, format string) (Result, e
 		return rejection(ReasonCorruptContainer, nil)
 	}
 
+	if nativebook.Supported(format) {
+		book, err := nativebook.Read(ctx, f, size, format)
+		switch {
+		case errors.Is(err, nativebook.ErrProtected):
+			return rejection(ReasonEncryptedArchive, err)
+		case errors.Is(err, nativebook.ErrLimit):
+			return rejection(ReasonArchiveUncompressed, err)
+		case ctx.Err() != nil:
+			return rejection(ReasonParserTimeout, ctx.Err())
+		case err != nil:
+			return rejection(ReasonCorruptContainer, err)
+		}
+		return Result{Format: format, MediaType: MediaType(format), Readable: true, Title: book.Title, Authors: book.Authors, HasCover: len(book.Cover) > 0}, nil
+	}
 	if IsDocument(format) {
 		return finishValidation(validateDocument(ctx, f, size, head, format))
 	}
@@ -275,7 +294,7 @@ func FormatForExtension(ext string) (string, bool) {
 	ext = strings.ToLower(strings.TrimSpace(ext))
 	ext = strings.TrimPrefix(ext, ".")
 	switch ext {
-	case FormatEPUB, FormatPDF, FormatCBZ, FormatCBR, FormatMarkdown, FormatTXT,
+	case FormatMOBI, FormatAZW3, FormatFB2, FormatFB2ZIP, FormatEPUB, FormatPDF, FormatCBZ, FormatCBR, FormatMarkdown, FormatTXT,
 		FormatDOCX, FormatDOC, FormatRTF, FormatODT:
 		return ext, true
 	case "markdown":
@@ -288,6 +307,14 @@ func FormatForExtension(ext string) (string, bool) {
 // MediaType 返回实际原件类型，不用预览类型替代原件。
 func MediaType(format string) string {
 	switch format {
+	case FormatMOBI:
+		return "application/x-mobipocket-ebook"
+	case FormatAZW3:
+		return "application/vnd.amazon.ebook"
+	case FormatFB2:
+		return "application/x-fictionbook+xml"
+	case FormatFB2ZIP:
+		return "application/zip"
 	case FormatEPUB:
 		return MediaTypeEPUB
 	case FormatPDF:

@@ -41,7 +41,7 @@ export function mergeRecentReading(
   for (const { bookId, closedAt } of closes) {
     const current = books.get(bookId)
     const book = current?.book ?? cachedBook(bookId)
-    if (!book?.readingCapabilities.canRead) continue
+    if (book?.trashed || !book?.readingCapabilities.canRead) continue
     const previousClose = current?.lastClosedAt ?? null
     if (previousClose !== null && Date.parse(previousClose) >= Date.parse(closedAt)) continue
     const activity = current?.latestActivityAt ?? book.progress?.updatedAt

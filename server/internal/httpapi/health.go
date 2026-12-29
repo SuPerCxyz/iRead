@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"iread/server/internal/reader/document"
 )
 
 const healthCheckTimeout = 3 * time.Second
@@ -96,4 +98,12 @@ func (s *Server) checkWebShell() error {
 		return errors.New("web shell 无效")
 	}
 	return nil
+}
+
+func (s *Server) handleWriterHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		methodNotAllowed(w, r, "GET")
+		return
+	}
+	s.writeData(w, 200, map[string]string{"writer": document.WriterStatus()})
 }

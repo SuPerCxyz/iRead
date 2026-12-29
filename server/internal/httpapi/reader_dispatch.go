@@ -106,7 +106,7 @@ func (d *ReaderDispatch) handleManifest(w http.ResponseWriter, r *http.Request) 
 	}
 
 	switch detail.Format {
-	case "epub":
+	case "mobi", "azw3", "fb2", "fb2.zip", "epub":
 		d.manifest.handleManifest(w, r)
 	case comic.FormatCBZ, comic.FormatCBR:
 		if d.comic == nil {
@@ -146,7 +146,7 @@ func (d *ReaderDispatch) handleResource(w http.ResponseWriter, r *http.Request) 
 	}
 
 	switch detail.Format {
-	case "epub":
+	case "mobi", "azw3", "fb2", "fb2.zip", "epub":
 		d.manifest.handleResource(w, r)
 	case comic.FormatCBZ, comic.FormatCBR:
 		if d.comic == nil {

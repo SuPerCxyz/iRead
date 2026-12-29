@@ -88,3 +88,21 @@ func (h *LibraryHandlers) getDocumentContent(w http.ResponseWriter, r *http.Requ
 	// PDF.js can read the preview in ranges without buffering the entire PDF.
 	http.ServeContent(w, r, "document-preview", time.Time{}, content.ReadSeeker)
 }
+
+func (h *LibraryHandlers) setDocumentPosition(w http.ResponseWriter, r *http.Request, bookID string) {
+	if r.Method != http.MethodPut {
+		w.Header().Set("Allow", "PUT")
+		writeLibraryError(w, r, http.StatusMethodNotAllowed, "invalid_request", "请求方法不支持", nil)
+		return
+	}
+	var req library.SaveDocumentPosition
+	if !readToolJSON(w, r, &req) {
+		return
+	}
+	result, apiErr := h.service.SaveDocumentPosition(r.Context(), bookID, req)
+	if apiErr != nil {
+		h.writeServiceError(w, r, apiErr)
+		return
+	}
+	writeLibraryData(w, http.StatusOK, result)
+}

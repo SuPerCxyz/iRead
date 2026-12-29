@@ -7,8 +7,15 @@ import {
   type ReaderManifest,
 } from "../types"
 
-export const PDF_LAYOUT_MODES = ["single", "continuous", "horizontal"] as const
+export const PDF_LAYOUT_MODES = ["single", "continuous", "horizontal", "double", "book"] as const
 export type PdfLayoutMode = (typeof PDF_LAYOUT_MODES)[number]
+
+export function pdfSpread(page: number, count: number, mode: PdfLayoutMode): number[] {
+  if (mode !== "double" && mode !== "book") return [page]
+  if (mode === "book" && page === 1) return [1]
+  const first = page - (page - (mode === "book" ? 2 : 1)) % 2
+  return first < count ? [first, first + 1] : [first]
+}
 
 export const PDF_ZOOM_MODES = ["fit-width", "fit-page", "manual"] as const
 export type PdfZoomMode = (typeof PDF_ZOOM_MODES)[number]

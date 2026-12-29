@@ -15,8 +15,8 @@ import (
 	"iread/server/internal/store"
 )
 
-// queryForSnapshot 选择最可靠的检索键：ISBN 优先，其次标题 + 作者。
-func (s *Service) queryForSnapshot(snapshot store.MetadataSnapshot) metadata.Query {
+// QueryForSnapshot 选择最可靠的检索键：ISBN 优先，其次标题 + 作者。
+func QueryForSnapshot(snapshot store.MetadataSnapshot) metadata.Query {
 	query := metadata.Query{}
 	if snapshot.Identifier != nil {
 		query.ISBN = strings.TrimSpace(*snapshot.Identifier)
@@ -135,7 +135,7 @@ func (p *cachedProvider) ByISBN(ctx context.Context, isbn string) (*metadata.Can
 	return candidate, nil
 }
 
-// applyCandidateCover 下载候选封面并写入派生缓存；replace 为 true 时显式
+// applyCandidateCover 下载候选封面并持久保存两种尺寸；replace 为 true 时显式
 // 替换已有封面，否则仅在书籍仍无封面时生效。
 // 返回写入的来源名（provider），空表示没有可写入的封面。
 func (s *Service) applyCandidateCover(ctx context.Context, snapshot store.MetadataSnapshot, candidate metadata.Candidate, replace bool) (string, error) {
@@ -147,40 +147,20 @@ func (s *Service) applyCandidateCover(ctx context.Context, snapshot store.Metada
 		// 已有封面时不下载、不写库，避免覆盖用户现有封面。
 		return "", nil
 	}
-	// 只有候选来源就是用户显式允许私网的自建源、且封面与源同主机时，才
-	// 放宽 SSRF 校验；其余封面一律走严格白名单。
-	allowPrivate := s.coverAllowsPrivate(ctx, candidate)
-	data, err := s.fetcher.GetImage(ctx, candidate.CoverURL, metadata.FetchOptions{
-		Timeout:      10 * time.Second,
-		MaxBytes:     metadata.MaxCoverBytes,
-		AllowPrivate: allowPrivate,
-	})
+	grid, detail, err := s.fetchCover(ctx, snapshot.BookID, candidate)
 	if err != nil {
 		return "", err
 	}
-	// 只接受可解码的图片；外部 HTML/错误页不会进入缓存。
-	grid, detail, err := covers.GenerateJPEGsSafely(data)
-	if err != nil {
-		return "", err
-	}
-	// 写入当前索引版本目录：封面文件路径仍由 indexVersion 决定，替换时
-	// 覆盖同一目录；resource_id 追加唯一后缀，用于生成新的封面 URL。
 	version := snapshot.IndexVersion
-	if err := covers.WriteFiles(s.cacheDir, snapshot.BookID, version, grid, detail); err != nil {
-		return "", err
-	}
 	source := strings.TrimSpace(candidate.Source)
 	if source == "" {
 		source = "external"
 	}
 	resourceID := "cover:" + formatInt(version)
-	var written bool
 	if replace {
 		resourceID += ":" + strconv.FormatInt(s.now().UTC().UnixNano(), 10)
-		written, err = s.store.ReplaceBookCoverResource(ctx, snapshot.BookID, resourceID, source, s.now().UTC())
-	} else {
-		written, err = s.store.SetBookCoverResource(ctx, snapshot.BookID, resourceID, source, s.now().UTC())
 	}
+	written, err := s.store.SaveExternalCover(ctx, snapshot.BookID, resourceID, source, s.now().UTC(), replace, grid, detail)
 	if err != nil {
 		return "", err
 	}
@@ -190,9 +170,7 @@ func (s *Service) applyCandidateCover(ctx context.Context, snapshot store.Metada
 	return source, nil
 }
 
-// coverAllowsPrivate 判定封面地址是否与某个显式允许私网的来源同主机。
-// 只按主机匹配、不要求 source 名一致：用户手动粘贴的封面地址只要属于已
-// 授权的内网源主机，也应可用；其余地址仍走严格白名单。
+// 只对仍在启用且已明确授权的来源开放同协议、主机和端口的封面。
 func (s *Service) coverAllowsPrivate(ctx context.Context, candidate metadata.Candidate) bool {
 	if strings.TrimSpace(candidate.CoverURL) == "" {
 		return false
@@ -210,14 +188,14 @@ func (s *Service) coverAllowsPrivate(ctx context.Context, candidate metadata.Can
 		return false
 	}
 	for _, record := range records {
-		if !record.AllowPrivate {
+		if !record.AllowPrivate || record.Name != strings.TrimSpace(candidate.Source) {
 			continue
 		}
 		baseURL, parseErr := url.Parse(record.BaseURL)
 		if parseErr != nil || baseURL.Hostname() == "" {
 			continue
 		}
-		if strings.EqualFold(baseURL.Hostname(), coverHost) {
+		if baseURL.Scheme == coverURL.Scheme && strings.EqualFold(baseURL.Host, coverURL.Host) && coverURL.User == nil {
 			return true
 		}
 	}
@@ -255,4 +233,22 @@ func (a slogAdapter) Info(msg string, args ...any) {
 	if a.logger != nil {
 		a.logger.Info(msg, args...)
 	}
+}
+
+func (s *Service) fetchCover(ctx context.Context, bookID string, candidate metadata.Candidate) ([]byte, []byte, error) {
+	if apiErr := s.authorize(ctx, bookID, "cover"); apiErr != nil {
+		return nil, nil, apiErr
+	}
+	private := s.coverAllowsPrivate(ctx, candidate)
+	fetcher := s.fetcher
+	if private {
+		fetcher = s.privateCovers
+	}
+	data, err := fetcher.GetImage(ctx, candidate.CoverURL, metadata.FetchOptions{
+		Timeout: 10 * time.Second, MaxBytes: metadata.MaxCoverBytes, AllowPrivate: private,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return covers.GenerateJPEGsSafely(data)
 }

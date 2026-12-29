@@ -176,3 +176,54 @@ func TestReadingRestartRequiresCanonicalEpubStart(t *testing.T) {
 		t.Fatalf("same confirmed head after exit: %+v", repeated)
 	}
 }
+
+func TestReadingResetAndUndo(t *testing.T) {
+	api := newReaderAPIEnv(t)
+	book, version := api.insertBook("pdf")
+	seedReadingToolPageCount(t, api, book, 8)
+	base := "/api/v1/books/" + book
+	save := func(id, revision string, code int) progress.DTO {
+		body := fmt.Sprintf(`{"schemaVersion":1,"fileVersion":%q,"format":"pdf","baseRevision":%q,"clientMutationId":%q,"locatorType":"pdf-page","locatorPayload":{"locatorVersion":1,"page":8,"pageOffset":0},"progressPercent":100}`, version, revision, id)
+		return readingData[progress.DTO](t, api.request("PUT", base+"/progress", body, true, true, nil), code)
+	}
+	save("finish", "0", 200)
+	readingData[store.BookCompletion](t, api.request("PUT", base+"/completion", `{"manualFinished":true}`, true, true, nil), 200)
+	path := base + "/reading-reset"
+	state := readingData[store.ReadingReset](t, api.request("GET", path, "", true, false, nil), 200)
+	apply := func(action string) {
+		body := fmt.Sprintf(`{"action":%q,"fileVersion":%q,"baseRevision":%q}`, action, version, state.BaseRevision)
+		state = readingData[store.ReadingReset](t, api.request("POST", path, body, true, true, nil), 200)
+		if api.request("POST", path, body, true, true, nil).Code != 409 {
+			t.Fatal("accepted stale reset")
+		}
+	}
+	apply("reset")
+	if !state.CanUndo || !state.Cleared {
+		t.Fatal("missing undo")
+	}
+	if n, err := api.store.CountScope(t.Context(), store.ScopeFinished, time.Now()); err != nil || n != 1 {
+		t.Fatal("lost manual completion")
+	}
+	apply("undo")
+	if saved := readingData[progress.DTO](t, api.request("GET", base+"/progress", "", true, false, nil), 200); saved.Revision != "3" || saved.ProgressPercent != 100 {
+		t.Fatal("lost position")
+	}
+	apply("unread")
+	if n, err := api.store.CountScope(t.Context(), store.ScopeUnread, time.Now()); err != nil || n != 1 {
+		t.Fatal("unread state")
+	}
+	var n int
+	if err := api.db.QueryRow("SELECT count(*) FROM reading_completions WHERE book_id=?", book).Scan(&n); err != nil || n != 2 {
+		t.Fatal("lost history")
+	}
+	apply("undo")
+	apply("unread")
+	save("finish", "0", 409)
+	save("stale", "1", 409)
+	if newest := save("new", "0", 200); newest.Revision != "7" {
+		t.Fatal("revision reused")
+	}
+	if readingData[store.ReadingReset](t, api.request("GET", path, "", true, false, nil), 200).CanUndo {
+		t.Fatal("stale snapshot")
+	}
+}

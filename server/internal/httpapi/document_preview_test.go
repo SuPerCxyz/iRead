@@ -43,6 +43,17 @@ func TestDocumentTextWindows(t *testing.T) {
 		}
 		return envelope.Data
 	}
+	t.Run("million line windows", func(t *testing.T) {
+		upload := env.uploadReaderFile(t, "million-lines.txt", []byte(strings.Repeat("测试\n", 1000000)+"结束"))
+		waitIndexReady(t, env, *upload.TaskID, *upload.BookID)
+		preview := getTestDocumentPreview(t, env, *upload.BookID)
+		for _, line := range []int{1, 1000001, 499999, 1000001} {
+			window := read(preview.ContentHref, "line="+strconv.Itoa(line))
+			if window.FirstLine > line || window.LastLine < line || window.Lines != 1000001 || line == 1000001 && !strings.HasSuffix(window.Content, "结束") {
+				t.Fatal("long text position")
+			}
+		}
+	})
 	t.Run("UTF-16 and long line", func(t *testing.T) {
 		plain := "前一行\r\na" + strings.Repeat("双语😀", 9000) + "\r\n远处行\r\n" + strings.Repeat("x", 4000) + "\r\n"
 		var encoded bytes.Buffer
@@ -353,4 +364,60 @@ func decodeDocumentTaskID(t *testing.T, response *httptest.ResponseRecorder) str
 		t.Fatalf("task creation = %d %s", response.Code, response.Body)
 	}
 	return data.Data.TaskID
+}
+
+func TestDocumentPositionConflict(t *testing.T) {
+	env, start := newRealIndexingTestEnv(t)
+	start()
+	upload := env.uploadReaderFile(t, "reading.txt", []byte("标题\n正文\n结束"))
+	waitIndexReady(t, env, *upload.TaskID, *upload.BookID)
+	book := *upload.BookID
+	preview := getTestDocumentPreview(t, env, book)
+	if preview.Position != nil || preview.Revision != 0 {
+		t.Fatal("unexpected existing position")
+	}
+	put := func(base, line, status int) {
+		body := `{"fileVersion":"` + preview.FileVersion + `","baseRevision":` + strconv.Itoa(base) + `,"position":{"kind":"line","line":` + strconv.Itoa(line) + `,"chunk":0,"offset":0.5}}`
+		readingData[any](t, env.request(http.MethodPut, "/api/v1/books/"+book+"/document-position", body, "application/json"), status)
+	}
+	put(1, 1, 409)
+	put(0, 2, 200)
+	put(0, 2, 200)
+	put(0, 1, 409)
+	put(1, 4, 400)
+	current := getTestDocumentPreview(t, env, book)
+	if current.Position == nil || current.Position.Line == nil || *current.Position.Line != 2 || current.Revision != 1 {
+		t.Fatalf("bad current position %+v", current)
+	}
+	put(1, 3, 200)
+	current = getTestDocumentPreview(t, env, book)
+	if current.Position == nil || *current.Position.Line != 3 || current.Revision != 2 {
+		t.Fatal("revision did not advance")
+	}
+	target := "/api/v1/books/" + book + "/reading-reset"
+	type reset struct {
+		BaseRevision     string
+		CanUndo, Cleared bool
+	}
+	state := readingData[reset](t, env.request("GET", target, "", ""), 200)
+	apply := func(action string) {
+		body := `{"action":"` + action + `","fileVersion":"` + preview.FileVersion + `","baseRevision":"` + state.BaseRevision + `"}`
+		state = readingData[reset](t, env.request("POST", target, body, "application/json"), 200)
+	}
+	apply("reset")
+	cleared := getTestDocumentPreview(t, env, book)
+	if !state.CanUndo || !state.Cleared || cleared.Position != nil || cleared.Revision != 3 {
+		t.Fatalf("reset: %+v %+v", state, cleared)
+	}
+	put(2, 1, 409)
+	apply("undo")
+	restored := getTestDocumentPreview(t, env, book)
+	if restored.Position == nil || *restored.Position.Line != 3 || restored.Revision != 4 {
+		t.Fatal("document undo")
+	}
+	apply("unread")
+	put(5, 2, 200)
+	if readingData[reset](t, env.request("GET", target, "", ""), 200).CanUndo {
+		t.Fatal("undo stale progress")
+	}
 }

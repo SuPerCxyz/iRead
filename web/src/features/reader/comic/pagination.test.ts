@@ -158,6 +158,7 @@ describe("漫画分页", () => {
         background: "white",
       }),
     ).toEqual({
+      trimMargins: false,
       direction: "rtl",
       mode: "double",
       fit: "width",
@@ -168,4 +169,11 @@ describe("漫画分页", () => {
       normalizeComicSettings({ direction: "up", mode: "triple" } as never),
     ).toEqual(DEFAULT_COMIC_SETTINGS)
   })
+})
+
+it("只在条漫记录原图页内位置，保持其他三种模式的原定位", () => {
+  for (const mode of ["single", "double", "continuous", "webtoon"] as const) {
+    const at = comicLocation(3, 10, { ...SETTINGS, mode }, 0.47)
+    expect(at.locatorPayload).toMatchObject({ page: 3, pageOffset: mode === "webtoon" ? 0.47 : 0 })
+  }
 })

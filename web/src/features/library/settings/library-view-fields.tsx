@@ -254,7 +254,7 @@ export function LibraryViewFields({
             <FieldLabel htmlFor={`${idPrefix}-show-format`}>
               显示格式
             </FieldLabel>
-            <FieldDescription>显示 EPUB、PDF、CBZ 或 CBR 标记。</FieldDescription>
+            <FieldDescription>显示图书原件的格式标记。</FieldDescription>
           </FieldContent>
           <Switch
             id={`${idPrefix}-show-format`}

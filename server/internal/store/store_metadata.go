@@ -553,46 +553,6 @@ func (s *Store) FillBookDisplayTitle(ctx context.Context, bookID, title string) 
 	return affected == 1, nil
 }
 
-// SetBookCoverResource 仅在 cover_resource_id 仍为空时设置，避免覆盖已有封面。
-// 返回是否写入成功。
-func (s *Store) SetBookCoverResource(ctx context.Context, bookID, resourceID, coverSource string, fetchedAt time.Time) (bool, error) {
-	now := dbTime(s.nowUTC())
-	result, err := s.db.ExecContext(ctx, `
-		UPDATE book_metadata
-		SET cover_resource_id = ?, cover_source = ?, metadata_fetched_at = COALESCE(?, metadata_fetched_at),
-		    updated_at = ?
-		WHERE book_id = ? AND (cover_resource_id IS NULL OR trim(cover_resource_id) = '')`,
-		resourceID, coverSource, nullableTimeValue(fetchedAt), now, bookID)
-	if err != nil {
-		return false, fmt.Errorf("store: 写入封面引用失败: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("store: 读取封面引用写入结果失败: %w", err)
-	}
-	return affected == 1, nil
-}
-
-// ReplaceBookCoverResource 显式替换已有封面；resourceID 带唯一后缀，供 DTO
-// 生成新的封面地址以绕过浏览器缓存。返回是否写入成功。
-func (s *Store) ReplaceBookCoverResource(ctx context.Context, bookID, resourceID, coverSource string, fetchedAt time.Time) (bool, error) {
-	now := dbTime(s.nowUTC())
-	result, err := s.db.ExecContext(ctx, `
-		UPDATE book_metadata
-		SET cover_resource_id = ?, cover_source = ?, metadata_fetched_at = COALESCE(?, metadata_fetched_at),
-		    updated_at = ?
-		WHERE book_id = ?`,
-		resourceID, coverSource, nullableTimeValue(fetchedAt), now, bookID)
-	if err != nil {
-		return false, fmt.Errorf("store: 替换封面引用失败: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("store: 读取封面引用写入结果失败: %w", err)
-	}
-	return affected == 1, nil
-}
-
 // MetadataSnapshot 是元数据抓取与 apply 所需的当前值；字段为 nil 表示缺失。
 type MetadataSnapshot struct {
 	BookID       string

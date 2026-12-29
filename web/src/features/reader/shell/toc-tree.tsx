@@ -1,4 +1,4 @@
-import { ArrowRight, ChevronDown, ChevronRight, ExternalLink, Star } from "lucide-react"
+import { ArrowRight, ChevronDown, ChevronRight, ExternalLink, NotebookPen, Star } from "lucide-react"
 import { useEffect, useId, useRef, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -18,6 +18,8 @@ type TocDestination =
 interface TocFavorite {
   saved: boolean
   disabled: boolean
+  hasNote: boolean
+  editNote: () => void
   toggle: () => void
 }
 
@@ -141,6 +143,12 @@ export function ReaderTocTree<T extends TocNode<T>>({
             ) : renderDestination(item.title, destination, false, isCurrent)}
             {(hasChildren && destination !== null || favorite !== null) ? <div className="iread-reader-toc__actions">
               {hasChildren ? renderDestination(item.title, destination, true, isCurrent) : null}
+              {favorite !== null ? <Button type="button" size="icon-sm" variant="ghost" className="iread-reader-toc__destination"
+                aria-label={`${favorite.hasNote ? "编辑章节笔记" : "添加章节笔记"} ${item.title}`}
+                aria-disabled={favorite.disabled} title={favorite.hasNote ? "编辑章节笔记" : "添加章节笔记"}
+                onClick={() => { if (!favorite.disabled) favorite.editNote() }}>
+                <NotebookPen aria-hidden="true" />
+              </Button> : null}
               {favorite !== null ? <Button type="button" size="icon-sm" variant="ghost" className="iread-reader-toc__destination"
                 data-reader-toc-favorite aria-label={`${favorite.saved ? "取消收藏章节" : "收藏章节"} ${item.title}`}
                 aria-pressed={favorite.saved} aria-disabled={favorite.disabled}

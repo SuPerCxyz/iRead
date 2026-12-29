@@ -386,8 +386,8 @@ func validatePDFPage(object map[string]any) error {
 		}
 		if layout, present, err := optionalString(view, "layoutMode", "locatorPayload.view.layoutMode"); err != nil {
 			return err
-		} else if present && layout != "single" && layout != "continuous" && layout != "horizontal" {
-			return unsupported("locatorPayload.view.layoutMode", "layoutMode 仅支持 single/continuous/horizontal")
+		} else if present && layout != "single" && layout != "continuous" && layout != "horizontal" && layout != "double" && layout != "book" {
+			return unsupported("locatorPayload.view.layoutMode", "layoutMode 仅支持 single/continuous/horizontal/double/book")
 		}
 		if zoom, present, err := optionalString(view, "zoomMode", "locatorPayload.view.zoomMode"); err != nil {
 			return err
@@ -432,8 +432,8 @@ func validateComicPage(object map[string]any) error {
 	if err != nil {
 		return err
 	}
-	if mode != "single" && mode != "double" && mode != "continuous" {
-		return unsupported("locatorPayload.mode", "mode 仅支持 single/double/continuous")
+	if mode != "single" && mode != "double" && mode != "continuous" && mode != "webtoon" {
+		return unsupported("locatorPayload.mode", "mode 仅支持 single/double/continuous/webtoon")
 	}
 	fit, err := requireString(object, "fit", "locatorPayload.fit")
 	if err != nil {

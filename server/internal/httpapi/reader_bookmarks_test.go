@@ -201,3 +201,27 @@ func TestReaderBookmarkValidation(t *testing.T) {
 		t.Fatalf("未知书籍书签 = %d", code)
 	}
 }
+
+func TestBookmarkCategoryRollback(t *testing.T) {
+	api := newReaderAPIEnv(t)
+	id, version := api.insertBook("epub")
+	path := "/api/v1/books/" + id + "/bookmarks"
+	created := readingData[map[string]any](t, api.request("POST", path, bookmarkCreateBody(version, "epubcfi(/6/8!/4/2/2:0)", "batch-mutation", "old"), true, true, nil), 201)
+	item := `{"bookmarkId":"` + created["bookmarkId"].(string) + `","revision":"1"}`
+	batch := func(body string, code int) {
+		t.Helper()
+		readingData[any](t, api.request("POST", path+"/batch", body, true, true, nil), code)
+	}
+	batch(`{"action":"edit","label":"new","category":"重点","items":[`+item+`]}`, 200)
+	another := readingData[map[string]any](t, api.request("POST", path, bookmarkCreateBody(version, "epubcfi(/6/8!/4/2/4:0)", "batch-second", "other"), true, true, nil), 201)
+	other := `{"bookmarkId":"` + another["bookmarkId"].(string) + `","revision":"1"}`
+	batch(`{"action":"delete","items":[`+other+`,`+item+`]}`, 409)
+	result := api.request("GET", path, "", true, false, nil)
+	if !strings.Contains(result.Body.String(), `"label":"other"`) || !strings.Contains(result.Body.String(), `"category":"重点"`) || !strings.Contains(result.Body.String(), `"label":"new"`) {
+		t.Fatal(result.Body.String())
+	}
+	batch(`{"action":"delete","items":[`+other+`,`+strings.Replace(item, `"revision":"1"`, `"revision":"2"`, 1)+`]}`, 200)
+	if strings.Contains(api.request("GET", path, "", true, false, nil).Body.String(), "重点") {
+		t.Fatal("not deleted")
+	}
+}

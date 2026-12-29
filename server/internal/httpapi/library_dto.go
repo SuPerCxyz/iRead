@@ -120,6 +120,12 @@ type bookMetadataDTO struct {
 }
 
 type bookDetailDTO struct {
+	ProgressCleared bool            `json:"progressCleared"`
+	Editions        []store.Edition `json:"editions"`
+	Trashed         bool            `json:"trashed"`
+	Tags            []string        `json:"tags"`
+	Series          *string         `json:"series"`
+	SeriesIndex     *float64        `json:"seriesIndex"`
 	bookDTO
 	FileVersion      string                    `json:"fileVersion"`
 	OriginalFileName string                    `json:"originalFileName"`
@@ -175,7 +181,7 @@ func readingCapabilitiesFor(format, status, extractionStatus string) readingCapa
 		default:
 			return unavailableCapabilities("not_ready")
 		}
-	case "epub":
+	case "mobi", "azw3", "fb2", "fb2.zip", "epub":
 		if status == "ready" {
 			return readingCapabilitiesDTO{
 				CanRead:  true,
@@ -255,7 +261,7 @@ func unavailableReason(format, status, extractionStatus string) string {
 
 func formatUnavailableReason(format string) string {
 	switch format {
-	case "epub":
+	case "mobi", "azw3", "fb2", "fb2.zip", "epub":
 		return "drm_protected"
 	case "pdf":
 		return "pdf_encrypted"
@@ -341,6 +347,7 @@ func bookDetailDTOFrom(detail store.BookDetail) bookDetailDTO {
 		MetadataFetchedAt: apiOptionalTime(detail.Metadata.MetadataFetchedAt),
 	}
 	return bookDetailDTO{
+		Tags: []string{}, Series: detail.Metadata.Series, SeriesIndex: detail.Metadata.SeriesIndex,
 		bookDTO:          bookDTOFrom(detail.BookSummary, detail.Metadata.Subtitle, detail.Metadata.ExtractionStatus),
 		FileVersion:      detail.File.SHA256,
 		OriginalFileName: detail.File.OriginalFileName,

@@ -22,6 +22,8 @@ export interface ServerCacheKindUsage {
 }
 
 export interface ServerCacheUsage {
+  disk?: { totalBytes: number; availableBytes: number }
+  comicScreen?: { hits: number; misses: number }
   derivedBytes: number
   entries: number
   byKind: {
@@ -78,7 +80,13 @@ export function parseServerCacheUsage(value: unknown): ServerCacheUsage {
   if (value.task !== null && value.task !== undefined) {
     task = parseBackgroundTask(value.task)
   }
+  const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0
+  const { disk, comicScreen } = value
   return {
+    ...(isRecord(disk) && count(disk.totalBytes) && count(disk.availableBytes) && disk.availableBytes <= disk.totalBytes
+      ? { disk: { totalBytes: disk.totalBytes, availableBytes: disk.availableBytes } } : {}),
+    ...(isRecord(comicScreen) && count(comicScreen.hits) && count(comicScreen.misses)
+      ? { comicScreen: { hits: comicScreen.hits, misses: comicScreen.misses } } : {}),
     derivedBytes,
     entries,
     byKind: {

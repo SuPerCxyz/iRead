@@ -21,8 +21,8 @@ func (s *Store) RecentReadingBooks(ctx context.Context) ([]RecentReadingBook, er
 	rows, err := s.db.QueryContext(ctx, `SELECT `+bookSummaryColumns+`, m.subtitle,
 		COALESCE(m.extraction_status, ''), rc.closed_at`+bookSummaryFrom+`
 		LEFT JOIN reading_closes rc ON rc.book_id = b.id
-		WHERE (rp.book_id IS NOT NULL OR rc.book_id IS NOT NULL)
-		  AND b.status = 'ready' AND b.format IN ('epub', 'pdf', 'cbz', 'cbr')
+		WHERE NOT EXISTS(SELECT 1 FROM book_trash WHERE book_id=b.id) AND (rp.book_id IS NOT NULL OR (rc.book_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM reading_resets WHERE book_id=b.id)))
+		  AND b.status = 'ready' AND b.format IN ('epub', 'pdf', 'cbz', 'cbr','mobi','azw3','fb2','fb2.zip')
 		  AND (b.format <> 'pdf' OR COALESCE(m.extraction_status, '') <> 'unsupported')
 		ORDER BY MAX(COALESCE(rp.updated_at, ''), COALESCE(rc.closed_at, '')) DESC, b.id DESC
 		LIMIT 3`)

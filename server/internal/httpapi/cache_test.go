@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -213,6 +214,9 @@ func TestCacheUsageRequiresAuthentication(t *testing.T) {
 func TestCacheUsageAndClearKeepOriginalsAndUserData(t *testing.T) {
 	env := newAuthenticatedTestEnv(t)
 	fixture := seedCacheAPIFixture(t, env)
+	if ok, err := env.store.SaveExternalCover(t.Context(), fixture.bookID, "chosen", "provider", time.Now(), true, []byte("grid"), []byte("detail")); err != nil || !ok {
+		t.Fatalf("seed cover %v", err)
+	}
 	manager := newCacheTestManager(t, env)
 	setupCacheAPIHandler(t, env, manager)
 
@@ -221,6 +225,9 @@ func TestCacheUsageAndClearKeepOriginalsAndUserData(t *testing.T) {
 		t.Fatalf("GET cache/usage = %d body=%s", usageRecorder.Code, usageRecorder.Body.String())
 	}
 	usage := decodeData[cacheUsageDTO](t, usageRecorder)
+	if runtime.GOOS == "linux" && (usage.Disk == nil || usage.Disk.TotalBytes == 0 || usage.Disk.AvailableBytes > usage.Disk.TotalBytes) {
+		t.Fatal("disk usage missing")
+	}
 	if usage.DerivedBytes != 250 || usage.Entries != 3 {
 		t.Fatalf("usage = %+v", usage)
 	}
@@ -293,6 +300,9 @@ func TestCacheUsageAndClearKeepOriginalsAndUserData(t *testing.T) {
 		t.Fatalf("comic 未清空: entries=%d", len(entries))
 	}
 
+	if data, err := env.store.ExternalCover(t.Context(), fixture.bookID, "chosen", "detail"); err != nil || string(data) != "detail" {
+		t.Fatalf("external cover lost %v", err)
+	}
 	raw, err := sql.Open("sqlite", taskTestDSN(env.dbPath))
 	if err != nil {
 		t.Fatal(err)

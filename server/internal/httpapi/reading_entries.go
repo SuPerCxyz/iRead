@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"iread/server/internal/reader/epub"
 	"iread/server/internal/store"
@@ -33,6 +34,15 @@ type pdfChapterLocator struct {
 }
 
 type chapterFavoriteInput struct {
+	Expected *struct {
+		ID    *int64  `json:"id"`
+		Saved *bool   `json:"saved"`
+		Note  *string `json:"note"`
+	} `json:"expected"`
+	Desired *struct {
+		Saved *bool   `json:"saved"`
+		Note  *string `json:"note"`
+	} `json:"desired"`
 	FileVersion string             `json:"fileVersion"`
 	Source      string             `json:"source"`
 	Path        []*int             `json:"path"`
@@ -156,6 +166,15 @@ func (h *ReaderDataHandlers) handleChapterFavorites(w http.ResponseWriter, r *ht
 			h.writeReaderToolStoreError(w, r, err)
 			return
 		}
+		if r.URL.Query().Get("view") == "all" {
+			items, err := h.store.CurrentChapterNotes(r.Context(), bookID, book.FileVersion)
+			if err != nil {
+				h.writeReaderToolStoreError(w, r, err)
+				return
+			}
+			writeReaderData(w, 200, map[string]any{"fileVersion": book.FileVersion, "items": items})
+			return
+		}
 		items, err := h.store.CurrentChapterFavorites(r.Context(), bookID, book.FileVersion)
 		if err != nil {
 			h.writeReaderToolStoreError(w, r, err)
@@ -175,7 +194,29 @@ func (h *ReaderDataHandlers) putChapterFavorite(w http.ResponseWriter, r *http.R
 	if !readToolJSON(w, r, &input) {
 		return
 	}
-	if input.Saved == nil || !validReaderSHA256(input.FileVersion) {
+	var expected *store.ChapterState
+	var desired store.ChapterState
+	switch {
+	case input.Expected != nil || input.Desired != nil:
+		e, d := input.Expected, input.Desired
+		if input.Saved != nil || e == nil || d == nil || e.ID == nil || *e.ID < 0 || e.Saved == nil || e.Note == nil || d.Saved == nil || d.Note == nil {
+			h.writeReaderToolStoreError(w, r, store.ErrReaderInvalidInput)
+			return
+		}
+		note, ok := readingNote(*d.Note)
+		if !ok {
+			h.writeReaderToolStoreError(w, r, store.ErrReaderInvalidInput)
+			return
+		}
+		expected = &store.ChapterState{ID: *e.ID, Saved: *e.Saved, Note: *e.Note}
+		desired = store.ChapterState{Saved: *d.Saved, Note: note}
+	case input.Saved != nil:
+		desired.Saved = *input.Saved
+	default:
+		h.writeReaderToolStoreError(w, r, store.ErrReaderInvalidInput)
+		return
+	}
+	if !validReaderSHA256(input.FileVersion) {
 		h.writeReaderToolStoreError(w, r, store.ErrReaderInvalidInput)
 		return
 	}
@@ -209,7 +250,7 @@ func (h *ReaderDataHandlers) putChapterFavorite(w http.ResponseWriter, r *http.R
 		h.writeReaderToolStoreError(w, r, err)
 		return
 	}
-	item, err := h.store.SetChapterFavorite(r.Context(), target, *input.Saved)
+	item, err := h.store.ChangeChapter(r.Context(), target, expected, desired)
 	if err != nil {
 		h.writeReaderToolStoreError(w, r, err)
 		return
@@ -276,29 +317,41 @@ func (h *ReaderDataHandlers) handleReadingEntries(w http.ResponseWriter, r *http
 	query := r.URL.Query()
 	bookID, view := query.Get("bookId"), query.Get("view")
 	all := view == "all"
-	if bookID != "" && !validReaderID(bookID) || all && bookID == "" || view != "" && !all {
+	tag := strings.TrimSpace(query.Get("tag"))
+	if tag != "" && !validTag(tag) {
+		h.writeReaderToolStoreError(w, r, store.ErrReaderInvalidInput)
+		return
+	}
+	search := strings.TrimSpace(query.Get("q"))
+	if bookID != "" && !validReaderID(bookID) || !utf8.ValidString(search) || utf8.RuneCountInString(search) > 500 || view != "" && !all {
 		h.writeReaderToolStoreError(w, r, store.ErrReaderInvalidInput)
 		return
 	}
 	var before int64
-	var kind string
 	if query.Has("before") {
 		id, side, found := strings.Cut(query.Get("before"), ":")
 		parsed, err := strconv.ParseInt(id, 10, 64)
-		if !found || err != nil || parsed < 1 || side != "chapter" && side != "selection" {
+		if !found || err != nil || parsed < 1 || side != "chapter" && side != "selection" && side != "seq" {
 			h.writeReaderToolStoreError(w, r, store.ErrReaderInvalidInput)
 			return
 		}
-		before, kind = parsed, side
+		before = parsed
+		if side != "seq" {
+			before, err = h.store.LegacyReadingSequence(r.Context(), side, parsed)
+			if err != nil {
+				h.writeReaderToolStoreError(w, r, err)
+				return
+			}
+		}
 	}
-	if all {
+	if all && bookID != "" {
 		if _, err := h.resolveBook(r.Context(), bookID); err != nil {
 			h.writeReaderToolStoreError(w, r, err)
 			return
 		}
 	}
 	const limit = 100
-	items, err := h.store.ListReadingEntries(r.Context(), bookID, all, before, kind, limit+1)
+	items, err := h.store.ListReadingEntries(r.Context(), bookID, all, before, search, tag, limit+1)
 	if err != nil {
 		h.writeReaderToolStoreError(w, r, err)
 		return
@@ -307,18 +360,12 @@ func (h *ReaderDataHandlers) handleReadingEntries(w http.ResponseWriter, r *http
 	if len(items) > limit {
 		items = items[:limit]
 		last := items[limit-1]
-		id := int64(0)
-		if last.Kind == "chapter" {
-			id = last.Chapter.ID
-		} else {
-			id = last.Selection.ID
-		}
-		value := strconv.FormatInt(id, 10) + ":" + last.Kind
+		value := strconv.FormatInt(last.Sequence, 10) + ":seq"
 		next = &value
 	}
 	result := map[string]any{"items": items, "next": next}
-	if before == 0 && !all {
-		books, err := h.store.ListReadingEntryBooks(r.Context())
+	if before == 0 {
+		books, err := h.store.ListReadingEntryBooks(r.Context(), all, tag)
 		if err != nil {
 			h.writeReaderToolStoreError(w, r, err)
 			return

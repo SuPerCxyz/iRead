@@ -64,6 +64,7 @@ func (*TaskStateConflictError) Error() string { return "任务状态不允许当
 
 // Task 是 background_tasks 的领域视图。时间统一为 UTC。
 type Task struct {
+	CreatedKey            string
 	ID                    string
 	Kind                  string
 	BookID                *string
@@ -111,6 +112,7 @@ type BookTOCEntry struct {
 
 // BookIndexData 是一次索引成功后可提交的派生元数据。
 type BookIndexData struct {
+	Format           string
 	Title            *string
 	Subtitle         *string
 	Description      *string
@@ -200,6 +202,7 @@ func scanTask(row rowScanner) (Task, error) {
 	if err != nil {
 		return Task{}, fmt.Errorf("任务 updated_at 无效: %w", err)
 	}
+	task.CreatedKey = createdAt
 	task.CreatedAt = parsedCreated
 	task.UpdatedAt = parsedUpdated
 	if task.StartedAt, err = parseNullableStoreTime(startedAt); err != nil {
@@ -727,7 +730,8 @@ func (s *Store) FinalizeBookIndexTask(ctx context.Context, taskID string, data B
 				THEN book_metadata.series_index ELSE COALESCE(excluded.series_index, book_metadata.series_index) END,
 			page_count = excluded.page_count,
 			toc_json = excluded.toc_json,
-			cover_resource_id = excluded.cover_resource_id,
+			cover_resource_id = COALESCE((SELECT resource_id FROM external_covers
+				WHERE book_id = excluded.book_id), excluded.cover_resource_id),
 			index_version = excluded.index_version,
 			extraction_status = excluded.extraction_status,
 			extracted_at = excluded.extracted_at,
@@ -1130,4 +1134,33 @@ func nullableFloatValue(value *float64) any {
 		return nil
 	}
 	return *value
+}
+
+// ListTasks 使用不可变的创建时间和 ID 排序，任务进度更新不会改变分页边界。
+func (s *Store) ListTasks(ctx context.Context, state string, before string, id string, limit int) ([]Task, error) {
+	sqlText := "SELECT " + taskColumns + " FROM background_tasks WHERE 1=1"
+	args := []any{}
+	if state != "" {
+		sqlText += " AND state=?"
+		args = append(args, state)
+	}
+	if id != "" {
+		sqlText += " AND (created_at,id)<(?,?)"
+		args = append(args, before, id)
+	}
+	sqlText += " ORDER BY created_at DESC,id DESC LIMIT ?"
+	rows, err := s.db.QueryContext(ctx, sqlText, append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]Task, 0, limit)
+	for rows.Next() {
+		task, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, task)
+	}
+	return items, rows.Err()
 }

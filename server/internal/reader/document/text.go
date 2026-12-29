@@ -1,6 +1,7 @@
 package document
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -217,6 +218,9 @@ func buildTextIndex(ctx context.Context, target string, original io.Reader, mark
 		return err
 	}
 	lines := textLineOffsets(source)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	parent := filepath.Dir(target)
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return err
@@ -232,8 +236,10 @@ func buildTextIndex(ctx context.Context, target string, original io.Reader, mark
 	if err := writeTextBinary(filepath.Join(work, "lines"), lines); err != nil {
 		return err
 	}
-	records := plainTextWindows(source, lines)
-	if markdown {
+	var records []textRecord
+	if !markdown {
+		records = plainTextWindows(source, lines)
+	} else {
 		file, err := os.OpenFile(filepath.Join(work, "markup"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			return err
@@ -261,6 +267,17 @@ func writeTextBinary(path string, data any) error {
 	if err != nil {
 		return err
 	}
+	// 逐块编码行偏移，避免为百万行文档再分配等长的完整缓冲区。
+	if offsets, ok := data.([]uint32); ok {
+		for len(offsets) > 0 {
+			n := min(len(offsets), 16<<10)
+			if err := binary.Write(file, binary.LittleEndian, offsets[:n]); err != nil {
+				return errors.Join(err, file.Close())
+			}
+			offsets = offsets[n:]
+		}
+		return file.Close()
+	}
 	return errors.Join(binary.Write(file, binary.LittleEndian, data), file.Close())
 }
 
@@ -268,7 +285,7 @@ func textLineOffsets(source []byte) []uint32 {
 	if len(source) == 0 {
 		return nil
 	}
-	lines := []uint32{0}
+	lines := make([]uint32, 1, 1+bytes.Count(source, []byte{'\n'})+bytes.Count(source, []byte{'\r'})-bytes.Count(source, []byte{'\r', '\n'}))
 	for i, c := range source {
 		if c == '\n' || c == '\r' && (i+1 == len(source) || source[i+1] != '\n') {
 			lines = append(lines, uint32(i+1))
@@ -349,6 +366,9 @@ func (t *textIndex) window(target TextTarget) (TextWindow, error) {
 	record, err := t.record(chunk)
 	if err != nil {
 		return TextWindow{}, err
+	}
+	if target.Mode == "position" {
+		return TextWindow{FirstLine: int(record.first), LastLine: int(record.last)}, nil
 	}
 	file := t.content
 	if file == nil {

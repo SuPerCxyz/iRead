@@ -9,6 +9,9 @@ const settingsSections = [
   { id: "bookshelf", label: "书架", path: "/settings?group=bookshelf" },
   { id: "reading", label: "阅读默认", path: "/settings?group=reading" },
   { id: "cache", label: "缓存与 PWA", path: "/settings?group=cache" },
+  { id: "tasks", label: "任务与导入", path: "/settings?group=tasks" },
+  { id: "privacy", label: "隐私与联网", path: "/settings?group=privacy" },
+  { id: "backups", label: "备份与恢复", path: "/settings?group=backups" },
   { id: "account", label: "账号与登录", path: "/settings?group=account" },
   { id: "metadata", label: "元数据来源", path: METADATA_SOURCES_PATH },
 ] as const

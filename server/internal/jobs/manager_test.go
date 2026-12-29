@@ -239,3 +239,16 @@ func TestRunningCancellationStopsBeforeFinalize(t *testing.T) {
 		t.Fatalf("取消任务不应提交封面: %v", err)
 	}
 }
+
+func TestAutoMetadataAllowlist(t *testing.T) {
+	for _, format := range []string{"txt", "md", "doc", "docx", "rtf", "odt", "", "future"} {
+		if allowAutoMetadata(format) {
+			t.Errorf("unexpected metadata request for %q", format)
+		}
+	}
+	for _, format := range []string{"epub", "pdf", "cbz", "cbr"} {
+		if !allowAutoMetadata(format) {
+			t.Errorf("skipped %q", format)
+		}
+	}
+}

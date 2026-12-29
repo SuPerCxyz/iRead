@@ -83,3 +83,40 @@ func (h *ReaderDataHandlers) validRestartLocation(ctx context.Context, book Read
 	}
 	return locator.SpineIndex == first.Index && locator.ResourceID == first.ResourceID && locator.Href == first.Href, nil
 }
+
+func (h *ReaderDataHandlers) readingReset(w http.ResponseWriter, r *http.Request) {
+	handle := func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Action       string `json:"action"`
+			FileVersion  string `json:"fileVersion"`
+			BaseRevision string `json:"baseRevision"`
+		}
+		if r.Method == http.MethodPost {
+			if !readToolJSON(w, r, &input) {
+				return
+			}
+			if input.Action != "undo" && input.Action != "reset" && input.Action != "unread" {
+				h.writeReaderToolStoreError(w, r, store.ErrReaderInvalidInput)
+				return
+			}
+		}
+		state, err := h.store.ReadingReset(r.Context(), r.PathValue("bookId"), input.Action, input.FileVersion, input.BaseRevision)
+		if err == store.ErrResetConflict {
+			writeReaderError(w, r, 409, "reset_conflict", "进度或完成状态已改变，请刷新后重试", nil)
+			return
+		}
+		if err != nil {
+			h.writeReaderToolStoreError(w, r, err)
+			return
+		}
+		writeReaderData(w, 200, state)
+	}
+	switch r.Method {
+	case http.MethodGet:
+		handle(w, r)
+	case http.MethodPost:
+		h.mutation(http.HandlerFunc(handle)).ServeHTTP(w, r)
+	default:
+		methodNotAllowed(w, r, "GET, POST")
+	}
+}

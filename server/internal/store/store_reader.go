@@ -118,6 +118,7 @@ type ReadingProgress struct {
 // PutReadingProgressParams 是一次条件写入的输入。请求 hash 由 store 根据这些字段计算，
 // 调用方不需要自行生成。
 type PutReadingProgressParams struct {
+	DeviceExchange   *DeviceExchange
 	BookID           string
 	FileVersion      string
 	Format           string
@@ -140,6 +141,7 @@ type Bookmark struct {
 	LocatorPayload   json.RawMessage
 	LocatorKey       string
 	Label            string
+	Category         string
 	ClientMutationID string
 	Revision         int64
 	CreatedAt        time.Time
@@ -205,7 +207,7 @@ const readingProgressColumns = `book_id, file_version, format, locator_type, loc
 	AND rr.file_version = reading_progress.file_version), 0)`
 
 const bookmarkColumns = `bookmark_id, book_id, file_version, format, locator_type,
-	locator_payload, locator_key, label, client_mutation_id, revision, created_at, updated_at`
+	locator_payload, locator_key, label, client_mutation_id, revision, created_at, updated_at, category`
 
 type readerRowScanner interface {
 	Scan(dest ...any) error
@@ -385,7 +387,7 @@ func scanBookmark(row readerRowScanner) (Bookmark, error) {
 	if err := row.Scan(
 		&bookmark.BookmarkID, &bookmark.BookID, &bookmark.FileVersion, &bookmark.Format,
 		&bookmark.LocatorType, &payload, &bookmark.LocatorKey, &bookmark.Label,
-		&bookmark.ClientMutationID, &bookmark.Revision, &createdAt, &updatedAt,
+		&bookmark.ClientMutationID, &bookmark.Revision, &createdAt, &updatedAt, &bookmark.Category,
 	); err != nil {
 		return Bookmark{}, err
 	}
@@ -634,6 +636,11 @@ func (s *Store) PutReadingProgress(ctx context.Context, p PutReadingProgressPara
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if p.DeviceExchange != nil {
+		if err := p.DeviceExchange.check(ctx, tx); err != nil {
+			return ReadingProgress{}, false, err
+		}
+	}
 	exists, err := readerBookExists(ctx, tx, p.BookID)
 	if err != nil {
 		return ReadingProgress{}, false, err
@@ -653,13 +660,14 @@ func (s *Store) PutReadingProgress(ctx context.Context, p PutReadingProgressPara
 	}
 
 	var storedHash, storedResponse string
+	var predatesReset bool
 	err = tx.QueryRowContext(ctx, `
-		SELECT request_hash, response_json FROM progress_mutations
+		SELECT request_hash,response_json,revision <= coalesce((SELECT high_revision FROM reading_resets r WHERE r.book_id=progress_mutations.book_id),0) FROM progress_mutations
 		WHERE book_id = ? AND client_mutation_id = ?`,
-		p.BookID, p.ClientMutationID).Scan(&storedHash, &storedResponse)
+		p.BookID, p.ClientMutationID).Scan(&storedHash, &storedResponse, &predatesReset)
 	switch {
 	case err == nil:
-		if storedHash == requestHash {
+		if storedHash == requestHash && !predatesReset {
 			var snapshot progressSnapshot
 			if err := json.Unmarshal([]byte(storedResponse), &snapshot); err != nil {
 				return ReadingProgress{}, false, fmt.Errorf("store: 解析进度幂等记录失败: %w", err)
@@ -750,9 +758,9 @@ func (s *Store) PutReadingProgress(ctx context.Context, p PutReadingProgressPara
 			INSERT INTO reading_progress (
 				book_id, file_version, format, locator_type, locator_payload,
 				progress_percent, client_mutation_id, revision, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, 1+coalesce((SELECT high_revision FROM reading_resets WHERE book_id=?),0), ?)`,
 			p.BookID, p.FileVersion, p.Format, p.LocatorType, string(locator),
-			p.ProgressPercent, p.ClientMutationID, now)
+			p.ProgressPercent, p.ClientMutationID, p.BookID, now)
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 				// 其他进程抢先创建；释放当前事务后读取最新行作为冲突 current。
@@ -1243,4 +1251,32 @@ func (s *Store) PutBookReaderOverrides(ctx context.Context, p PutBookReaderOverr
 		return BookReaderOverrides{}, fmt.Errorf("store: 提交单书阅读设置事务失败: %w", err)
 	}
 	return written, nil
+}
+
+// ChangeBookmarks 对整批修订执行条件写入，避免误删另一端刚修改的书签。
+func (s *Store) ChangeBookmarks(ctx context.Context, bookID string, revisions map[string]int64, remove bool, label, category *string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for id, revision := range revisions {
+		var result sql.Result
+		if remove {
+			result, err = tx.ExecContext(ctx, `DELETE FROM bookmarks WHERE book_id=? AND bookmark_id=? AND revision=?`, bookID, id, revision)
+		} else {
+			result, err = tx.ExecContext(ctx, `UPDATE bookmarks SET label=COALESCE(?,label), category=COALESCE(?,category),updated_at=?,revision=revision+1 WHERE book_id=? AND bookmark_id=? AND revision=?`, label, category, dbTime(s.nowUTC()), bookID, id, revision)
+		}
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrBookmarkNotFound
+		}
+	}
+	return tx.Commit()
 }

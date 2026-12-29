@@ -412,3 +412,41 @@ func TestTaskInternalErrorDoesNotLeakPathsOrSQL(t *testing.T) {
 		t.Fatalf("code = %q", got)
 	}
 }
+
+func TestListTaskStates(t *testing.T) {
+	api := newTaskAPIEnv(t)
+	id := api.insertTask(api.insertBook("indexing"), "queued", 1, 1, "", false)
+	const route = "/api/v1/tasks"
+	if api.request(http.MethodGet, route, "", false, false).Code != 401 {
+		t.Fatal("unauthenticated task list")
+	}
+	result := readingData[struct{ Items []taskDTO }](t, api.request(http.MethodGet, route+"?state=queued", "", true, false), 200)
+	if len(result.Items) != 1 || result.Items[0].TaskID != id {
+		t.Fatal("missing queued task")
+	}
+	readingData[any](t, api.request(http.MethodGet, route+"?state=unknown", "", true, false), 400)
+	readingData[any](t, api.request(http.MethodGet, route+"?before=invalid", "", true, false), 400)
+}
+
+func TestTaskListPagination(t *testing.T) {
+	api := newTaskAPIEnv(t)
+	id := api.insertBook("ready")
+	for i := 0; i < 52; i++ {
+		api.insertTask(id, "succeeded", 1, 1, "", false)
+	}
+	type page struct {
+		Items []taskDTO
+		Next  *string
+	}
+	load := func(before string) page {
+		return readingData[page](t, api.request(http.MethodGet, "/api/v1/tasks?state=succeeded"+before, "", true, false), 200)
+	}
+	first := load("")
+	if len(first.Items) != 50 || first.Next == nil {
+		t.Fatal("invalid first page")
+	}
+	second := load("&before=" + url.QueryEscape(*first.Next))
+	if len(second.Items) != 2 || second.Next != nil || first.Items[49].TaskID == second.Items[0].TaskID {
+		t.Fatal("task cursor skipped or repeated a record")
+	}
+}

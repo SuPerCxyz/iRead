@@ -3,6 +3,7 @@ import { shelfParamValue } from "./shelves/shelf"
 import type { BookFormat, BookSort } from "./types"
 
 export interface LibraryBooksQuery {
+  tag?: string
   q?: string
   format?: BookFormat | null
   readingState?: "unread" | "reading" | "finished" | null
@@ -28,6 +29,7 @@ export const libraryQueryKeys = {
         : shelfParamValue(params.shelf),
       params.cursor ?? "",
       params.limit ?? 0,
+      ...(params.tag ? [params.tag] : []),
     ] as const,
   bookRoot: ["library", "book"] as const,
   book: (bookId: string) => ["library", "book", bookId] as const,
@@ -47,6 +49,6 @@ type LibraryBooksKey = ReturnType<typeof libraryQueryKeys.books>
 export function isLibraryFilterChange(previous: LibraryBooksKey, next: LibraryBooksKey): boolean {
   const [, , previousSearch, previousFormat, previousState, previousSort, previousShelf, , previousLimit] = previous
   const [, , search, format, state, sort, shelf, , limit] = next
-  return previousSearch === search && previousShelf === shelf && previousLimit === limit &&
+  return previous[9] === next[9] && previousSearch === search && previousShelf === shelf && previousLimit === limit &&
     (previousFormat !== format || previousState !== state || previousSort !== sort)
 }

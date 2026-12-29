@@ -21,6 +21,8 @@ type Config struct {
 	Env          string
 	DevNoAuth    bool
 	BooksDir     string
+	ImportDir    string
+	BackupDir    string
 	DBDir        string
 	CacheDir     string
 	WebDir       string
@@ -40,11 +42,12 @@ type Config struct {
 	// GoogleBooksAPIKey 仅用于 Google Books 请求，不写入日志。
 	GoogleBooksAPIKey string
 	// DoubanEnabled 控制豆瓣 provider；默认关闭。
-	DoubanEnabled    bool
-	TranslationURL   string
-	TranslationToken string
-	OIDC             *auth.OIDC
-	OIDCConfigError  error
+	DoubanEnabled                          bool
+	SiyuanURL, SiyuanToken, SiyuanNotebook string
+	TranslationURL                         string
+	TranslationToken                       string
+	OIDC                                   *auth.OIDC
+	OIDCConfigError                        error
 }
 
 type namedDir struct {
@@ -78,7 +81,7 @@ var defaults = envDefaults{
 	publicOrigin: "http://127.0.0.1:8080",
 	indexWorkers: "1",
 	pdfCover:     "auto",
-	metadataAuto: "on",
+	metadataAuto: "off",
 	providers:    "google,openlibrary",
 }
 
@@ -190,6 +193,31 @@ func Load() (Config, error) {
 		}
 	}
 
+	backupDir := strings.TrimSpace(os.Getenv("IREAD_BACKUP_DIR"))
+	if backupDir != "" {
+		backupDir, err = normalizeDir("IREAD_BACKUP_DIR", backupDir)
+		if err != nil {
+			return Config{}, err
+		}
+		info, statErr := os.Lstat(backupDir)
+		if statErr != nil || !info.IsDir() || isFilesystemRoot(backupDir) {
+			return Config{}, fmt.Errorf("IREAD_BACKUP_DIR 必须是已存在的独立目录")
+		}
+		storageDirs = append(storageDirs, namedDir{"IREAD_BACKUP_DIR", backupDir})
+	}
+	// 导入源必须已存在且可只读挂载，不创建也不做可写探测。
+	importDir := strings.TrimSpace(os.Getenv("IREAD_IMPORT_DIR"))
+	if importDir != "" {
+		importDir, err = normalizeDir("IREAD_IMPORT_DIR", importDir)
+		if err != nil {
+			return Config{}, err
+		}
+		info, statErr := os.Lstat(importDir)
+		if statErr != nil || !info.IsDir() || isFilesystemRoot(importDir) {
+			return Config{}, fmt.Errorf("IREAD_IMPORT_DIR 必须是已存在的独立目录")
+		}
+		storageDirs = append(storageDirs, namedDir{"IREAD_IMPORT_DIR", importDir})
+	}
 	// 目录创建后再解析符号链接，防止配置路径不同但实际指向同一/嵌套位置。
 	resolvedDirs := make([]string, len(storageDirs))
 	for i, dir := range storageDirs {
@@ -223,6 +251,8 @@ func Load() (Config, error) {
 		Env:               env,
 		DevNoAuth:         devNoAuth,
 		BooksDir:          booksDir,
+		ImportDir:         importDir,
+		BackupDir:         backupDir,
 		DBDir:             dbDir,
 		CacheDir:          cacheDir,
 		WebDir:            webDir,
@@ -238,6 +268,9 @@ func Load() (Config, error) {
 		MetadataProviders: providers,
 		GoogleBooksAPIKey: strings.TrimSpace(os.Getenv("IREAD_GOOGLE_BOOKS_KEY")),
 		DoubanEnabled:     doubanEnabled,
+		SiyuanURL:         strings.TrimSpace(os.Getenv("IREAD_SIYUAN_URL")),
+		SiyuanToken:       strings.TrimSpace(os.Getenv("IREAD_SIYUAN_TOKEN")),
+		SiyuanNotebook:    strings.TrimSpace(os.Getenv("IREAD_SIYUAN_NOTEBOOK")),
 		TranslationURL:    strings.TrimSpace(os.Getenv("IREAD_TRANSLATION_URL")),
 		TranslationToken:  strings.TrimSpace(os.Getenv("IREAD_TRANSLATION_TOKEN")),
 		OIDC:              oidcLogin,

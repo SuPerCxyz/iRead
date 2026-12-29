@@ -86,3 +86,32 @@ func seedReadingToolPageCount(t *testing.T, api *readerAPIEnv, bookID string, pa
 		t.Fatal(err)
 	}
 }
+
+func TestAnnotationCompareAndSet(t *testing.T) {
+	api := newReaderAPIEnv(t)
+	id, version := api.insertBook("pdf")
+	seedReadingToolPageCount(t, api, id, 3)
+	target := "/api/v1/books/" + id + "/annotations"
+	put := func(oldID int64, before, after string, code int) *store.ReadingAnnotation {
+		body := fmt.Sprintf(`{"fileVersion":%q,"locatorType":"pdf-page","locatorPayload":{"locatorVersion":1,"page":1,"pageOffset":0},"rects":[{"page":1,"left":1,"bottom":3,"right":4,"top":6}],"quote":"原文","expected":{"id":%d,"highlighted":false,"saved":false,"note":%q},"desired":{"highlighted":false,"saved":false,"note":%q}}`, version, oldID, before, after)
+		res := api.request(http.MethodPut, target, body, true, true, nil)
+		if res.Code != code {
+			t.Fatalf("%d %s", res.Code, res.Body)
+		}
+		if code != 200 {
+			return nil
+		}
+		return readingData[*store.ReadingAnnotation](t, res, 200)
+	}
+	first := put(0, "", "本机", 200)
+	put(0, "", "其他", 409)
+	put(first.ID, "旧", "新", 409)
+	second := put(first.ID, "本机", "合并", 200)
+	if second.Note != "合并" || second.ID != first.ID {
+		t.Fatal("expected merged note")
+	}
+	if put(first.ID, "合并", "", 200) != nil {
+		t.Fatal("expected delete")
+	}
+	put(first.ID, "合并", "重新添加", 409)
+}

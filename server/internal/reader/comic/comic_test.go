@@ -621,3 +621,19 @@ func TestRAREntryIndexAfterManifestReload(t *testing.T) {
 		t.Fatal("重启后固实 RAR 页字节不一致")
 	}
 }
+
+func TestRAROverBudgetDictionary(t *testing.T) {
+	// 在第二个 solid 条目的压缩标识中声明 128 MiB 字典，保留原有效负载。
+	data := testdata(t, "comic_solid_rar5.rar")
+	const second = 0x220
+	if data[second+4] != 42 || data[second+23] != 0x1b {
+		t.Fatal("fixture changed")
+	}
+	data[second+23] = 0x53
+	binary.LittleEndian.PutUint32(data[second:], crc32.ChecksumIEEE(data[second+4:second+47]))
+	builder, booksDir := newComicTestBuilder(t)
+	source := writeComicSource(t, booksDir, FormatCBR, data)
+	if _, err := builder.Build(t.Context(), source); !errors.Is(err, ErrArchiveLimit) {
+		t.Fatalf("dictionary limit: %v", err)
+	}
+}

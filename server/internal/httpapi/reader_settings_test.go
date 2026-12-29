@@ -267,3 +267,16 @@ func TestReaderSettingsInternalErrorDoesNotLeakStorage(t *testing.T) {
 		t.Fatalf("错误 code = %s", body)
 	}
 }
+
+func TestDoubleLayoutsAndWebtoon(t *testing.T) {
+	api := newReaderAPIEnv(t)
+	path := "/api/v1/settings/reader"
+	for index, layout := range []string{"double", "book"} {
+		value := fmt.Sprintf(`{"pdf":{"layoutMode":%q},"comic":{"mode":"webtoon","trimMargins":true}}`, layout)
+		readingData[any](t, api.request("PUT", path, putGlobalSettingsBody(fmt.Sprint(index), value), true, true, nil), 200)
+		got := api.request("GET", path, "", true, false, nil)
+		if !strings.Contains(got.Body.String(), `"layoutMode":"`+layout+`"`) || !strings.Contains(got.Body.String(), `"trimMargins":true`) {
+			t.Fatal(got.Body.String())
+		}
+	}
+}

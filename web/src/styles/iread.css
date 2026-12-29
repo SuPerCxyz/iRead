@@ -3101,6 +3101,22 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
   margin-top: .5rem;
 }
 
+.iread-document-sync {
+  position: fixed;
+  inset-inline: var(--spacing);
+  inset-block-end: max(env(safe-area-inset-bottom), var(--spacing));
+  z-index: 100;
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--spacing) * 2);
+  align-items: center;
+  padding: calc(var(--spacing) * 3);
+  color: var(--popover-foreground);
+  background: var(--popover);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
 .iread-document-preview__text-toolbar {
   position: sticky;
   z-index: 2;
@@ -4946,6 +4962,15 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
   padding-bottom: calc(var(--spacing) * 2);
 }
 
+.iread-reader-bookmarks select {
+  display: block;
+  width: 100%;
+  padding: calc(var(--spacing) * 1.5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+}
+
 .iread-reader-bookmarks__actions {
   display: flex;
   flex-direction: column;
@@ -5025,6 +5050,7 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
 }
 
 .iread-reader-bookmarks__meta {
+  overflow-wrap: anywhere;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -5537,7 +5563,8 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
   min-height: 100%;
 }
 
-.iread-pdf__pages[data-layout="single"] {
+.iread-pdf__pages:is([data-layout="single"], [data-layout="double"], [data-layout="book"]) {
+  gap: var(--iread-pdf-gap, 12px);
   display: flex;
   min-height: 100%;
   align-items: flex-start;
@@ -6320,6 +6347,18 @@ html[data-installed-pwa] :is(
 
 .iread-library__results {
   min-width: 0;
+}
+
+.iread-library__results[data-windowed="true"] {
+  overflow-anchor: none;
+}
+
+.iread-library__results[data-windowed="true"] [data-book-card] {
+  content-visibility: visible;
+}
+
+.iread-library__results > svg {
+  display: block;
 }
 
 .iread-library__pagination {
@@ -7208,7 +7247,7 @@ html[data-installed-pwa] :is(
   justify-content: center;
 }
 
-.iread-comic-reader[data-mode="continuous"] .iread-comic-reader__viewport {
+.iread-comic-reader:is([data-mode="continuous"], [data-mode="webtoon"]) .iread-comic-reader__viewport {
   justify-content: flex-start;
 }
 
@@ -7245,6 +7284,27 @@ html[data-installed-pwa] :is(
   gap: 24px;
 }
 
+.iread-comic-reader[data-mode="webtoon"] .iread-comic-reader__continuous {
+  gap: 0;
+}
+
+.iread-comic-reader[data-mode="webtoon"] .iread-comic-reader__continuous,
+.iread-comic-reader__continuous[data-windowed] {
+  overflow-anchor: none;
+}
+
+.iread-comic-reader__continuous [data-comic-spacer] {
+  flex: none;
+}
+
+.iread-comic-reader[data-mode="webtoon"] .iread-comic-reader__page-pending,
+.iread-comic-reader__continuous[data-windowed] .iread-comic-reader__page-pending {
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+  line-height: 0;
+}
+
 .iread-comic-reader__page {
   display: flex;
   min-width: 0;
@@ -7252,6 +7312,10 @@ html[data-installed-pwa] :is(
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
+}
+
+.iread-comic-reader__page:has(.iread-comic-reader__image[data-trimmed]) {
+  overflow: clip;
 }
 
 .iread-comic-reader__image {
@@ -7624,6 +7688,13 @@ html[data-installed-pwa] :is(
   font-size: var(--text-sm);
 }
 
+.iread-excerpts__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--spacing) * 2);
+}
+
 .iread-excerpts__header .iread-search-control {
   min-inline-size: 0;
   max-inline-size: min(15rem, 100%);
@@ -7765,3 +7836,32 @@ html[data-installed-pwa] :is(
 .iread-reading-coverage__track rect { fill: var(--primary); }
 .iread-reading-coverage__track line { stroke: var(--ring); stroke-width: 2px; }
 .iread-reading-coverage__label { min-height: 1.5em; }
+
+.iread-reader-diagnostics {
+  position: absolute;
+  z-index: 20;
+  top: calc(env(safe-area-inset-top) + 4rem);
+  max-height: calc(100% - env(safe-area-inset-top) - 5rem);
+  overflow-y: auto;
+  right: .75rem;
+  max-width: calc(100% - 1.5rem);
+  padding: .75rem;
+  color: var(--foreground);
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: .8rem;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.iread-device-book {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.iread-device-secret {
+  overflow-wrap: anywhere;
+}

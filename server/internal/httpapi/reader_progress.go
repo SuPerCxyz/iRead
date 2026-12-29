@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"iread/server/internal/nativebook"
 	"iread/server/internal/reader/fonts"
 	"iread/server/internal/reader/progress"
 	"iread/server/internal/store"
@@ -44,7 +45,7 @@ func (r StoreReaderBookResolver) ResolveReaderBook(ctx context.Context, bookID s
 	return ReaderBookRef{
 		BookID:      detail.BookID,
 		FileVersion: detail.File.SHA256,
-		Format:      detail.Format,
+		Format:      readerFormat(detail.Format),
 		PageCount:   pdfPageCount(detail),
 	}, nil
 }
@@ -116,8 +117,10 @@ func (h *ReaderDataHandlers) RegisterReaderDataRoutes(mux *http.ServeMux) {
 	mux.Handle("/api/v1/books/{bookId}/reading-coverage", h.authenticated(http.HandlerFunc(h.handleReadingCoverage)))
 	mux.Handle("/api/v1/settings/reader", h.authenticated(http.HandlerFunc(h.handleGlobalReaderSettings)))
 	mux.Handle("/api/v1/books/{bookId}/progress", h.authenticated(http.HandlerFunc(h.handleProgress)))
+	mux.Handle("/api/v1/books/{bookId}/reading-reset", h.authenticated(http.HandlerFunc(h.readingReset)))
 	mux.Handle("/api/v1/books/{bookId}/completion", h.authenticated(http.HandlerFunc(h.handleBookCompletion)))
 	mux.Handle("/api/v1/books/{bookId}/bookmarks", h.authenticated(http.HandlerFunc(h.handleBookmarkCollection)))
+	mux.Handle("/api/v1/books/{bookId}/bookmarks/batch", h.authenticated(h.mutation(http.HandlerFunc(h.batchBookmarks))))
 	mux.Handle("/api/v1/books/{bookId}/bookmarks/{bookmarkId}", h.authenticated(http.HandlerFunc(h.handleBookmarkItem)))
 	mux.Handle("/api/v1/books/{bookId}/reader-settings", h.authenticated(http.HandlerFunc(h.handleBookReaderSettings)))
 	// 兼容既有阅读器前端与 contracts 早先使用的 /reader-overrides 路径；
@@ -404,4 +407,12 @@ func (h *ReaderDataHandlers) writeProgressStoreError(w http.ResponseWriter, r *h
 		return
 	}
 	h.internalError(w, r, "保存阅读进度失败", err)
+}
+
+// 可重排原件共享章节资源协议和 EPUB CFI，书库 DTO 保留原件类型。
+func readerFormat(format string) string {
+	if nativebook.Supported(format) {
+		return "epub"
+	}
+	return format
 }

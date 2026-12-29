@@ -49,13 +49,7 @@ func (s *Store) SetManualBookCompletion(ctx context.Context, bookID string, fini
 	if !exists {
 		return state, ErrBookNotFound
 	}
-	if finished {
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO reading_completions (book_id, completed_at, source, manual_active)
-			VALUES (?, ?, 'manual', 1) ON CONFLICT(book_id) WHERE manual_active = 1 DO NOTHING`, bookID, formatStoreTime(s.nowUTC()))
-	} else {
-		_, err = tx.ExecContext(ctx, `DELETE FROM reading_completions WHERE book_id = ? AND manual_active = 1`, bookID)
-	}
+	err = setManualState(ctx, tx, bookID, finished, formatStoreTime(s.nowUTC()))
 	if err != nil {
 		return state, err
 	}
@@ -126,4 +120,16 @@ func updateProgressCompletion(ctx context.Context, tx *sql.Tx, original *Reading
 		return fmt.Errorf("store: 保存自然完成时间失败: %w", err)
 	}
 	return nil
+}
+
+func setManualState(ctx context.Context, tx *sql.Tx, bookID string, finished bool, now string) error {
+	var err error
+	if finished {
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO reading_completions (book_id, completed_at, source, manual_active)
+			VALUES (?, ?, 'manual', 1) ON CONFLICT(book_id) WHERE manual_active = 1 DO NOTHING`, bookID, now)
+	} else {
+		_, err = tx.ExecContext(ctx, `DELETE FROM reading_completions WHERE book_id = ? AND manual_active = 1`, bookID)
+	}
+	return err
 }

@@ -2,13 +2,14 @@ import {
   comicSettingsFromEffective,
   normalizeComicSettings,
   type ComicReaderSettings,
-} from "../comic"
+} from "../comic/types"
 
 const COMIC_KEYS = [
   "direction",
   "mode",
   "fit",
   "gap",
+  "trimMargins",
   "background",
 ] as const
 
@@ -26,7 +27,7 @@ export function comicSettingsPatch(
   const patch: Partial<ComicReaderSettings> = {}
   for (const key of COMIC_KEYS) {
     const value = pending[`comic.${key}`]
-    if (typeof value === "string") {
+    if (typeof value === "string" || typeof value === "boolean") {
       Object.assign(patch, { [key]: value })
     }
   }

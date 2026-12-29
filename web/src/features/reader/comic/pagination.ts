@@ -187,13 +187,14 @@ export function comicLocation(
   page: number,
   pageCount: number,
   settings: ComicReaderSettings,
+  pageOffset = 0,
 ): ReaderLocation {
   const total = Math.max(1, Math.floor(pageCount))
   const normalized = clampPage(page, total)
   const payload: ComicPageLocatorPayload = {
     locatorVersion: 1,
     page: normalized,
-    pageOffset: 0,
+    pageOffset: settings.mode === "webtoon" && Number.isFinite(pageOffset) ? Math.min(1, Math.max(0, pageOffset)) : 0,
     direction: settings.direction,
     mode: settings.mode,
     fit: settings.fit,

@@ -24,6 +24,7 @@ export const DEFAULT_LIBRARY_LIMIT = 48
 export const MAX_LIBRARY_LIMIT = 100
 
 export interface LibraryFilters {
+  tag?: string
   q: string
   format: BookFormat | null
   readingState: LibraryReadingState | null
@@ -95,6 +96,7 @@ export function parseLibraryFilters(
 
   return {
     q,
+    ...(firstValue(params, "tag") ? { tag: firstValue(params, "tag")! } : {}),
     format: bookFormatForExtension(format),
     readingState: (
       LIBRARY_READING_STATES as readonly string[]
@@ -137,6 +139,7 @@ export function buildLibrarySearchParams(  filters: LibraryFilters,
   options: { includeCursor?: boolean } = {},
 ): URLSearchParams {
   const params = new URLSearchParams()
+  if (filters.tag) params.set("tag", filters.tag)
   const q = filters.q.trim()
   if (q.length > 0) {
     params.set("q", q)
@@ -165,6 +168,7 @@ export function buildLibrarySearchParams(  filters: LibraryFilters,
 export function libraryFiltersKey(filters: LibraryFilters): string {
   return [
     filters.q,
+    filters.tag ?? "",
     filters.format ?? "",
     filters.readingState ?? "",
     filters.sort,
@@ -176,7 +180,7 @@ export function libraryFiltersKey(filters: LibraryFilters): string {
 
 export function hasNarrowingFilters(filters: LibraryFilters): boolean {
   return (
-    filters.q.length > 0 ||
+    !!filters.tag || filters.q.length > 0 ||
     filters.format !== null ||
     filters.readingState !== null
   )
@@ -187,7 +191,7 @@ export function hasActiveFilters(filters: LibraryFilters): boolean {
 }
 
 export function activeFilterCount(filters: LibraryFilters): number {
-  let count = 0
+  let count = filters.tag ? 1 : 0
   if (filters.q.length > 0) {
     count += 1
   }
@@ -204,7 +208,7 @@ export function activeFilterCount(filters: LibraryFilters): number {
 }
 
 export interface LibraryFilterSummaryItem {
-  key: "q" | "format" | "readingState" | "sort"
+  key: "tag" | "q" | "format" | "readingState" | "sort"
   label: string
 }
 
@@ -212,6 +216,7 @@ export function libraryFilterSummary(
   filters: LibraryFilters,
 ): LibraryFilterSummaryItem[] {
   const items: LibraryFilterSummaryItem[] = []
+  if (filters.tag) items.push({ key: "tag", label: "标签 " + filters.tag })
   if (filters.q.length > 0) {
     items.push({ key: "q", label: `搜索：${filters.q}` })
   }

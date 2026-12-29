@@ -152,3 +152,20 @@ func TestHealthEndpointsFailWhenWebShellMissingOrEmpty(t *testing.T) {
 		})
 	}
 }
+
+func TestWriterHealthPrivate(t *testing.T) {
+	env := newTestEnv(t)
+	const endpoint = "/api/v1/system/writer"
+	if res := env.request("GET", endpoint, "", ""); res.Code != 401 {
+		t.Fatal(res.Code)
+	}
+	if strings.Contains(env.request("GET", "/api/v1/health", "", "").Body.String(), "writer") {
+		t.Fatal("public health leaked Writer")
+	}
+	env, start := newRealIndexingTestEnv(t)
+	start()
+	response := env.request("GET", endpoint, "", "")
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "writer") {
+		t.Fatal(response.Body)
+	}
+}

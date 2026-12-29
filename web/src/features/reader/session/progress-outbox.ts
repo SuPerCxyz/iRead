@@ -1,4 +1,5 @@
-import { ApiError, isRecord } from "@/lib/api"
+import { refreshPackProgress } from "@/features/offline/pack-store"
+import { ApiError, apiGet, isRecord } from "@/lib/api"
 import type { BookFormat } from "@/features/library/types"
 
 import {
@@ -1123,6 +1124,39 @@ export class ReaderProgressSync {
     choice: ProgressConflictResolutionChoice,
   ): Promise<ProgressConflictResolutionResult> {
     await this.#ensureOpen()
+    const record = await this.#store.getOutbox(bookId)
+    const mutation = record?.queued ?? record?.pending
+    let reset = false
+    if (record?.conflict?.currentRevision === null && mutation && this.#store instanceof ReaderProgressStore) {
+      try {
+        const snapshot = await this.#store.getSnapshot(bookId)
+        const exit = localReaderSnapshotStore.read(bookId)
+        const state = await apiGet<{ fileVersion: string; cleared: boolean }>(
+          "/api/v1/books/" + encodeURIComponent(bookId) + "/reading-reset",
+        )
+        if (state.fileVersion !== mutation.fileVersion || !state.cleared || await this.#transport.fetch(bookId) !== null) {
+          return { status: "error", revision: null, message: "服务器位置或原件已变化，请重新打开图书核对。" }
+        }
+        reset = true
+        if (choice === "use-server") {
+          if (localReaderSnapshotStore.read(bookId)?.savedAt !== exit?.savedAt ||
+              !await this.#store.clearSynced(bookId, snapshot, record)) {
+            return { status: "error", revision: null, message: "本机位置已变化，请重新核对。" }
+          }
+          this.#clearBookTimers(bookId)
+          this.setCurrentLocation(null)
+          this.#baseRevision = "0"
+          this.#restartRevision = undefined
+          if (localReaderSnapshotStore.read(bookId)?.savedAt === exit?.savedAt) localReaderSnapshotStore.remove(bookId)
+          localProgressRevisionStore.remove(bookId)
+          const refreshed = await refreshPackProgress(bookId, null).then(() => true, () => false)
+          return { status: "server-adopted", revision: null,
+            message: refreshed ? "已采用服务器清空的位置。" : "位置已清空，请重新下载本机副本。" }
+        }
+      } catch (error) {
+        return { status: "error", revision: null, message: errorMessage(error) }
+      }
+    }
     if (choice === "use-server") {
       try {
         const server = await this.#transport.fetch(bookId)
@@ -1156,7 +1190,6 @@ export class ReaderProgressSync {
         }
       }
     }
-    const record = await this.#store.getOutbox(bookId)
     if (record === null || record.conflict === null) {
       return {
         status: "error",
@@ -1164,7 +1197,7 @@ export class ReaderProgressSync {
         message: "当前没有待处理的进度冲突。",
       }
     }
-    const baseRevision = record.conflict.currentRevision
+    const baseRevision = reset ? "0" : record.conflict.currentRevision
     if (baseRevision === null) {
       return {
         status: "error",
@@ -1176,6 +1209,7 @@ export class ReaderProgressSync {
       bookId,
       baseRevision,
       record.conflict.current?.restartRevision,
+      record,
     )
     if (rebased === null) {
       return {

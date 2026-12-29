@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/nwaples/rardecode/v2"
 
@@ -17,6 +18,7 @@ import (
 const (
 	rarMaxConcurrentDecodes = 2
 	rarMaxSessions          = 4
+	maxRARDictionary        = 64 << 20
 )
 
 // rarManager 限制并发 RAR 解码数量，并保留少量按书/版本复用的顺序解码会话。
@@ -44,6 +46,9 @@ func (m *rarManager) close() error {
 	defer m.mu.Unlock()
 	var first error
 	for key, session := range m.sessions {
+		if session.idle != nil {
+			session.idle.Stop()
+		}
 		session.mu.Lock()
 		if err := session.closeUnlocked(); err != nil && first == nil {
 			first = err
@@ -58,6 +63,10 @@ func (m *rarManager) get(ctx context.Context, source Source) (*rarSession, error
 	key := rarSessionKey(source)
 	m.mu.Lock()
 	if session, found := m.sessions[key]; found {
+		if session.idle != nil {
+			session.idle.Stop()
+			session.idle = nil
+		}
 		session.refs++
 		m.mu.Unlock()
 		return session, nil
@@ -66,6 +75,9 @@ func (m *rarManager) get(ctx context.Context, source Source) (*rarSession, error
 		for candidateKey, candidate := range m.sessions {
 			if candidate.refs == 0 && candidate.mu.TryLock() {
 				delete(m.sessions, candidateKey)
+				if candidate.idle != nil {
+					candidate.idle.Stop()
+				}
 				_ = candidate.closeUnlocked()
 				candidate.mu.Unlock()
 				break
@@ -90,6 +102,19 @@ func (m *rarManager) release(session *rarSession) {
 	m.mu.Lock()
 	if session.refs > 0 {
 		session.refs--
+		key := rarSessionKey(session.source)
+		if session.refs == 0 && m.sessions[key] == session {
+			var timer *time.Timer
+			timer = time.AfterFunc(2*time.Minute, func() {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				if session.refs == 0 && m.sessions[key] == session && session.idle == timer {
+					delete(m.sessions, key)
+					_ = session.closeUnlocked()
+				}
+			})
+			session.idle = timer
+		}
 	}
 	m.mu.Unlock()
 }
@@ -155,6 +180,7 @@ type rarSession struct {
 	nextOrdinal int
 	broken      bool
 	refs        int
+	idle        *time.Timer
 
 	cache      map[int][]byte
 	cacheOrder []int
@@ -167,7 +193,7 @@ func newRARSession(ctx context.Context, booksDir string, source Source) (*rarSes
 		return nil, err
 	}
 	bridge := &rarContextReader{ctx: ctx, reader: file}
-	reader, err := rardecode.NewReader(bridge, rardecode.MaxDictionarySize(MaxEntryUncompressed))
+	reader, err := rardecode.NewReader(bridge, rardecode.MaxDictionarySize(maxRARDictionary))
 	if err != nil {
 		_ = file.Close()
 		return nil, mapRARError(ctx, err)
@@ -222,6 +248,11 @@ func (s *rarSession) readAt(ctx context.Context, ordinal int, capture bool,
 			}
 			return nil
 		}
+		// Next 跳过非 solid 段，solid 则由解码器自行推进字典。仅保留目标邻页，
+		// 避免远跳时把沿途每一页完整解码并挤出原来的缓存。
+		if ordinal-current > 2 {
+			continue
+		}
 		cachePage := isComicImagePathName(header.Name)
 		if err := s.consumeCurrent(ctx, current, header, cachePage, nil); err != nil {
 			s.broken = true
@@ -240,7 +271,7 @@ func (s *rarSession) restart(ctx context.Context) error {
 		return err
 	}
 	bridge := &rarContextReader{ctx: ctx, reader: file}
-	reader, err := rardecode.NewReader(bridge, rardecode.MaxDictionarySize(MaxEntryUncompressed))
+	reader, err := rardecode.NewReader(bridge, rardecode.MaxDictionarySize(maxRARDictionary))
 	if err != nil {
 		_ = file.Close()
 		return mapRARError(ctx, err)
@@ -355,7 +386,7 @@ func readRARExactly(ctx context.Context, reader io.Reader, size int64) ([]byte, 
 type rarContextReader struct {
 	mu     sync.Mutex
 	ctx    context.Context
-	reader io.Reader
+	reader io.ReadSeeker
 }
 
 func (r *rarContextReader) set(ctx context.Context) {
@@ -370,6 +401,15 @@ func (r *rarContextReader) clear() {
 	r.mu.Unlock()
 }
 
+func (r *rarContextReader) Seek(offset int64, whence int) (int64, error) {
+	r.mu.Lock()
+	ctx := r.ctx
+	r.mu.Unlock()
+	if ctx != nil && ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	return r.reader.Seek(offset, whence)
+}
 func (r *rarContextReader) Read(buffer []byte) (int, error) {
 	r.mu.Lock()
 	ctx := r.ctx
@@ -406,7 +446,7 @@ func (b *Builder) buildRAR(ctx context.Context, source Source) ([]indexedPage, e
 	}
 	defer file.Close()
 	reader, err := rardecode.NewReader(&contextReader{ctx: ctx, reader: file},
-		rardecode.MaxDictionarySize(MaxEntryUncompressed))
+		rardecode.MaxDictionarySize(maxRARDictionary))
 	if err != nil {
 		return nil, mapRARError(ctx, err)
 	}
@@ -497,8 +537,8 @@ func (b *Builder) rarEntryIndex(ctx context.Context, source Source) (*entryIndex
 		return nil, err
 	}
 	defer file.Close()
-	reader, err := rardecode.NewReader(&contextReader{ctx: ctx, reader: file},
-		rardecode.MaxDictionarySize(MaxEntryUncompressed))
+	reader, err := rardecode.NewReader(&rarContextReader{ctx: ctx, reader: file},
+		rardecode.MaxDictionarySize(maxRARDictionary))
 	if err != nil {
 		return nil, mapRARError(ctx, err)
 	}

@@ -69,8 +69,9 @@ func (h *ReaderDataHandlers) handleTranslate(w http.ResponseWriter, r *http.Requ
 
 func (h *ReaderDataHandlers) translateSelection(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Text string `json:"text"`
-		To   string `json:"to"`
+		BookID string `json:"bookId"`
+		Text   string `json:"text"`
+		To     string `json:"to"`
 	}
 	if !readToolJSON(w, r, &input) {
 		return
@@ -79,6 +80,21 @@ func (h *ReaderDataHandlers) translateSelection(w http.ResponseWriter, r *http.R
 	if text == "" || strings.ContainsRune(text, 0) || utf8.RuneCountInString(text) > 2000 ||
 		(input.To != "en" && input.To != "zh-Hans") {
 		writeReaderError(w, r, http.StatusBadRequest, "invalid_request", "请选择 2000 字以内的中文或英文正文", nil)
+		return
+	}
+	if input.BookID != "" {
+		if !validReaderID(input.BookID) {
+			writeReaderError(w, r, 400, "invalid_request", "书籍标识无效", nil)
+			return
+		}
+		if _, err := h.store.ContentPrivacy(r.Context(), input.BookID); err != nil {
+			writeReaderError(w, r, 403, "content_offline", "无法确认联网权限", nil)
+			return
+		}
+	}
+	allowed, err := h.store.AuthorizeContentAccess(r.Context(), input.BookID, "translation")
+	if err != nil || !allowed {
+		writeReaderError(w, r, 403, "content_offline", "隐私设置不允许在线翻译", nil)
 		return
 	}
 	result, err := h.translator.translate(r.Context(), text, input.To)

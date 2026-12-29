@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"iread/server/internal/jobs"
+	"iread/server/internal/reader/comic"
 	"iread/server/internal/store"
 )
 
@@ -40,6 +41,7 @@ type CacheOptions struct {
 
 // CacheHandlers 是服务端阅读派生缓存用量与清理 API。
 type CacheHandlers struct {
+	comic       *comic.Builder
 	Store       *store.Store
 	Jobs        CacheNotifier
 	CacheDir    string
@@ -79,7 +81,13 @@ func NewCacheHandlers(options CacheOptions) (*CacheHandlers, error) {
 	}, nil
 }
 
+type diskCapacity struct {
+	TotalBytes     uint64 `json:"totalBytes"`
+	AvailableBytes uint64 `json:"availableBytes"`
+}
 type cacheUsageDTO struct {
+	Disk        *diskCapacity      `json:"disk,omitempty"`
+	ComicScreen *comic.ScreenUsage `json:"comicScreen,omitempty"`
 	jobs.CacheUsage
 	Task *taskDTO `json:"task"`
 }
@@ -170,7 +178,13 @@ func (h *CacheHandlers) handleUsage(w http.ResponseWriter, r *http.Request) {
 		dto := toTaskDTO(task)
 		taskValue = &dto
 	}
+	var stats *comic.ScreenUsage
+	if h.comic != nil {
+		value := h.comic.ScreenUsage()
+		stats = &value
+	}
 	writeJSON(w, http.StatusOK, dataEnvelope{Data: cacheUsageDTO{
+		Disk: cacheDisk(h.CacheDir), ComicScreen: stats,
 		CacheUsage: usage,
 		Task:       taskValue,
 	}})

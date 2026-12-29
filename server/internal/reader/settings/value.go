@@ -143,8 +143,8 @@ func DefaultValue() map[string]any {
 			"toolbarVisible": false,
 		},
 		"comic": map[string]any{
-			"direction":  "ltr",
-			"mode":       "single",
+			"direction": "ltr",
+			"mode":      "single", "trimMargins": false,
 			"fit":        "screen",
 			"gap":        "standard",
 			"background": "inherit",
@@ -186,7 +186,7 @@ var fieldSpecs = []fieldSpec{
 	// 已废弃字段：保留校验与兼容解析，避免旧客户端 JSON 被拒绝。
 	{"pdf", "toolbarVisible"},
 	{"comic", "direction"},
-	{"comic", "mode"},
+	{"comic", "mode"}, {"comic", "trimMargins"},
 	{"comic", "fit"},
 	{"comic", "gap"},
 	{"comic", "background"},
@@ -326,7 +326,7 @@ func validateReflowField(name string, value any, path string) error {
 func validatePDFField(name string, value any, path string) error {
 	switch name {
 	case "layoutMode":
-		return enumString(value, path, "single", "continuous", "horizontal")
+		return enumString(value, path, "single", "continuous", "horizontal", "double", "book")
 	case "zoomMode":
 		return enumString(value, path, "fit-width", "fit-page", "manual")
 	case "manualScale":
@@ -347,7 +347,9 @@ func validateComicField(name string, value any, path string) error {
 	case "direction":
 		return enumString(value, path, "ltr", "rtl")
 	case "mode":
-		return enumString(value, path, "single", "double", "continuous")
+		return enumString(value, path, "single", "double", "continuous", "webtoon")
+	case "trimMargins":
+		return boolValue(value, path)
 	case "fit":
 		return enumString(value, path, "screen", "width", "original")
 	case "gap":

@@ -22,6 +22,7 @@ const (
 )
 
 var (
+	ErrIsolation         = errors.New("Writer isolation unavailable")
 	ErrWriterUnavailable = errors.New("LibreOffice Writer is unavailable")
 	ErrConversionFailed  = errors.New("document preview conversion failed")
 	ErrConversionSize    = errors.New("document preview exceeds size limit")
@@ -55,7 +56,7 @@ func Convert(ctx context.Context, cacheDir, bookID, originalSHA string, indexVer
 	if !valid || !office || cacheDir == "" {
 		return Preview{}, ErrConversionFailed
 	}
-	writer, err := exec.LookPath("soffice")
+	writer, err := writerExecutable()
 	if err != nil {
 		return Preview{}, ErrWriterUnavailable
 	}
@@ -123,25 +124,61 @@ func prepareConversion(original *os.File, localSource, profile, output string) e
 	return nil
 }
 
+// oosplash 强制使用共享 /tmp 管道，直接调用同目录中的 Writer 二进制。
+func writerExecutable() (string, error) {
+	link, err := exec.LookPath("soffice")
+	if err != nil {
+		return "", err
+	}
+	launcher, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		return "", err
+	}
+	return exec.LookPath(filepath.Join(filepath.Dir(launcher), "soffice.bin"))
+}
+
+func WriterStatus() string {
+	if _, err := writerExecutable(); err != nil {
+		return "missing"
+	}
+	if !checkWriterIsolation() {
+		return "isolation_unavailable"
+	}
+	return "available"
+}
+
 func runWriter(ctx context.Context, writer, work, profile, output, input, filter string) error {
 	profileURL := url.URL{Scheme: "file", Path: filepath.ToSlash(profile)}
-	cmd := exec.CommandContext(ctx, writer,
-		"-env:UserInstallation="+profileURL.String(), "--headless", "--nologo", "--nodefault", "--norestore",
-		"--infilter="+filter, "--convert-to", "pdf:writer_pdf_Export", "--outdir", output, input)
-	cmd.Dir = work
-	// Do not pass application secrets or the user's desktop/home environment to Writer.
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + work, "TMPDIR=" + work, "LANG=C.UTF-8",
-		"SAL_USE_VCLPLUGIN=svp", "SAL_DISABLE_OPENCL=1",
-	}
-	configureWriterCancellation(cmd)
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	// 独立配置首次初始化时 Writer 以 81 请求重启。共用原始超时，最多重启一次。
+	for attempt := 0; attempt < 2; attempt++ {
+		cmd := exec.CommandContext(ctx, writer,
+			"-env:UserInstallation="+profileURL.String(), "--headless", "--nologo", "--nodefault", "--norestore",
+			"--infilter="+filter, "--convert-to", "pdf:writer_pdf_Export", "--outdir", output, input)
+		cmd.Dir = work
+		// Do not pass application secrets or the user's desktop/home environment to Writer.
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"), "HOME=" + work, "TMPDIR=" + work, "LANG=C.UTF-8",
+			"SAL_USE_VCLPLUGIN=svp", "SAL_DISABLE_OPENCL=1",
 		}
-		return ErrConversionFailed
+		if err := wrapWriter(cmd); err != nil {
+			return err
+		}
+		configureWriterCancellation(cmd)
+		if err := cmd.Run(); err != nil {
+			if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 81 && attempt == 0 {
+				continue
+			}
+			if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == isolationExit {
+				return ErrIsolation
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return ErrConversionFailed
+		}
+		return ctx.Err()
 	}
-	return ctx.Err()
+	return ErrConversionFailed
 }
 
 func verifyPDF(ctx context.Context, path string) (Preview, error) {

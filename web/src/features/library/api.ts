@@ -1,5 +1,6 @@
 import { ApiError, apiGet, apiGetEnvelope, apiPatch, apiPost, apiPut, isRecord } from "@/lib/api"
-import { offlineGeneration } from "@/features/offline/access"
+import { offlineGeneration } from "@/features/offline/generation"
+import { observeOfflineBookVersion } from "@/features/offline/pack-store"
 
 import type { LibraryShelf } from "./shelves/shelf"
 import {
@@ -23,6 +24,8 @@ export const TASKS_ENDPOINT = "/api/v1/tasks"
 export const BOOKS_PAGE_SIZE = 24
 
 export interface BookListParams {
+  tag?: string
+  trash?: boolean
   q?: string
   format?: BookFormat | null
   readingState?: "unread" | "reading" | "finished" | null
@@ -67,6 +70,8 @@ export async function fetchBookListPage(
 ): Promise<BookListPage> {
   const search = new URLSearchParams()
   search.set("limit", String(params.limit ?? BOOKS_PAGE_SIZE))
+  if (params.tag) search.set("tag", params.tag)
+  if (params.trash) search.set("trash", "true")
   const q = params.q?.trim() ?? ""
   if (q.length > 0) {
     search.set("q", q)
@@ -99,8 +104,7 @@ export async function fetchBookDetail(
   const generation = offlineGeneration()
   const startedAt = Date.now()
   const observe = (version: string | null) => {
-    if (generation) void import("@/features/offline/pack-store")
-      .then(store => store.observeOfflineBookVersion(bookId, version, generation, startedAt)).catch(() => undefined)
+    if (generation) void observeOfflineBookVersion(bookId, version, generation, startedAt).catch(() => undefined)
   }
   try {
     const data = await apiGet<unknown>(`${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}`, signal)

@@ -1,12 +1,17 @@
+import { reflowableFormat } from "@/features/library/formats"
 import { fetchBookDetail } from "@/features/library/api"
 import { fetchReaderManifest, fetchReaderProgress } from "@/features/reader/shell/reader-api"
 import type { ReaderManifest } from "@/features/reader/types"
+import { prepareReaderAssets } from "@/pwa/reader-assets"
 import { ApiError } from "@/lib/api"
 
 import { authorizedBookFetch, offlineGeneration } from "./access"
-import { beginOfflineAttempt, discardOfflineResources, publishOfflineBook, readOfflineResource, recoverOfflineDownloads, saveOfflineResource, type OfflineAttempt, type OfflineBook } from "./pack-store"
+import { checkDownloadBudget, downloadBudget } from "./budget"
+import { beginOfflineAttempt, listOfflineBooks, recordInspection, discardOfflineResources, publishOfflineBook, readOfflineResource, recoverOfflineDownloads, saveOfflineResource, type OfflineAttempt, type OfflineBook } from "./pack-store"
 
 const PDF_CHUNK = 1_048_576
+import { downloadTools } from "./tool-edits"
+
 const downloadLock = "iread-offline-download-v1"
 
 interface OfflinePart {
@@ -71,6 +76,22 @@ function inventory(manifest: ReaderManifest): OfflinePart[] {
   })
 }
 
+export async function inspectOfflineBook(pack: OfflineBook, signal: AbortSignal) {
+  if (pack.invalidated) return false
+  const parts = inventory(pack.manifest)
+  let bytes = 0, valid = pack.resourceCount === parts.length
+  for (const part of parts) {
+    signal.throwIfAborted()
+    const body = await readOfflineResource(pack, part.id)
+    if (!body || (part.size > 0 && part.size !== body.size)) { valid = false; break }
+    bytes += body.size
+  }
+  signal.throwIfAborted()
+  valid = valid && bytes === pack.bytes
+  await recordInspection(pack, !valid)
+  return valid
+}
+
 async function fetchPart(part: OfflinePart, signal: AbortSignal) {
   const headers = new Headers({ Accept: part.mediaType || "*/*" })
   if (part.range) headers.set("Range", `bytes=${part.range.start}-${part.range.end}`)
@@ -93,18 +114,25 @@ async function fetchPart(part: OfflinePart, signal: AbortSignal) {
   return body
 }
 
-async function transferBook(attempt: OfflineAttempt, version: string, signal: AbortSignal,
+async function transferBook(attempt: OfflineAttempt, version: string | null, signal: AbortSignal,
   onProgress: (progress: OfflineDownloadProgress) => void) {
   const { id, bookId, generation } = attempt
   signal.throwIfAborted()
   const [book, manifest, progress] = await Promise.all([
     fetchBookDetail(bookId, signal), fetchReaderManifest(bookId, signal), fetchReaderProgress(bookId, signal),
   ])
+  // 修复失效副本时以在线详情为准，传输和发布仍须校验同一版本。
+  version ??= book.fileVersion
   if (book.fileVersion !== version || manifest.fileVersion !== version || book.bookId !== manifest.bookId ||
-      book.format !== manifest.format || !manifest.readingCapabilities.canRead) throw new Error("当前原件已变化或不可读取")
+      (reflowableFormat(book.format) ? "epub" : book.format) !== manifest.format || !manifest.readingCapabilities.canRead) throw new Error("当前原件已变化或不可读取")
   const parts = inventory(manifest)
   if (parts.length === 0 || new Set(parts.map(part => part.id)).size !== parts.length) throw new Error("书籍资源清单有缺项或重复")
   const expected = parts.reduce((sum, part) => sum + part.size, 0)
+  const limit = downloadBudget()
+  if (limit) {
+    const others = (await listOfflineBooks(generation)).filter(item => item.book.bookId !== bookId)
+    checkDownloadBudget(limit, others.reduce((sum, item) => sum + item.bytes, 0), expected)
+  }
   const capacity = await navigator.storage?.estimate?.().catch(() => null)
   if (capacity?.quota && capacity.usage !== undefined && expected > capacity.quota - capacity.usage) {
     throw new DOMException("本机剩余空间不足", "QuotaExceededError")
@@ -115,6 +143,7 @@ async function transferBook(attempt: OfflineAttempt, version: string, signal: Ab
   let pieces = 0, bytes = 0, index = 0
   onProgress({ pieces, totalPieces: parts.length, bytes })
   try {
+    await prepareReaderAssets(manifest.format === "pdf" || manifest.format === "epub" ? manifest.format : "comic", transferSignal)
     const workers = Array.from({ length: Math.min(3, parts.length) }, async () => {
       try {
         while (index < parts.length) {
@@ -142,7 +171,8 @@ async function transferBook(attempt: OfflineAttempt, version: string, signal: Ab
     const pack: OfflineBook = { id, generation, manifest, publishedAt: Date.now(),
       book: { bookId, title, originalFileName, fileVersion, format, status, byteSize, readingCapabilities },
       progress: progress?.fileVersion === version ? progress : null, resourceCount: parts.length, bytes }
-    await publishOfflineBook(pack, transferSignal)
+    const snapshot = await downloadTools(pack, transferSignal)
+    await publishOfflineBook(pack, transferSignal, snapshot)
     return pack
   } catch (error) {
     fail.abort(error)
@@ -150,7 +180,7 @@ async function transferBook(attempt: OfflineAttempt, version: string, signal: Ab
   }
 }
 
-export async function downloadOfflineBook(bookId: string, version: string, signal: AbortSignal,
+export async function downloadOfflineBook(bookId: string, version: string | null, signal: AbortSignal,
   onProgress: (progress: OfflineDownloadProgress) => void) {
   const generation = offlineGeneration()
   if (!generation) throw new Error("请联网登录后准备离线下载")

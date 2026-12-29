@@ -13,6 +13,7 @@ import { isNotFoundError } from "./reader-api"
 
 export function initialLocationForManifest(
   manifest: ReaderManifest,
+  spineIndex = 0,
 ): ReaderLocation | null {
   if (manifest.format === "pdf") {
     return {
@@ -44,13 +45,13 @@ export function initialLocationForManifest(
   if (manifest.format !== "epub") {
     return null
   }
-  const first = manifest.formatData.spine[0]
+  const first = manifest.formatData.spine[spineIndex]
   if (first === undefined) {
     return null
   }
   return {
     locatorType: "epub-anchor",
-    progressPercent: 0,
+    progressPercent: 100 * spineIndex / manifest.formatData.spine.length,
     locatorPayload: {
       locatorVersion: 1,
       spineIndex: first.index,

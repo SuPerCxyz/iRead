@@ -1,5 +1,5 @@
 import { ImageOff } from "lucide-react"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 
+import { fetchCoverPreview } from "@/lib/api"
 import type { BookCoverCandidate } from "../api"
 import { describeApiError } from "../errors"
 import type { BookSummary } from "../types"
@@ -34,7 +35,22 @@ export function BookCoverReplaceDialog({
   onOpenChange: (open: boolean) => void
   onConfirm: (candidate: BookCoverCandidate) => void
 }) {
+  const [preview, setPreview] = useState<string | null>(null)
   const [previewFailed, setPreviewFailed] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    let objectURL: string | undefined
+    const request = new AbortController()
+    void fetchCoverPreview(book.bookId, candidate.url, request.signal).then(blob => {
+      if (request.signal.aborted) return
+      objectURL = URL.createObjectURL(blob)
+      setPreview(objectURL)
+    }).catch(() => { if (!request.signal.aborted) setPreviewFailed(true) })
+    return () => {
+      request.abort()
+      if (objectURL) URL.revokeObjectURL(objectURL)
+    }
+  }, [book.bookId, candidate.url, open])
 
   return (
     <Dialog open={open} onOpenChange={(next) => {
@@ -61,9 +77,9 @@ export function BookCoverReplaceDialog({
                   <ImageOff aria-hidden="true" />
                   <span>无法预览</span>
                 </div>
-              ) : (
-                <img src={candidate.url} alt="候选封面预览" onError={() => { setPreviewFailed(true) }} />
-              )}
+              ) : preview ? (
+                <img src={preview} alt="候选封面预览" onError={() => { setPreviewFailed(true) }} />
+              ) : <span role="status">正在加载封面…</span>}
             </div>
             <figcaption>新封面 · {candidate.source}</figcaption>
           </figure>
