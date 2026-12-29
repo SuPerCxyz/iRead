@@ -49,32 +49,43 @@ class RegistryFixture:
 class PublicationPolicy(unittest.TestCase):
     def test_beijing_minute_collision_and_identical_alias(self):
         registry = RegistryFixture()
-        registry.store("dev202612010101", "previous", "old-revision")
+        registry.store("20261201-0101", "previous", "old-revision")
         days = iter(datetime(2026, 11, 30, 17, minute, second, tzinfo=timezone.utc) for minute, second in [(1, 59), (2, 0)])
         wait = Mock()
         publish_dev(registry, registry.push, lambda: True, lambda: next(days), wait)
         wait.assert_called_once_with(1)
-        self.assertEqual(registry.pushed, ["dev202612010102"])
-        self.assertEqual(registry.refs["devlatest"].digest, registry.refs["dev202612010102"].digest)
-        self.assertEqual(registry.refs["dev202612010101"], artifact("previous/old-revision"))
+        self.assertEqual(registry.pushed, ["20261201-0102"])
+        self.assertEqual(registry.refs["dev-latest"].digest, registry.refs["20261201-0102"].digest)
+        self.assertEqual(registry.refs["20261201-0101"], artifact("previous/old-revision"))
         self.assertNotIn("latest", registry.refs)
 
     def test_old_master_run_cannot_move_development_alias(self):
         registry = RegistryFixture()
-        registry.store("devlatest", "newer", "newer-revision")
+        registry.store("dev-latest", "newer", "newer-revision")
         publish_dev(registry, registry.push, lambda: False, lambda: datetime(2026, 12, 1, tzinfo=timezone.utc))
-        self.assertEqual(registry.refs["devlatest"], artifact("newer/newer-revision"))
+        self.assertEqual(registry.refs["dev-latest"], artifact("newer/newer-revision"))
         self.assertEqual(registry.moved, [])
-        self.assertEqual(registry.pushed, ["dev202612010800"])
+        self.assertEqual(registry.pushed, ["20261201-0800"])
+
+    def test_development_preserves_legacy_and_release_tags(self):
+        registry = RegistryFixture()
+        for tag in ("dev202612291730", "devlatest", "v1.0.0", "latest"):
+            registry.store(tag, tag, "previous-revision")
+        previous = registry.refs.copy()
+        publish_dev(registry, registry.push, lambda: True, lambda: datetime(2026, 12, 29, 9, 30, tzinfo=timezone.utc))
+        self.assertEqual(registry.pushed, ["20261229-1730"])
+        self.assertEqual(registry.moved, ["dev-latest"])
+        for tag, manifest in previous.items():
+            self.assertEqual(registry.refs[tag], manifest)
 
     def test_release_alias_ignores_non_stable_tags(self):
         registry = RegistryFixture()
         registry.store("v10.2.0-rc.1", "other", "other-revision")
-        registry.store("devlatest", "recent", "main-revision")
+        registry.store("dev-latest", "recent", "main-revision")
         publish_release(registry, registry.push, "v0.1.0", "verified-revision")
         self.assertEqual(registry.pushed, ["v0.1.0"])
         self.assertEqual(registry.refs["latest"].digest, registry.refs["v0.1.0"].digest)
-        self.assertEqual(registry.refs["devlatest"], artifact("recent/main-revision"))
+        self.assertEqual(registry.refs["dev-latest"], artifact("recent/main-revision"))
 
     def test_retry_recovers_latest_using_already_published_artifact(self):
         registry = RegistryFixture()
@@ -155,10 +166,10 @@ class RegistryProtocol(unittest.TestCase):
     def test_stable_versions_can_be_found_beyond_first_registry_page(self):
         registry = self.client()
         page = Message()
-        page["Link"] = '</v2/supercxyz/iread/tags/list?n=100&last=dev202612010800>; rel="next"'
-        with patch("publish_image.request", side_effect=[(b'{"tags":["dev202612010800"]}', page),
+        page["Link"] = '</v2/supercxyz/iread/tags/list?n=100&last=20261201-0800>; rel="next"'
+        with patch("publish_image.request", side_effect=[(b'{"tags":["20261201-0800"]}', page),
                                                         (b'{"tags":["v2.1.0"]}', Message())]) as http:
-            self.assertEqual(list(registry.tags()), ["dev202612010800", "v2.1.0"])
+            self.assertEqual(list(registry.tags()), ["20261201-0800", "v2.1.0"])
             self.assertEqual(http.call_count, 2)
 
 

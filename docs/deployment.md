@@ -25,7 +25,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/health
 
 ## 镜像标签
 
-- `devYYYYMMDDHHmm` 记录北京时间发布分钟。已用分钟顺延，`devlatest` 跟随通过验证的当前 GitHub `master`。
+- `YYYYMMDD-HHmm` 记录北京时间发布分钟。已用分钟顺延，`dev-latest` 跟随通过验证的当前 GitHub `master`。例如 `20261229-1730` 对应北京时间 2026 年 12 月 29 日 17:30。旧开发标签保留，使用 `devlatest` 的部署需主动切换到 `dev-latest` 才会继续跟踪更新。
 - `vMAJOR.MINOR.PATCH` 对应 GitHub 稳定 Git 标签，`latest` 跟随已发布的最高稳定版本。版本重跑复用同版本和源提交的已发行摘要。
 - 两条发布路径使用同一个 Dockerfile，执行 Go、Web、隔离健康检查和 Foliate 许可核对。工作流目标为 `ghcr.io/supercxyz/iread`。当前构建范围为 Linux amd64。[工作流配置](../.github/workflows/containers.yml)
 

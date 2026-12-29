@@ -80,7 +80,7 @@ KOReader 可同步设备位置。核对原件和页数后，PDF 与漫画可在 
 
 使用当前源码构建的本地镜像已验证 0015 至 0031 升级、四种新增格式和两档容器资源配置下的备份恢复。此次验证未发布镜像。[查看验证范围及镜像 ID](docs/verification.md#本地候选镜像)。
 
-GitHub 主分支构建发布到 `ghcr.io/supercxyz/iread` 的开发标签，正式 Git 版本标签使用同名镜像和 `latest`。选定稳定版本标签便于重现部署。镜像的实际可用状态以工作流和容器注册表为准。[发布策略](docs/deployment.md#镜像标签)
+GitHub 主分支构建发布到 `ghcr.io/supercxyz/iread` 的 `dev-latest` 和北京时间分钟标签 `YYYYMMDD-HHmm`，正式 Git 版本标签使用同名镜像和 `latest`。选定稳定版本标签便于重现部署。镜像的实际可用状态以工作流和容器注册表为准。[发布策略](docs/deployment.md#镜像标签)
 
 - [开发与贡献](CONTRIBUTING.md)
 - [后端接口、配置和数据边界](server/README.md)

@@ -143,7 +143,7 @@ def publish_dev(registry, push, is_tip, now=None, wait=time.sleep):
     now = now or (lambda: datetime.now(BEIJING))
     while True:
         current = now().astimezone(BEIJING)
-        tag = current.strftime("dev%Y%m%d%H%M")
+        tag = current.strftime("%Y%m%d-%H%M")
         if registry.manifest(tag) is None:
             break
         wait(60 - current.second - current.microsecond / 1_000_000)
@@ -152,9 +152,9 @@ def publish_dev(registry, push, is_tip, now=None, wait=time.sleep):
     if artifact.media_type not in IMAGE_MANIFEST_TYPES:
         raise RuntimeError("The checked build must publish a single-platform manifest.")
     if is_tip():
-        registry.alias("devlatest", artifact)
+        registry.alias("dev-latest", artifact)
     else:
-        print("The checked revision is behind master. devlatest keeps its current digest.")
+        print("The checked revision is behind master. dev-latest keeps its current digest.")
     print(f"{tag} {artifact.digest}")
 
 
