@@ -8351,10 +8351,6 @@ html[data-palette] [data-sidebar="sidebar"] :is([data-sidebar="menu-button"], .i
   font-weight: var(--font-weight-semibold);
 }
 
-html[data-palette] [data-sidebar="sidebar"] [data-sidebar="menu-button"][data-active="true"] {
-  box-shadow: inset 3px 0 var(--iread-active-text);
-}
-
 html[data-palette] :is(.iread-home-widget, .iread-home__continue, .iread-excerpts__content .iread-annotation-list > li,
   .iread-settings__navigation a[aria-current="page"]) {
   background: var(--card);

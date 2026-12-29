@@ -47,6 +47,27 @@ async function verifyTopbar(page, username, width) {
   await page.waitForFunction(() => document.activeElement?.classList.contains("iread-account-trigger"))
 }
 
+async function verifySelectedLink(nav, name) {
+  const current = nav.locator('[data-sidebar="menu-button"][aria-current="page"]').filter({ hasText: name })
+  await current.waitFor()
+  assert.equal(await current.innerText(), name)
+  const state = await current.evaluate(link => {
+    const style = getComputedStyle(link)
+    const reference = document.createElement("span")
+    reference.style.backgroundColor = "var(--sidebar-accent)"
+    reference.style.color = "var(--iread-active-text)"
+    link.append(reference)
+    const expected = getComputedStyle(reference)
+    const matches = style.backgroundColor === expected.backgroundColor && style.color === expected.color
+    reference.remove()
+    return [link.dataset.active, matches, style.fontWeight, style.boxShadow.includes("inset")]
+  })
+  assert.deepEqual(state, ["true", true, "600", false])
+  await current.press("ArrowRight")
+  assert.ok(await current.evaluate(link =>
+    link.matches(":focus-visible") && getComputedStyle(link).boxShadow.includes("0px 0px 0px 2px")))
+}
+
 export async function verifyNavigation(page, username) {
   const resize = width => page.setViewportSize({ width, height: 844 })
   const sidebar = page.locator('[data-slot="sidebar-container"]')
@@ -62,6 +83,12 @@ export async function verifyNavigation(page, username) {
     assert.equal((await sidebar.boundingBox()).width, width >= 1280 ? 240 : 216)
     await verifyTopbar(page, username, width)
   }
+  await sidebar.getByRole("link", { name: "首页", exact: true }).click()
+  await page.waitForURL("/")
+  await verifySelectedLink(sidebar, "首页")
+  await sidebar.getByRole("link", { name: "书库", exact: true }).press("Enter")
+  await page.waitForURL("/library")
+  await verifySelectedLink(sidebar, "书库")
   const pdfId = await upload(page, 1024)
   await resize(1023)
   await trigger.click()
@@ -128,7 +155,13 @@ export async function verifyInstalledNavigation(browser, source, baseURL, userna
         await page.locator("[data-iphone-bottom-navigation] .iread-mobile-nav").waitFor()
         assert.equal(await navigation.count(), 0)
       } else {
+        const drawer = page.getByRole("dialog", { name: "主要导航" })
         await navigation.tap()
+        await drawer.getByRole("link", { name: "首页", exact: true }).tap()
+        await page.waitForURL("/")
+        await drawer.waitFor({ state: "hidden" })
+        await navigation.tap()
+        await verifySelectedLink(drawer, "首页")
         await page.getByRole("button", { name: "关闭导航" }).tap()
         await page.getByRole("dialog").waitFor({ state: "hidden" })
       }
