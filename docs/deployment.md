@@ -1,5 +1,7 @@
 # 部署、升级与恢复
 
+[文档中心](README.md) · [首次安装](../README.md#快速开始) · [版本](#镜像标签) · [域名](#https-与-caddy) · [OIDC](#oidc-登录) · [备份](#备份升级和恢复) · [排障](troubleshooting.md)
+
 iRead 通过 Go 同源服务提供 Web、API 和图书资源。容器以 `10001:10001` 运行，默认把宿主机 `127.0.0.1:8080` 映射到容器的 8080 端口。Compose 使用三个独立命名卷。
 
 | 容器路径 | 内容 |
@@ -10,18 +12,85 @@ iRead 通过 Go 同源服务提供 Web、API 和图书资源。容器以 `10001:
 
 ## 初始化和访问
 
-从 `.env.example` 创建私有 `.env`，设置 `IREAD_ENV=production`。生成足够长的 `IREAD_SETUP_TOKEN`，通过页面完成首次设置。此令牌在初始化前保护管理入口，管理员密码用于后续登录。
+选择一种安装方式，并沿用该方式管理数据。两种文件不能直接相互覆盖。
+
+| 安装方式 | 配置和卷名 | 启动方式 |
+| --- | --- | --- |
+| [预构建镜像](compose.image.yaml) | 按[快速开始](../README.md#快速开始)将文件另存为 `compose.yaml`。项目名为 `iread-<IREAD_INSTANCE>`，卷名如 `iread-<IREAD_INSTANCE>_iread-db` | `docker compose up -d --pull always --wait` |
+| [仓库源码](../compose.yaml) | 使用仓库根目录的 `compose.yaml` 和私有 `.env`，固定卷名为 `iread-db`、`iread-books`、`iread-cache` | `docker compose up -d --build --wait` |
+
+预构建示例使用随机实例标识，避免复用其他实例的数据库。管理现有实例时不要重新生成标识。Shell 已导出的同名变量会覆盖 `.env`，尤其注意 `IREAD_INSTANCE`、`IREAD_SETUP_TOKEN`、`IREAD_VERSION` 和 `COMPOSE_PROJECT_NAME`。端口被占用时，在独立镜像示例的 `.env` 中同时调整 `IREAD_HOST_PORT=8090` 和 `IREAD_PUBLIC_ORIGIN=http://127.0.0.1:8090`，经反向代理时后者应填外部 HTTPS 来源。
+
+**从源码安装**时，在仓库根目录首次执行以下命令，保留已有环境文件。
+
+```bash
+test -e .env || (umask 077 && cp .env.example .env)
+openssl rand -hex 32
+```
+
+用私有编辑器将输出填入 `.env` 的 `IREAD_SETUP_TOKEN` 并设置 `IREAD_ENV=production`。使用 `chmod 600 .env` 限制读取。不要把令牌粘贴到 URL、工单或聊天中。首次设置后管理员用密码登录。
 
 通过反向代理访问时，给代理配置 TLS 和监听域名，转发到宿主机 `127.0.0.1:8080`。将 `IREAD_PUBLIC_ORIGIN` 设为浏览器实际访问的外部来源，例如 `https://read.example.com`，仅包含协议、主机与可选端口。代理需保留资源的 `Range`、`If-Range`、`Content-Range` 和 `206` 语义。iRead 根据外部来源校验请求并设置 Cookie 属性。生产环境禁止 `IREAD_DEV_NO_AUTH=1`。
 
 本机使用回环地址即可开通正常密码认证。安装 PWA 和离线资源还依赖浏览器对实际访问来源的信任，安装入口随平台不同。iOS 从 Safari 的分享菜单添加到主屏幕，Android 从 Chrome 的安装提示或菜单安装。
 
 ```bash
-docker compose up -d --build --wait
+docker compose config --quiet
 docker compose ps
 curl -fsS http://127.0.0.1:8080/healthz
 curl -fsS http://127.0.0.1:8080/api/v1/health
 ```
+
+## HTTPS 与 Caddy
+
+先把域名解析到代理服务器。假设实际访问地址为 `https://read.example.com`，在 iRead 的 `.env` 中设置 `IREAD_PUBLIC_ORIGIN=https://read.example.com`，重新创建服务。以下域名需替换成你控制的域名。
+
+**Caddy 运行在同一宿主机**时，沿用默认回环端口，站点示例如下。
+
+```caddyfile
+read.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+**Caddy 也运行在容器中**时，把两个服务接入同一个受信任的 Docker 网络。在 iRead 的 Compose 文件中移除 `ports`，为服务添加网络，并在文件顶层声明该网络。上游改为 `reverse_proxy iread:8080`。下例假设外部网络 `public` 已存在且 Caddy 已加入。多个实例共用网络时请为每个上游选择唯一别名。
+
+```yaml
+services:
+  iread:
+    networks: [public]
+networks:
+  public:
+    external: true
+```
+
+请合并片段并保留原服务的其他配置。备份实际在用的 Caddyfile 后先验证再平滑加载。以下命令适用于宿主机安装的 Caddy，路径按实际安装调整。使用容器时在代理容器内执行相同的 Caddy 命令。
+
+```bash
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+curl -fsS https://read.example.com/api/v1/health
+```
+
+核对证书、版本和安装或登录页后再开始使用。若加载后检查失败，恢复原 Caddyfile，重新验证并加载。代理或 CDN 不应公开缓存认证接口和私有书籍。启用设备同步前请查看[设备密钥日志要求](#阅读设备)。
+
+## OIDC 登录
+
+默认只使用本地管理员密码。先完成首次初始化并确认密码登录可用，再添加外部登录。OIDC 只将一个匹配的身份映射到现有管理员，不提供多人书库。
+
+1. 在身份提供方注册服务端客户端，使用授权码模式及 PKCE S256。回调地址必须与当前来源一致，例如 `https://read.example.com/api/v1/auth/oidc/callback`。
+2. 将以下字段合并到本地 `.env`，填好三个空值后才将开关改为 `on`。Issuer 使用提供方公布的地址。Subject 是该客户端 ID Token 中的 `sub`，不要用邮箱替代。
+
+```dotenv
+IREAD_OIDC_ENABLED=off
+IREAD_OIDC_ISSUER=https://auth.example.com
+IREAD_OIDC_CLIENT_ID=''
+IREAD_OIDC_CLIENT_SECRET=''
+IREAD_OIDC_SUBJECT=''
+```
+
+3. 保留单引号，避免 Compose 将密钥中的美元符号当成变量。内容中的单引号写作 `\'`。在私有终端执行 `docker compose config --quiet`，再执行 `docker compose up -d --force-recreate --wait iread`。仅重启旧容器不能更新环境。
+4. 保留已登录窗口，在新的隐私窗口验证登录和退出。本地密码入口仍可用。需要关闭时将开关改回 `off` 并重建服务。不要分享包含客户端密钥或令牌的配置输出。
 
 ## 镜像标签
 
@@ -31,7 +100,7 @@ curl -fsS http://127.0.0.1:8080/api/v1/health
 
 GHCR 首次创建的包默认私有。对于访问受限的镜像，先登录 `ghcr.io` 并确认当前账号有拉取权限。[GitHub 容器注册表文档](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#pushing-container-images)
 
-拉取已有固定版本时，可用 Compose 覆盖文件指定镜像。以下配置的 v0.1.0 仅示范镜像写法，请用实际包含所需功能的已发布版本替换。
+独立镜像示例通过 `.env` 的 `IREAD_VERSION` 设置标签，修改前先[冷备并在隔离副本验证](#备份升级和恢复)。以下覆盖文件仅供使用仓库根目录 Compose 且希望保留原固定卷的实例。以下配置的 v0.1.0 仅示范镜像写法，请用实际包含所需功能的已发布版本替换。
 
 ```yaml
 # compose.image.yaml
@@ -59,13 +128,13 @@ services:
 
 运行 `docker compose config -q` 核对配置后，再按正常流程启动。勿把整块数据盘、Web 目录或现有数据卷用作导入源。建议先在目录外写完文件，再原子移入。导入程序跳过符号链接及不支持的扩展名，保留原文件；移出源目录不会从书库删除。重复以内容哈希判断，未变文件在重启后也能按扫描记录跳过。失败文件下次扫描重试。若保持相同大小和修改时间原地替换文件，请更新修改时间以触发扫描。
 
-若同时使用前述镜像覆盖文件，显式加载三个文件。
+仅当仓库源码部署同时使用前述镜像覆盖文件时，显式加载三个文件。
 
 ```bash
 docker compose -f compose.yaml -f compose.image.yaml -f compose.override.yaml up -d --no-build --pull always --wait
 ```
 
-0030 起，数据库保存成功导入或已去重文件的路径摘要、身份摘要和图书关联。Linux 比对设备、inode、ctime、修改时间和大小，其他平台比对修改时间和大小。相同文件不再暂存和重新计算内容哈希。换卷、移动文件或存储系统变更文件身份可能触发重新校验，内容相同仍去重。源目录移除文件只清理对应扫描记录。扫描状态只展示最近一次执行和前 50 条失败记录。已入库数表示原件持久化成功，后续索引和转换仍可能失败。自动元数据开关同样适用于该目录。移除挂载与 `IREAD_IMPORT_DIR` 后重建容器可停止扫描。
+数据库版本 0030 起，数据库保存成功导入或已去重文件的路径摘要、身份摘要和图书关联。Linux 比对设备、inode、ctime、修改时间和大小，其他平台比对修改时间和大小。相同文件不再暂存和重新计算内容哈希。换卷、移动文件或存储系统变更文件身份可能触发重新校验，内容相同仍去重。源目录移除文件只清理对应扫描记录。扫描状态只展示最近一次执行和前 50 条失败记录。已入库数表示原件持久化成功，后续索引和转换仍可能失败。自动元数据开关同样适用于该目录。移除挂载与 `IREAD_IMPORT_DIR` 后重建容器可停止扫描。
 
 ## 可重排原件
 
@@ -119,24 +188,45 @@ services:
 
 ## 备份、升级和恢复
 
-迁移 0016 为选段和章节书摘建立共享创建序号。历史记录沿用原先相对顺序，无法还原缺失的创建时间。0017 保存文档进度，0018 保存内容隐私策略和联网权限记录，0019 保存设备授权摘要。0020 创建 FTS5 全文索引表，0021 添加书籍标签，0022 添加回收站，0023 增加设备权限范围及 KOReader 进度，0024 记录思源授权，0025 保存单书进度重置快照，0026 保存动态书架筛选条件，0027 保存选定外部封面的两种 JPEG。0028 新增书签分类，0029 扩展原件类型，0030 持久化扫描记录，0031 增加独立 Kobo 同步凭据、增量配送记录和阅读状态。请核对原有进度、手动和自然完成记录，使用一份测试图书验证重置和撤销。请先完成冷备并在副本上核对书摘数、带笔记的摘录和跨页查询。旧版本回滚使用对应版本的完整冷备。
+数据库迁移在服务启动时自动执行。不要让两个写入实例使用同一套卷，也不要把已升级的数据库直接交给旧版本。安装配置和备份请保存在独立、受保护的位置。
 
 1. 保留当前镜像摘要和私有部署配置，在维护窗口停止 iRead 写入。
 2. 冷备完整的 `/data/db`（包括存在的 WAL 或 SHM 文件）和 `/data/books`。对备份记录 SHA-256，SQLite 副本运行 `PRAGMA quick_check` 和 `PRAGMA foreign_key_check`。升级到 0027 前另存 `/data/cache/covers`，在副本首次启动前一并放回。服务自动导入可用的旧版外部封面，不重新联网。两种尺寸都缺失时，旧备份只有封面引用，需手动重选。此后外部封面随数据库备份，清理派生缓存或重建书籍索引会保留选择。
-3. 先把副本恢复到独立空卷，显式更换三个固定卷名和回环端口，禁用导入、自动元数据和外部集成后启动候选。仅传 `-p` 更换项目名仍会复用固定卷。核对健康、登录、书库计数、原件 SHA-256 和已保存阅读位置，再更新选定实例。
+3. 先把副本恢复到独立空卷，显式更换三个固定卷名和回环端口，禁用导入、自动元数据和外部集成后启动候选。使用仓库根目录的 Compose 时，仅传 `-p` 更换项目名仍会复用固定卷。使用独立镜像示例时，请复制部署目录后更换副本的实例标识，创建后核对挂载的实际卷名。核对健康、登录、书库计数、原件 SHA-256 和已保存阅读位置，再更新选定实例。
 4. 保留前次可用的镜像和已校验冷备。如果候选迁移了数据，使用与旧版兼容的备份卷回退。原运行卷保留以便核对。
 
-Compose 停止服务后，可冷拷贝原数据目录：
+核对当前 Compose 实例的实际挂载。命名卷显示完整卷名，绑定挂载的卷名列为空。
 
 ```bash
+docker inspect --format '{{range .Mounts}}{{println .Destination .Name}}{{end}}' "$(docker compose ps -aq iread)"
+```
+
+以下命令会停服并冷拷贝三个数据目录。选择维护窗口后执行。
+
+```bash
+set -eu
+umask 077
+backup=$(mktemp -d "$HOME/iread-cold.XXXXXXXX")
 docker compose stop iread
-backup="backups/$(date +%Y%m%d-%H%M%S)"
-mkdir -p -m 700 "$backup"
 docker compose cp iread:/data/db "$backup/db"
 docker compose cp iread:/data/books "$backup/books"
-# 从 0027 之前的版本升级且存在该目录时执行下一行
-docker compose cp iread:/data/cache/covers "$backup/covers"
+docker compose cp iread:/data/cache "$backup/cache"
+(
+  cd "$backup"
+  find db books cache -type f -exec sha256sum {} + > SHA256SUMS
+  sha256sum --check --quiet SHA256SUMS
+)
+printf '冷备位置 %s\n' "$backup"
 ```
+
+示例需要 GNU Coreutils 和足够空间，停止后不会自动重启。若只做冷备，核验后用 `docker compose start iread` 恢复当前实例。若升级独立镜像实例，在完成副本验证后再修改原部署目录里的版本并执行 `docker compose up -d --pull always --wait`。回退时使用旧镜像、原配置和旧卷或完整冷备。切换后若已有新增数据，先另行保存再评估差异。不要执行删除卷的 Compose 命令。
+
+<details>
+<summary>数据库版本与升级核对项</summary>
+
+迁移 0016 为选段和章节书摘建立共享创建序号。历史记录沿用原先相对顺序，无法还原缺失的创建时间。0017 保存文档进度，0018 保存内容隐私策略和联网权限记录，0019 保存设备授权摘要。0020 创建 FTS5 全文索引表，0021 添加书籍标签，0022 添加回收站，0023 增加设备权限范围及 KOReader 进度，0024 记录思源授权，0025 保存单书进度重置快照，0026 保存动态书架筛选条件，0027 保存选定外部封面的两种 JPEG。0028 新增书签分类，0029 扩展原件类型，0030 持久化扫描记录，0031 增加独立 Kobo 同步凭据、增量配送记录和阅读状态。请核对原有进度、手动和自然完成记录，使用一份测试图书验证重置和撤销。请先完成冷备并在副本上核对书摘数、带笔记的摘录和跨页查询。旧版本回滚使用对应版本的完整冷备。
+
+</details>
 
 ## 全文搜索
 

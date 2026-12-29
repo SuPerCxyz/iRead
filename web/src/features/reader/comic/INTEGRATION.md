@@ -1,5 +1,7 @@
 # 漫画阅读引擎集成说明
 
+[文档中心](../../../../../docs/README.md) · [后端阅读协议](../../../../../server/README.md#阅读器数据与原件) · [可重排引擎](../epub/INTEGRATION.md)
+
 入口：`web/src/features/reader/comic/index.ts` 的 `createComicReaderEngine(options?)`。
 实现共享 `ReaderEngine` 接口，不依赖 Shell 内部状态；`format` 在 `mount` 后取真实 manifest 的 `cbz`/`cbr`。
 
@@ -74,3 +76,8 @@
 并按 `data-background` 给根节点映射应用主题色。连续模式的 `.iread-comic-reader__viewport`
 **不要**用 `justify-content:center` 居中超高内容（会把顶部推到负坐标，导致无法滚到第 1 页），
 用 `justify-content:flex-start`；单/双页可以居中。
+
+
+## 定向验证
+
+在 `web` 下运行 `node tests/reader-comic.e2e.mjs`，脚本使用临时数据和隔离端口。检查 CBZ 与 CBR 的原件页序、方向、远跳及退出后画布释放。另用[阅读工具脚本](../../../../../docs/verification.md#定向复验)复验条漫和裁切。切换裁边、旋转、离线重开时，以原图的同一个标记点为准，避免只比较滚动条位置。资源预算和 solid 压缩限制见[容器资源](../../../../../docs/deployment.md#容器资源)。

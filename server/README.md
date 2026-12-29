@@ -1,8 +1,18 @@
 # iRead Server
 
+[项目首页](../README.md) · [贡献指南](../CONTRIBUTING.md) · [使用与运维](../docs/README.md)
+
+| 任务 | 接口与实现 |
+| --- | --- |
+| 启动、诊断 | [配置](#配置) · [健康检查](#健康检查) · [存储目录](#sqlite-与原件) |
+| 管理员与身份 | [认证及 CSRF](#认证会话与-csrf) · [OIDC](../docs/deployment.md#oidc-登录) |
+| 导入书籍 | [上传和任务](#上传书库与后台任务) · [目录导入](#目录导入与文档进度) |
+| 对接阅读器 | [原件和位置](#阅读器数据与原件) · [可重排格式](#可重排阅读与偏好) · [书签和章节](#书签与章节) |
+| 管理数据 | [设备及隐私](#设备任务与内容隐私) · [备份与恢复](../docs/deployment.md#在线备份与隔离恢复) · [测试](#测试与契约) |
+
 Go 服务同源提供 Web 静态资源、图书原件、阅读数据和 `/api/v1`。它使用 SQLite 保存单管理员账号、书库、进度与设置，由后台索引任务提取封面、漫画页和文档预览。
 
-开发需要 Go 1.26 及已构建的 `web/dist`。完整本地联调见[开发与贡献](../CONTRIBUTING.md)。容器入口、TLS、冷备与恢复见[部署指南](../docs/deployment.md)。开发直接运行时按需传入环境变量，使用 Compose 时从 `.env.example` 复制模板并填写 `.env`。
+开发需要 Go 1.26 及已构建的 `web/dist`。完整本地联调见[开发与贡献](../CONTRIBUTING.md)。容器入口、TLS、冷备与恢复见[部署指南](../docs/deployment.md)。开发直接运行时按需传入环境变量，使用仓库根目录的 Compose 时从 `.env.example` 复制模板并填写 `.env`。若直接部署镜像，请使用[独立安装入口](../README.md#快速开始)。
 
 ## 配置
 
@@ -264,12 +274,34 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 - `GET /api/v1/backups` 返回任务状态、进度、孤立数及已发布的备份摘要。`POST /api/v1/backups` 以 `{operation:"create"}` 创建，`{operation:"verify"|"restore",id}` 校验或恢复既有备份至独立新目录，202 仅表示任务启动，轮询至 running 为 false 后检查 success。`GET /api/v1/backups/{id}/manifest` 导出清单。启用需要独立可写目录 `IREAD_BACKUP_DIR`。
 - `GET /api/v1/devices` 返回设备列表，`POST /api/v1/devices` 接收 `{name,kind?,bookId?}`，成功 201 返回 `{id,name,kind,createdAt,password,bookId?,expiresAt?}`，密码仅在此时可见。`DELETE /api/v1/devices/{id}` 撤销并返回 204。管理接口要求真实登录会话。OPDS 设备以独立 HTTP Basic 凭据请求 `GET /opds` 和 `GET /opds/books/{id}`，按 Atom 获取分页目录和授权原件；全局内容离线或单书隐私优先。设备凭据不能调用管理员 API。
 
+## 阅读与设备接口补充
+
+### 可重排阅读与偏好
+
+- 书库列表、详情、筛选和原件接口使用真实 `format`，新增 `mobi`、`azw3`、`fb2`、`fb2.zip`。原件上限 64 MiB，按实际文件签名、内容及解压预算校验。超大意图返回 413，格式错误、加密、解析超限分别可返回 422 和 `corrupt_container`、`encrypted_archive`、`archive_uncompressed_limit`。
+- 新增四种格式的清单、可读资源、进度、选区、章节笔记、书签和设置沿用 EPUB 协议。清单及阅读位置 `format=epub`，`fileVersion` 仍为原件 SHA-256，章节资源以白名单 XHTML 和本地图片返回。无整本转码的 EPUB 副本。
+- `pdf.layoutMode` 和 PDF 定位器的 `view.layoutMode` 新增 `double`（从第 1 页配对）及 `book`（单独封面）。`comic.mode` 及漫画定位器增加 `webtoon`。布尔偏好 `comic.trimMargins` 默认关闭，切换版式仍保留原件页码。
+
+### 书签与章节
+
+- 书签 DTO 增加 `category`，默认空字符串。管理员 `POST /api/v1/books/{bookId}/bookmarks/batch` 接收 `{items:[{bookmarkId,revision}],action,label?,category?}`。revision 为十进制字符串，同一本书每批 1–200 项。edit 支持单条改名（1–200 字符）及单条或批量改分类（最多 60 字符，空串清除）。delete 不带编辑字段。成功返回 `{count}`，任一修订失效返回 409，整批回滚。
+- `GET /api/v1/books/{bookId}/chapter-favorites?view=all` 返回当前版本的 `{fileVersion,items}`，含未收藏但有笔记的完整章节条目。保留不带参数的轻量收藏列表。
+- 同路径 PUT 可用 `expected:{id,saved,note}` 与 `desired:{saved,note}` 代替顶层 saved，保留原格式的路径、定位和文件版本。0 表示预期不存在。事务比较后覆盖收藏和笔记，空笔记且未收藏时删除。冲突分别为 `409 annotation_conflict` 或 `409 file_version_conflict`，重新读取后显式选择。
+
+### 扫描和设备
+
+- `GET /api/v1/imports` 新增 `unchanged`，为 duplicates 中按文件身份直接跳过的数量。文件身份摘要和图书关联跨进程保留，移除源文件不会删除原件。
+- 管理员 `POST /api/v1/devices/{id}/exchange` 接收 `{bookId,document,action:"preview"}`，返回 `{token,localPage,remotePage,pageCount,canPull,canPush,reason}`。显式选择 pull 或 push 时携带相同上下文与 token，分页图书按 1 起算，不能映射时拒绝。版本、撤销、隐私或任一进度已变不得继续，重新获取预览。
+- `POST /api/v1/devices` 支持 `kind:"kobo-sync"`。创建响应额外返回一次性显示的完整 endpoint，含凭据，禁止日志记录。该端点下 GET `/v1/initialization` 和 `/v1/library/sync` 支持同步初始化与分批目录，使用 `X-Kobo-SyncToken`，有余项时 `X-Kobo-Sync: continue`。GET `/v1/library/{Ids}/metadata`、GET/PUT `/v1/library/{Ids}/state`、登记的原件和封面链接仅对已授权非私密 EPUB 开放。Kobo 定位独立保存。管理员 DELETE 设备后凭据失效，备份和恢复不带设备及关联状态。既有 kind=kobo 的一次性浏览器单书领取保留。
+
+## 服务运行
+
 ### 健康检查
 
 - `GET /healthz`：`200 {"status":"ok","version":"..."}`；失败 `503 {"status":"unavailable"}`。
 - `GET /api/v1/health`：`200 {"data":{"status":"ok","version":"..."}}`；失败 `503` 错误包络，`code=storage_unavailable`。
 
-两者都会真实检查 SQLite（连接、迁移表与所有已迁移必需表——含阶段2书库/任务表和阶段3–6阅读器表的可读性）、`IREAD_WEB_DIR/index.html` 存在且非空、三个存储目录可写，不以进程存在代替。响应不输出路径或敏感配置；数据库错误只作为 `storage_unavailable` 返回，不在响应体暴露 SQL、表结构或磁盘路径。
+两者都会真实检查 SQLite（连接、迁移表与所有已迁移必需表——包括书库、任务和阅读器存储表）、`IREAD_WEB_DIR/index.html` 存在且非空、三个存储目录可写，不以进程存在代替。响应不输出路径或敏感配置；数据库错误只作为 `storage_unavailable` 返回，不在响应体暴露 SQL、表结构或磁盘路径。
 
 ### 静态与 SPA
 
@@ -301,23 +333,3 @@ go test ./... -count=1
 
 - [接口与数据契约](../openspec/changes/build-iread-pwa/contracts.md)
 - [格式、设备和验收记录](../docs/verification.md)
-
-## 阅读与设备接口补充（阶段 56–61）
-
-### 可重排阅读与偏好
-
-- 书库列表、详情、筛选和原件接口使用真实 `format`，新增 `mobi`、`azw3`、`fb2`、`fb2.zip`。原件上限 64 MiB，按实际文件签名、内容及解压预算校验。超大意图返回 413，格式错误、加密、解析超限分别可返回 422 和 `corrupt_container`、`encrypted_archive`、`archive_uncompressed_limit`。
-- 新增四种格式的清单、可读资源、进度、选区、章节笔记、书签和设置沿用 EPUB 协议。清单及阅读位置 `format=epub`，`fileVersion` 仍为原件 SHA-256，章节资源以白名单 XHTML 和本地图片返回。无整本转码的 EPUB 副本。
-- `pdf.layoutMode` 和 PDF 定位器的 `view.layoutMode` 新增 `double`（从第 1 页配对）及 `book`（单独封面）。`comic.mode` 及漫画定位器增加 `webtoon`。布尔偏好 `comic.trimMargins` 默认关闭，切换版式仍保留原件页码。
-
-### 书签与章节
-
-- 书签 DTO 增加 `category`，默认空字符串。管理员 `POST /api/v1/books/{bookId}/bookmarks/batch` 接收 `{items:[{bookmarkId,revision}],action,label?,category?}`。revision 为十进制字符串，同一本书每批 1–200 项。edit 支持单条改名（1–200 字符）及单条或批量改分类（最多 60 字符，空串清除）。delete 不带编辑字段。成功返回 `{count}`，任一修订失效返回 409，整批回滚。
-- `GET /api/v1/books/{bookId}/chapter-favorites?view=all` 返回当前版本的 `{fileVersion,items}`，含未收藏但有笔记的完整章节条目。保留不带参数的轻量收藏列表。
-- 同路径 PUT 可用 `expected:{id,saved,note}` 与 `desired:{saved,note}` 代替顶层 saved，保留原格式的路径、定位和文件版本。0 表示预期不存在。事务比较后覆盖收藏和笔记，空笔记且未收藏时删除。冲突分别为 `409 annotation_conflict` 或 `409 file_version_conflict`，重新读取后显式选择。
-
-### 扫描和设备
-
-- `GET /api/v1/imports` 新增 `unchanged`，为 duplicates 中按文件身份直接跳过的数量。文件身份摘要和图书关联跨进程保留，移除源文件不会删除原件。
-- 管理员 `POST /api/v1/devices/{id}/exchange` 接收 `{bookId,document,action:"preview"}`，返回 `{token,localPage,remotePage,pageCount,canPull,canPush,reason}`。显式选择 pull 或 push 时携带相同上下文与 token，分页图书按 1 起算，不能映射时拒绝。版本、撤销、隐私或任一进度已变不得继续，重新获取预览。
-- `POST /api/v1/devices` 支持 `kind:"kobo-sync"`。创建响应额外返回一次性显示的完整 endpoint，含凭据，禁止日志记录。该端点下 GET `/v1/initialization` 和 `/v1/library/sync` 支持同步初始化与分批目录，使用 `X-Kobo-SyncToken`，有余项时 `X-Kobo-Sync: continue`。GET `/v1/library/{Ids}/metadata`、GET/PUT `/v1/library/{Ids}/state`、登记的原件和封面链接仅对已授权非私密 EPUB 开放。Kobo 定位独立保存。管理员 DELETE 设备后凭据失效，备份和恢复不带设备及关联状态。既有 kind=kobo 的一次性浏览器单书领取保留。

@@ -1,0 +1,30 @@
+# 首次部署请下载到空目录，保存为 compose.yaml。使用同目录的 .env 配置。
+name: iread-${IREAD_INSTANCE:?请先在 .env 中设置实例标识}
+services:
+  iread:
+    image: ghcr.io/supercxyz/iread:${IREAD_VERSION:-dev-latest}
+    restart: unless-stopped
+    cpus: "${IREAD_CPUS:-2.0}"
+    mem_limit: "${IREAD_MEMORY_LIMIT:-2g}"
+    pids_limit: ${IREAD_PIDS_LIMIT:-512}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:${IREAD_HOST_PORT:-8080}:8080"
+    env_file:
+      - .env
+    environment:
+      IREAD_ENV: production
+      IREAD_DEV_NO_AUTH: "0"
+      IREAD_PUBLIC_ORIGIN: ${IREAD_PUBLIC_ORIGIN:-http://127.0.0.1:8080}
+      IREAD_SETUP_TOKEN: ${IREAD_SETUP_TOKEN:?请先在 .env 中生成安装令牌}
+    volumes:
+      - iread-books:/data/books
+      - iread-db:/data/db
+      - iread-cache:/data/cache
+
+volumes:
+  iread-books:
+  iread-db:
+  iread-cache:

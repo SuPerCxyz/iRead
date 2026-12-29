@@ -1,88 +1,92 @@
-# iRead
+<p align="center">
+  <img src="web/public/pwa-192x192.png" width="88" alt="iRead 书本图标">
+</p>
 
-iRead 是面向单管理员的自托管阅读库。一个容器提供书库、浏览器阅读器和可安装的 PWA，书籍原件和 SQLite 数据保存在本机。
+<h1 align="center">iRead</h1>
+
+<p align="center"><strong>把书留在自己的服务器上，在浏览器里接着读。</strong></p>
+
+<p align="center">
+  <a href="https://github.com/SuPerCxyz/iRead/actions/workflows/containers.yml"><img alt="容器构建" src="https://github.com/SuPerCxyz/iRead/actions/workflows/containers.yml/badge.svg?branch=master"></a>
+  <a href="https://github.com/SuPerCxyz/iRead/pkgs/container/iread"><img alt="GHCR 镜像" src="https://img.shields.io/badge/GHCR-iread-2563eb?logo=docker&logoColor=white"></a>
+  <a href="docs/deployment.md#镜像标签"><img alt="Linux amd64" src="https://img.shields.io/badge/Linux-amd64-475569?logo=linux&logoColor=white"></a>
+</p>
+
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#支持的格式">支持的格式</a> ·
+  <a href="docs/reading.md">阅读指南</a> ·
+  <a href="docs/deployment.md">部署与升级</a> ·
+  <a href="docs/README.md">文档中心</a>
+</p>
+
+iRead 是面向个人的自托管书库。一个容器提供书库、阅读器和可安装的 PWA。使用同一个管理员账号，就能在电脑和手机之间同步进度、书签与笔记。原件和 SQLite 数据由你保管。
+
+![iRead 桌面书库，左侧按主题分架，右侧展示图书封面、作者和收藏状态](docs/images/library.jpg)
+
+## 读书时可以做什么
+
+- **整理藏书**　上传文件，或挂载只读目录增量导入。用标签、书架和系列找书，保存常用筛选，检查缺卷与重号。
+- **从上次的位置继续**　大 PDF 按字节范围请求，漫画逐页加载。切换设备时恢复上一次保存的位置，遇到进度冲突可自行选择。
+- **带着书出门**　联网时主动下载整本，断网仍能阅读和做笔记。回来后在「已下载」同步、检查或修复本机副本。
+- **找回读过的段落**　手动建立本地全文索引，跳到命中章节、页面或原文行。书摘可按选文和笔记检索，也可导出 Markdown。
+
+![阅读器打开原创样书《潮汐来信》，左侧为章节目录，正文使用暖色主题并保存了一处高亮](docs/images/reader.jpg)
+
+<sub>两张截图均来自隔离实例。封面和正文为演示创作，首次部署时书库为空。</sub>
 
 ## 快速开始
 
-准备 Docker Engine 和 Docker Compose v2。首次部署时创建私有环境文件，升级时保留原有配置。
+在 **Linux amd64** 主机上准备 Docker Engine、Compose v2 或更高版本、curl 和 OpenSSL。下面的首次安装命令使用[预构建镜像](docs/compose.image.yaml)，只监听本机地址，默认使用 8080 端口。已有实例请直接看[备份与升级](docs/deployment.md#备份升级和恢复)。
 
 ```bash
-umask 077
-test -e .env || cp .env.example .env
-openssl rand -base64 32
+mkdir -m 700 iread && (
+  set -eu
+  cd iread
+  umask 077
+  curl -fsSL https://raw.githubusercontent.com/SuPerCxyz/iRead/master/docs/compose.image.yaml -o compose.yaml
+  openssl rand -hex 8 | sed 's/^/IREAD_INSTANCE=/' > .env
+  openssl rand -hex 32 | sed 's/^/IREAD_SETUP_TOKEN=/' >> .env
+  docker compose up -d --pull always --wait
+  curl -fsS http://127.0.0.1:8080/api/v1/health
+)
 ```
 
-编辑 `.env`，设置 `IREAD_ENV=production`、填写刚生成的 `IREAD_SETUP_TOKEN`，并将 `IREAD_PUBLIC_ORIGIN` 设为浏览器访问地址。本机默认地址是 `http://127.0.0.1:8080`。通过域名访问时，填写外部 HTTPS 地址。
+1. 服务健康后，在同一台主机打开 [iRead](http://127.0.0.1:8080)。
+2. 通过受信任的本地编辑器打开 `iread/.env`，将 `IREAD_SETUP_TOKEN` 的值填入安装页面，设置管理员密码。以后用密码登录。
+3. 点击「上传图书」，整理完成后打开第一本书。后续管理命令在 `iread` 目录执行。
 
-```bash
-docker compose up -d --build --wait
-curl -fsS http://127.0.0.1:8080/api/v1/health
-```
+每次安装生成独立实例标识和三个持久卷。**保留原来的 `.env`**，更换 `IREAD_INSTANCE` 会指向另一组卷。若安装目录已存在，命令会停止。
 
-打开页面，输入安装令牌并设置管理员密码。默认端口只绑定本机回环。远程访问使用 HTTPS 反向代理。已有发行镜像也可配合 Compose 使用。[部署、升级与恢复](docs/deployment.md)
+**在服务器或 NAS 上安装？** 默认端口仅限宿主机访问。要在其他设备上使用，请先配置 [HTTPS 与反向代理](docs/deployment.md#https-与-caddy)，再用实际域名完成初始化。安装令牌和 `.env` 请勿分享。
 
-## 阅读与文件
+**选择版本**　示例跟随 `dev-latest`，本页介绍的是当前主分支能力。`latest` 跟随正式版，已发布的 `v0.1.0` 早于下述新增格式和设备同步功能。需要固定版本时在 `.env` 中设置 `IREAD_VERSION`，可选已发布的稳定标签或北京时间分钟标签。参见[版本与升级策略](docs/deployment.md#镜像标签)。
 
-一般单个原件上限为 1 GiB。以下格式另有解析或预览限制。上传后可在任务中心查看索引和转换结果。
+## 支持的格式
 
-| 格式 | 使用方式 |
+| 格式 | 阅读方式 | 整本离线 | 主要限制 |
+| --- | --- | :---: | --- |
+| EPUB | 可重排排版、主题、字体、目录、选文高亮 | 支持 | 不支持固定版式和 DRM |
+| MOBI、AZW3/KF8、FB2、FB2.ZIP | 服务端直接解析原件，浏览器按节读取 | 支持 | 无 DRM，单本最多 64 MiB，复杂版式可能简化 |
+| PDF | 跳页、搜索、缩放、连续或双页阅读 | 支持 | 加密文件仅保存原件，选文需要文字层 |
+| CBZ、CBR | 单双页、左右翻页、条漫与白边裁切 | 支持 | CBR 不支持加密、多卷及超过 64 MiB 的字典 |
+| TXT、Markdown | 按原文行续读，支持 Markdown 表格和代码 | 在线 | 预览上限 8 MiB，UTF-8 或带 BOM 的 UTF-16 |
+| DOC、DOCX、RTF、ODT | LibreOffice Writer 生成 PDF 预览 | 在线 | 转换输入最多 64 MiB，输出最多 128 MiB，依赖 Linux 隔离 |
+
+一般原件上传上限为 1 GiB。离线包占用浏览器存储，未同步的本地内容不会进入服务器备份。查看[格式边界](docs/deployment.md#可重排原件)与[离线使用方法](docs/reading.md#离线阅读)。
+
+## 数据与连接
+
+自动联网匹配书目信息默认关闭。启用后可能发送 ISBN、书名和作者。选区翻译会提交所选文字。可在设置中检查访问记录，或为单本书限制内容外联。[了解隐私与外部服务](docs/deployment.md#外部服务)
+
+阅读设备可使用独立的 OPDS 口令。KOReader 可在比对后双向同步 PDF 与漫画页码。Kobo 支持单书领取和实验性 EPUB 书库同步。设备协议通过模拟客户端验证，实体固件兼容性仍需实测。[配置设备与撤销授权](docs/deployment.md#阅读设备)
+
+## 文档与贡献
+
+| 想做什么 | 从这里开始 |
 | --- | --- |
-| EPUB | 可重排阅读、目录、书签、续读、高亮与书摘、边距、主题和自定义字体。固定版式和 DRM 文件不在当前阅读范围。 |
-| MOBI、AZW3/KF8、FB2、FB2.ZIP | 直接读取无 DRM 原件，保留章节正文和常见插图。每本最多 64 MiB，服务器先解析全书，浏览器按章节读取。[格式边界](docs/deployment.md#可重排原件) |
-| PDF | 按需读取原件、跳页、搜索、目录、缩放和双页阅读。有文字层时可选择和高亮。加密 PDF 可保留原件，无法在线阅读。 |
-| CBZ、CBR | 逐页加载，支持单双页、连续布局、条漫、阅读方向和裁边。CBR 暂不支持加密、多卷或超过 64 MiB 的 RAR 字典。 |
-| TXT、Markdown | 预览原件上限 8 MiB，支持 UTF-8 或带 BOM 的 UTF-16。TXT 显示纯文本，Markdown 渲染标题、表格和代码。 |
-| DOC、DOCX、RTF、ODT | 用 LibreOffice Writer 生成在线 PDF 预览，转换输入限 64 MiB、输出限 128 MiB，要求 [Linux 隔离支持](docs/deployment.md#office-转换隔离)，可重试转换并下载原件。 |
-
-浏览器按需请求正文，优先显示首页或上次阅读的位置。TXT、Markdown 初次打开可能需要生成分行索引，Office 入库时先转换预览。在线预览按原件版本同步最近阅读的源行或页码，保留本机位置。
-
-没有可用原生目录时，可在「目录范围」中选择实际页、EPUB 逻辑页或原文行。范围在本机按书籍与阅读版本保存，点击预览中的「在正文打开」可跳转。书库可按书名、副标题、作者、ISBN、出版社、系列或原文件名检索，也可以按书架和阅读状态筛选。
-
-PDF 双页可选择让封面单独显示。漫画的条漫布局按宽度连续显示，白边裁切默认关闭，只改变显示区域。书签可重命名、分类和批量删除。
-
-EPUB、MOBI、AZW3、FB2、FB2.ZIP、PDF、CBZ、CBR 可主动下载整本离线书包。断网期间的书签、选段和章节笔记保留在浏览器，联网后可从「已下载」处理冲突。下载预算只统计已保存的正文资源，超额时暂停新下载。巡检可检查缺失和大小异常，批量清理会跳过有待同步修改的副本。
-
-浏览器需要信任当前来源，且由真实登录会话授权。普通局域网 HTTP 地址可在线浏览，远程 PWA 安装和离线阅读使用 HTTPS。[PWA 与验收边界](docs/verification.md)
-
-### 目录导入
-
-可以[挂载只读导入目录](docs/deployment.md#目录导入)，服务启动后和每 30 分钟递归扫描一次。导入复用上传校验与去重流程，保留源文件。重启后可跳过身份未变的文件。默认未启用。
-
-### 整理与阅读
-
-书库支持组合筛选、动态书架与批量操作。系列按卷号排列，可检查缺卷与重号，批量下载支持离线的卷册。
-
-相同文件按内容去重。标识符相同或书名和作者均相同的图书会提示可能的其他版本，阅读进度与笔记各自独立。整理数据可以按原件 SHA-256 迁移收藏和标签，先预览匹配结果，再按需合并。[迁移上限](docs/deployment.md#整理数据迁移)。书籍与完整数据库请使用备份恢复。
-
-「清空阅读位置」保留手动已读标记，「标为未读」同时停用手动标记。两项操作都保留历次完成记录、阅读时长、书签和笔记。保存新进度或改变手动完成状态前可撤销本次操作。
-
-### 笔记、任务和设备
-
-在「书摘」中按选文、笔记或章节检索，可筛选书籍标签。可导出 Markdown，或由支持文件选择的浏览器写入 Obsidian 仓库中选定的文件。设置中可查看任务进度和失败原因、重试或取消允许变更的任务，并撤销其他浏览器的登录会话。
-
-全文搜索需手动建立本地索引。可从结果跳转到 EPUB、MOBI、AZW3、FB2 和 FB2.ZIP 章节、TXT 或 Markdown 源行，以及含文字层的 PDF 或 Office 预览页。图片和扫描页暂无 OCR。[索引范围与升级](docs/deployment.md#全文搜索)
-
-回收站保留原件和阅读记录，可恢复。回收后从常规列表、检索和设备目录隐藏，管理员仍可通过原书链接访问。
-
-支持 [OPDS 1.2](https://specs.opds.io/opds-1.2) 的阅读器可使用独立设备口令访问 `/opds`。目录仅包含已就绪的非私密图书，下载返回原件。远程接入使用 HTTPS。[设备授权与撤销](docs/deployment.md#阅读设备)
-
-KOReader 可同步设备位置。核对原件和页数后，PDF 与漫画可在 iRead 和 KOReader 间双向同步页码。Kobo 可通过浏览器领取单本原件，或试用原生 EPUB 书库同步。原生协议已用模拟客户端验证，尚未验证实体设备。思源接入需要配置目标笔记本并单独授权。[思源配置](docs/deployment.md#思源笔记)
-
-## 隐私与数据
-
-自动匹配元数据默认关闭。若主动开启，EPUB、PDF、CBZ 和 CBR 的 ISBN、作者或书名（可能来自文件名）会发送到配置的服务，默认提供方为 Google Books 和 Open Library。MOBI、AZW3、FB2、FB2.ZIP、TXT、Markdown 和 Office 不参与自动匹配。升级时请检查现有环境变量是否显式开启。
-
-内容离线开关和单书隐私开关可阻止服务端访问外部元数据、封面、翻译及思源服务。登录与更新另行配置。可重排图书与有文字层的 PDF 可在选区中显式调用在线翻译，配置的翻译服务会收到所选文字和翻译方向。[第三方服务配置](docs/deployment.md#外部服务)
-
-可选的[备份与恢复](docs/deployment.md#在线备份与隔离恢复)需要单独挂载可写目录，恢复只创建独立副本。升级前请先[备份原件和数据库并在隔离卷验证恢复](docs/deployment.md#备份升级和恢复)。从旧版升级时请保留 `cache/covers` 以迁移已有外部封面。恢复后若 Office 预览缺失，在文档页点击「重新生成预览」。仅保存在浏览器中、尚未同步的位置和离线副本不包含在服务器备份中。
-
-## 版本与开发
-
-使用当前源码构建的本地镜像已验证 0015 至 0031 升级、四种新增格式和两档容器资源配置下的备份恢复。此次验证未发布镜像。[查看验证范围及镜像 ID](docs/verification.md#本地候选镜像)。
-
-GitHub 主分支构建发布到 `ghcr.io/supercxyz/iread` 的 `dev-latest` 和北京时间分钟标签 `YYYYMMDD-HHmm`，正式 Git 版本标签使用同名镜像和 `latest`。选定稳定版本标签便于重现部署。镜像的实际可用状态以工作流和容器注册表为准。[发布策略](docs/deployment.md#镜像标签)
-
-- [开发与贡献](CONTRIBUTING.md)
-- [后端接口、配置和数据边界](server/README.md)
-- [发布验证和已知边界](docs/verification.md)
-- [Foliate 来源、适配与 MIT 许可](web/src/vendor/foliate-js/VENDOR.md)
+| 导入图书、调整排版、整理书摘 | [阅读指南](docs/reading.md) |
+| 配置域名、OIDC、导入目录或备份 | [部署与恢复](docs/deployment.md) |
+| 排查登录、上传、预览或离线问题 | [常见问题](docs/troubleshooting.md) |
+| 核对浏览器、性能和测试条件 | [验证记录](docs/verification.md) |
+| 本地开发、接入接口或提交修改 | [贡献指南](CONTRIBUTING.md) · [后端接口](server/README.md) · [全部文档](docs/README.md) |
