@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -23,13 +24,29 @@ func (s *Store) BookTags(ctx context.Context, bookID string) ([]string, error) {
 }
 
 func (s *Store) BatchBooks(ctx context.Context, ids []string, action, tag string, at time.Time) (int, error) {
+	return s.BatchBooksInSeries(ctx, ids, action, tag, "", at)
+}
+
+var ErrSeriesConflict = errors.New("系列归属已变化")
+
+func (s *Store) BatchBooksInSeries(ctx context.Context, ids []string, action, tag, series string, at time.Time) (int, error) {
 	ids = dedupeIDs(ids)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	if err = ensureBooksExistTx(ctx, tx, ids); err != nil {
+	if series != "" {
+		for _, id := range ids {
+			var valid bool
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM book_metadata m JOIN active_books b ON b.id=m.book_id WHERE m.book_id=? AND trim(m.series)=?)`, id, series).Scan(&valid); err != nil {
+				return 0, err
+			}
+			if !valid {
+				return 0, ErrSeriesConflict
+			}
+		}
+	} else if err = ensureBooksExistTx(ctx, tx, ids); err != nil {
 		return 0, err
 	}
 	for _, id := range ids {

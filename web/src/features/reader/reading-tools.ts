@@ -20,12 +20,17 @@ export interface ReaderSelection {
   sectionTitles?: string[]
 }
 
+export const markColors = { yellow: "黄色", green: "绿色", blue: "蓝色", pink: "粉色" } as const
+export type MarkColor = keyof typeof markColors
+export const colorOptions = Object.keys(markColors) as MarkColor[]
+
 export interface ReaderAnnotation extends Omit<ReaderSelection, "left" | "top"> {
   id: number
   bookId: string
   bookTitle: string
   fileVersion: string
   available: boolean
+  color?: MarkColor
   highlighted: boolean
   saved: boolean
   note?: string
@@ -85,6 +90,7 @@ export function parseAnnotation(data: unknown): ReaderAnnotation {
   return {
     id: data.id, bookId: data.bookId, bookTitle: data.bookTitle,
     fileVersion: data.fileVersion, available: data.available, quote: data.quote,
+    color: colorOptions.find(color => data.color === color) ?? "yellow",
     highlighted: data.highlighted, saved: data.saved, rects,
     note: typeof data.note === "string" ? data.note : undefined,
     sectionTitles: Array.isArray(data.sectionTitles) && data.sectionTitles.every(title => typeof title === "string")
@@ -110,9 +116,12 @@ export const excerptKey = ["reader-excerpts"] as const
 export const readingEntriesKey = ["reader-reading-entries"] as const
 export const coverageKey = (bookId: string) => ["reader-coverage", bookId] as const
 
-export async function getAnnotations(bookId: string, before?: number, signal?: AbortSignal) {
+export async function getAnnotations(bookId: string, before?: number, signal?: AbortSignal, scope?: { page: number } | { spineIndex: number } | { id: number }) {
   const url = path(bookId, "annotations")
-  return parseAnnotationPage(await apiGet<unknown>(before ? `${url}?before=${before}` : url, signal))
+  const query = new URLSearchParams()
+  if (before) query.set("before", String(before))
+  if (scope) for (const [key, value] of Object.entries(scope)) query.set(key, String(value))
+  return parseAnnotationPage(await apiGet<unknown>(query.size ? `${url}?${query}` : url, signal))
 }
 
 export async function getExcerpts(bookId: string, before?: number, signal?: AbortSignal) {
@@ -123,9 +132,9 @@ export async function getExcerpts(bookId: string, before?: number, signal?: Abor
 }
 
 export async function setSelectionAnnotation(
-  bookId: string, fileVersion: string, input: Omit<ReaderSelection, "left" | "top">, field: AnnotationField, value: boolean,
+  bookId: string, fileVersion: string, input: Omit<ReaderSelection, "left" | "top">, field: AnnotationField, value: boolean, color?: MarkColor,
 ) {
-  return writeSelection(bookId, fileVersion, input, { field, value })
+  return writeSelection(bookId, fileVersion, input, { field, value, color })
 }
 
 export function setSelectionNote(bookId: string, fileVersion: string, input: ReaderSelection, note: string) {
@@ -134,7 +143,7 @@ export function setSelectionNote(bookId: string, fileVersion: string, input: Rea
 
 async function writeSelection(
   bookId: string, fileVersion: string, input: Omit<ReaderSelection, "left" | "top">,
-  change: { field: AnnotationField; value: boolean } | { note: string },
+  change: { field: AnnotationField; value: boolean; color?: MarkColor } | { note: string },
 ) {
   const data = await apiPut<unknown>(path(bookId, "annotations"), {
     fileVersion,
@@ -149,8 +158,8 @@ async function writeSelection(
   return data === null ? null : parseAnnotation(data)
 }
 
-export async function setAnnotationState(item: ReaderAnnotation, field: AnnotationField, value: boolean) {
-  const data = await apiPut<unknown>(path(item.bookId, `annotations/${item.id}`), { field, value })
+export async function setAnnotationState(item: ReaderAnnotation, field: AnnotationField, value: boolean, color?: MarkColor) {
+  const data = await apiPut<unknown>(path(item.bookId, `annotations/${item.id}`), { field, value, color })
   return data === null ? null : parseAnnotation(data)
 }
 
@@ -160,6 +169,9 @@ export async function setAnnotationNote(item: ReaderAnnotation, note: string) {
 }
 
 export function sameSelection(selection: ReaderSelection, item: ReaderAnnotation): boolean {
+  if (selection.location.locatorType === "comic-page" && item.location.locatorType === "comic-page") {
+    return selection.location.locatorPayload.page === item.location.locatorPayload.page
+  }
   if (selection.location.locatorType === "epub-cfi" && item.location.locatorType === "epub-cfi") {
     return selection.location.locatorPayload.cfi === item.location.locatorPayload.cfi
   }

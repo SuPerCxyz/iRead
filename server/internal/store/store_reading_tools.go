@@ -12,6 +12,7 @@ import (
 var ErrReadingFileVersion = errors.New("原件版本已变化")
 
 type ReadingAnnotation struct {
+	Color          string          `json:"color"`
 	ID             int64           `json:"id"`
 	BookID         string          `json:"bookId"`
 	BookTitle      string          `json:"bookTitle"`
@@ -30,12 +31,14 @@ type ReadingAnnotation struct {
 var ErrAnnotationConflict = errors.New("annotation conflict")
 
 type AnnotationState struct {
+	Color              string
 	ID                 int64
 	Highlighted, Saved bool
 	Note               string
 }
 
 type ReadingAnnotationChange struct {
+	Color             string
 	Expected, Desired *AnnotationState
 	Field             string
 	Value             bool
@@ -56,7 +59,7 @@ type AnnotationBook struct {
 
 const annotationProjection = `
 	SELECT a.id, a.book_id, b.display_title, a.file_version, a.file_version = f.sha256,
-		a.locator_type, a.locator_payload, a.rects, a.quote, a.highlighted, a.saved, a.note, a.section_titles
+		a.locator_type, a.locator_payload, a.rects, a.quote, a.highlighted, a.saved, a.note, a.section_titles, a.color
 	FROM reading_annotations a JOIN books b ON b.id = a.book_id
 	JOIN book_files f ON f.book_id = b.id`
 
@@ -64,7 +67,7 @@ func scanAnnotation(row rowScanner) (ReadingAnnotation, error) {
 	var item ReadingAnnotation
 	var locator, rects, titles string
 	err := row.Scan(&item.ID, &item.BookID, &item.BookTitle, &item.FileVersion, &item.Available,
-		&item.LocatorType, &locator, &rects, &item.Quote, &item.Highlighted, &item.Saved, &item.Note, &titles)
+		&item.LocatorType, &locator, &rects, &item.Quote, &item.Highlighted, &item.Saved, &item.Note, &titles, &item.Color)
 	if err == nil {
 		item.LocatorPayload, item.Rects = json.RawMessage(locator), json.RawMessage(rects)
 		err = json.Unmarshal([]byte(titles), &item.SectionTitles)
@@ -72,10 +75,30 @@ func scanAnnotation(row rowScanner) (ReadingAnnotation, error) {
 	return item, err
 }
 
-func (s *Store) ListReadingAnnotations(ctx context.Context, bookID string, savedOnly bool, before int64, limit int) ([]ReadingAnnotation, error) {
-	rows, err := s.db.QueryContext(ctx, annotationProjection+`
+type AnnotationFilter struct {
+	Page, ID   int64
+	SpineIndex *int64
+}
+
+func (s *Store) ListReadingAnnotations(ctx context.Context, bookID string, savedOnly bool, before int64, limit int, filter AnnotationFilter) ([]ReadingAnnotation, error) {
+	query := annotationProjection + `
 		WHERE NOT EXISTS(SELECT 1 FROM book_trash WHERE book_id=a.book_id) AND (? = '' OR a.book_id = ?) AND (? = 0 OR a.saved = 1) AND (? = 0 OR a.id < ?)
-		ORDER BY a.id DESC LIMIT ?`, bookID, bookID, savedOnly, before, before, limit)
+		`
+	args := []any{bookID, bookID, savedOnly, before, before}
+	switch {
+	case filter.ID > 0:
+		query += " AND a.id=?"
+		args = append(args, filter.ID)
+	case filter.SpineIndex != nil:
+		query += " AND a.file_version=f.sha256 AND a.locator_type='epub-cfi' AND json_extract(a.locator_payload,'$.spineIndex')=?"
+		args = append(args, *filter.SpineIndex)
+	case filter.Page > 0:
+		query += ` AND a.file_version=f.sha256 AND (
+ (a.locator_type='comic-page' AND json_extract(a.locator_payload,'$.page')=?) OR
+ (a.locator_type='pdf-page' AND EXISTS(SELECT 1 FROM json_each(a.rects) r WHERE json_extract(r.value,'$.page')=?)))`
+		args = append(args, filter.Page, filter.Page)
+	}
+	rows, err := s.db.QueryContext(ctx, query+" ORDER BY a.id DESC LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -134,10 +157,13 @@ func (s *Store) SetReadingAnnotation(ctx context.Context, bookID, version, key s
 		return nil, ErrReadingFileVersion
 	}
 	if change.Expected != nil {
-		var state AnnotationState
-		err := tx.QueryRowContext(ctx, "SELECT id,highlighted,saved,note FROM reading_annotations WHERE book_id=? AND file_version=? AND anchor_key=?", bookID, version, key).Scan(&state.ID, &state.Highlighted, &state.Saved, &state.Note)
+		state := AnnotationState{Color: "yellow"}
+		err := tx.QueryRowContext(ctx, "SELECT id,highlighted,saved,note,color FROM reading_annotations WHERE book_id=? AND file_version=? AND anchor_key=?", bookID, version, key).Scan(&state.ID, &state.Highlighted, &state.Saved, &state.Note, &state.Color)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
+		}
+		if change.Expected.Color == "" {
+			state.Color = ""
 		}
 		if state != *change.Expected {
 			return nil, ErrAnnotationConflict
@@ -187,7 +213,7 @@ func (s *Store) SetReadingAnnotationByID(ctx context.Context, bookID string, id 
 	if err != nil {
 		return nil, err
 	}
-	if change.addsState() && !item.Available {
+	if (change.addsState() || change.Color != "") && !item.Available {
 		return nil, ErrReadingFileVersion
 	}
 	return writeAnnotationState(ctx, tx, item, change)
@@ -196,10 +222,21 @@ func (s *Store) SetReadingAnnotationByID(ctx context.Context, bookID string, id 
 func writeAnnotationState(ctx context.Context, tx *sql.Tx, item ReadingAnnotation, change ReadingAnnotationChange) (*ReadingAnnotation, error) {
 	if d := change.Desired; d != nil {
 		item.Highlighted, item.Saved = d.Highlighted, d.Saved
+		change.Color = d.Color
 		// 使用显式笔记写入路径，以便在三个字段同时清空时正确删除。
 		change.Field, change.Note = "note", d.Note
 	}
+	if item.LocatorType == "comic-page" && (change.Field == "highlighted" || item.Highlighted || change.Field == "color") {
+		return nil, ErrReaderInvalidInput
+	}
+	if change.Color != "" {
+		item.Color = change.Color
+	}
 	switch change.Field {
+	case "color":
+		if !item.Highlighted {
+			return nil, ErrReaderInvalidInput
+		}
 	case "highlighted":
 		item.Highlighted = change.Value
 	case "saved":
@@ -220,8 +257,8 @@ func writeAnnotationState(ctx context.Context, tx *sql.Tx, item ReadingAnnotatio
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM reading_annotations WHERE id = ?`, item.ID)
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE reading_annotations SET highlighted = ?, saved = ?, note = ? WHERE id = ?`,
-			item.Highlighted, item.Saved, item.Note, item.ID)
+		_, err = tx.ExecContext(ctx, `UPDATE reading_annotations SET highlighted = ?, saved = ?, note = ?, color=? WHERE id = ?`,
+			item.Highlighted, item.Saved, item.Note, item.Color, item.ID)
 	}
 	if err != nil {
 		return nil, err

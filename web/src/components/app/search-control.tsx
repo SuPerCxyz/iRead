@@ -52,7 +52,13 @@ function SearchPopover({ label, trigger, open, onOpenChange, children, align = "
       <Popover.Trigger asChild>{trigger}</Popover.Trigger>
       <Popover.Portal>
         <Popover.Content className="iread-search-control__popover" aria-label={label} align={align}
-          sideOffset={6} collisionPadding={12} onKeyDown={onKeyDown} onOpenAutoFocus={(event) => {
+          sideOffset={6} collisionPadding={12} onKeyDown={onKeyDown}
+          onInteractOutside={event => {
+            // 更改搜索范围的按钮继续操作当前输入框，保留弹层与键盘焦点。
+            const control = event.target instanceof Element ? event.target.closest("[aria-controls]") : null
+            if (inputRef?.current?.id && control?.getAttribute("aria-controls") === inputRef.current.id) event.preventDefault()
+          }}
+          onOpenAutoFocus={(event) => {
             if (inputRef?.current) {
               event.preventDefault()
               inputRef.current.focus()

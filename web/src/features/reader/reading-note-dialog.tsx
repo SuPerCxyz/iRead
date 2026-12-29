@@ -1,3 +1,5 @@
+import { useReaderViewport } from "./use-reader-viewport"
+import { useDraftProtection } from "@/features/settings/use-draft-protection"
 import { useId, useRef, useState } from "react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -13,6 +15,8 @@ export function ReadingNoteDialog({ note, excerpt, clearOnly, onSave, onClose }:
   onClose: () => void
 }) {
   const id = useId()
+  const dialog = useRef<HTMLDivElement>(null)
+  useReaderViewport(dialog, true, true)
   const [draft, setDraft] = useState(note)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
@@ -21,8 +25,13 @@ export function ReadingNoteDialog({ note, excerpt, clearOnly, onSave, onClose }:
   const maxBytes = 8_192
   const tooLong = new TextEncoder().encode(draft).length > maxBytes
 
+  const dirty = draft !== note
+  const close = () => {
+    if (!saving.current && (!dirty || window.confirm("放弃这次笔记修改？"))) onClose()
+  }
+  useDraftProtection(dirty)
   const save = async (value: string) => {
-    if (saving.current) return
+    if (saving.current || (!clearOnly && note && !value.trim() && !window.confirm("清空已保存的笔记？"))) return
     saving.current = true
     setBusy(true)
     setError(null)
@@ -38,8 +47,8 @@ export function ReadingNoteDialog({ note, excerpt, clearOnly, onSave, onClose }:
   }
 
   return (
-    <Dialog open onOpenChange={open => { if (!open && !saving.current) onClose() }}>
-      <DialogContent className="iread-reading-note" onOpenAutoFocus={event => {
+    <Dialog open onOpenChange={open => { if (!open) close() }}>
+      <DialogContent ref={dialog} className="iread-reading-note" onOpenAutoFocus={event => {
         restoreFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
         if (!clearOnly) return
         event.preventDefault()
@@ -71,7 +80,7 @@ export function ReadingNoteDialog({ note, excerpt, clearOnly, onSave, onClose }:
             fallback: "未能保存笔记，请重试。",
           })}</AlertDescription></Alert> : null}
           <DialogFooter>
-            <Button id={`${id}-cancel`} type="button" variant="outline" disabled={busy} onClick={onClose}>取消</Button>
+            <Button id={`${id}-cancel`} type="button" variant="outline" disabled={busy} onClick={close}>取消</Button>
             {note && !clearOnly ? <Button type="button" variant="ghost" disabled={busy} onClick={() => void save("")}>清空笔记</Button> : null}
             <Button type="submit" disabled={busy || tooLong || !clearOnly && (draft === note || !draft.trim() && !note)}>
               {busy ? "正在保存…" : clearOnly ? "清空笔记" : "保存笔记"}

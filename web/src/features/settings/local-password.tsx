@@ -1,3 +1,4 @@
+import { useDraftProtection } from "./use-draft-protection"
 import { useRef, useState, type FormEvent } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -21,6 +22,8 @@ export function LocalPassword() {
   const submitting = useRef(false)
   const trigger = useRef<HTMLButtonElement>(null)
 
+  const [dirty, setDirty] = useState(false)
+  useDraftProtection(dirty && !notice && editing && status?.passwordConfigured === false)
   if (notice) return <p role="status">{notice}</p>
   if (status?.passwordConfigured !== false) return null
 
@@ -66,7 +69,7 @@ export function LocalPassword() {
     <p>当前账号尚未设置本地密码。补设后可在 OIDC 暂时不可用时登录。这项操作只能执行一次，请妥善保管密码。</p>
     {!editing ? <Button type="button" ref={trigger} variant="outline" disabled={busy}
       onClick={() => setEditing(true)}>设置本地密码</Button> :
-      <form className="iread-settings-section" aria-busy={pending} noValidate onSubmit={event => void submit(event)}>
+      <form onInput={() => setDirty(!!(password.current?.value || confirmation.current?.value))} className="iread-settings-section" aria-busy={pending} noValidate onSubmit={event => void submit(event)}>
         <Field data-invalid={error?.field === "password" || undefined}>
           <FieldLabel htmlFor="local-password">本地密码</FieldLabel>
           <Input ref={password} id="local-password" type="password" autoComplete="new-password" autoFocus
@@ -84,6 +87,8 @@ export function LocalPassword() {
         <div className="iread-offline-actions">
           <Button type="submit" disabled={busy || pending}>{pending ? "正在保存…" : "保存本地密码"}</Button>
           <Button type="button" variant="outline" disabled={pending} onClick={() => {
+            if (dirty && !window.confirm("放弃本次输入的密码？")) return
+            setDirty(false)
             setEditing(false)
             setError(null)
             requestAnimationFrame(() => trigger.current?.focus())

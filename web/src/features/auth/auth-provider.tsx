@@ -21,6 +21,7 @@ import {
   revokeOfflineAccess,
 } from "@/features/offline/access"
 
+import { confirmDraftExit } from "@/features/settings/use-draft-protection"
 import { getAuthStatus, loginAdmin, logoutAdmin, setupAdmin } from "./api"
 import {
   AuthContext,
@@ -265,6 +266,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
 
   const logout = useCallback(async (): Promise<void> => {
+    if (!confirmDraftExit()) return
     loggingOutRef.current = true
     revokeOfflineAccess()
     // 开发模式没有登录会话：只清理可重建的本机缓存，不调用 logout 接口，

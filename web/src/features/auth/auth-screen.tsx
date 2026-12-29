@@ -319,6 +319,12 @@ export function AuthScreen({
           }}>{busy ? "正在检查" : "重新检查登录状态"}</Button>
         )}
 
+        {(oidcCallbackFailed || error?.summary) && !blocked && (
+          <Button type="button" variant="outline" disabled={busy} onClick={() => {
+            setOIDCPending(true)
+            void onRetry().finally(() => setOIDCPending(false))
+          }}>重新检查登录状态</Button>
+        )}
         {showPassword ? <form
           className="iread-auth__form"
           noValidate
@@ -448,6 +454,7 @@ export function AuthScreen({
           </Button>
         </form> : null}
 
+        {oidcAvailable && showPassword && <p className="iread-auth-divider">其他登录方式</p>}
         {oidcAvailable ? (
           <Button
             className="iread-auth__submit"
@@ -461,6 +468,9 @@ export function AuthScreen({
           </Button>
         ) : null}
 
+        {isSetup && !blocked && <p className="iread-auth-security">
+          {oidcAvailable ? "请确认身份提供方中的当前账号属于你。首次登录后，该账号将管理整个书库。" : "仅在可信设备上完成初始化。请勿向他人发送管理员密码或初始化令牌。"}
+        </p>}
         {!blocked && <p className="iread-auth__meta">
           {!showPassword
             ? "登录后，可在「设置 → 账号与登录」中补设本地密码。"

@@ -76,35 +76,6 @@ func (s *Store) PatchPersonalBookReview(ctx context.Context, bookID string, patc
 	return PersonalBookReview{Rating: int64Ptr(rating), Review: stringPtr(review)}, err
 }
 
-type ReadingLogCursor struct {
-	EndedAt   time.Time
-	SessionID string
-}
-
-func (s *Store) ListBookReadingLog(ctx context.Context, bookID string, after *ReadingLogCursor, limit int) ([]ReadingSession, error) {
-	query := `SELECT ` + readingSessionColumns + ` FROM reading_sessions WHERE book_id = ?`
-	args := []any{bookID}
-	if after != nil {
-		query += ` AND (ended_at, session_id) < (?, ?)`
-		args = append(args, formatStoreTime(after.EndedAt), after.SessionID)
-	}
-	query += ` ORDER BY ended_at DESC, session_id DESC LIMIT ?`
-	rows, err := s.db.QueryContext(ctx, query, append(args, limit)...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	sessions := make([]ReadingSession, 0, limit)
-	for rows.Next() {
-		session, err := scanReadingSession(rows)
-		if err != nil {
-			return nil, err
-		}
-		sessions = append(sessions, session)
-	}
-	return sessions, rows.Err()
-}
-
 type RelatedBook struct {
 	BookID          string
 	Title           string

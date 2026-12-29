@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 
 import { Button } from "@/components/ui/button"
-import { annotationKey, excerptKey, readingEntriesKey, type ReaderAnnotation } from "@/features/reader/reading-tools"
+import { markColors, annotationKey, excerptKey, readingEntriesKey, type ReaderAnnotation } from "@/features/reader/reading-tools"
 import { chapterFavoritesKey, type ChapterRecord } from "@/features/reader/reading-entries"
 import { readerQueryKeys } from "@/features/reader/shell/query-keys"
 
@@ -17,7 +17,7 @@ function chapterDescription(item: ChapterRecord | null) {
 
 function describe(item: ReaderAnnotation | null) {
   if (!item) return "不存在"
-  return [item.highlighted && "高亮", item.saved && "收藏", item.note].filter(Boolean).join(" · ") || "已移除"
+  return [item.highlighted && markColors[item.color ?? "yellow"] + "高亮", item.saved && "收藏", item.note].filter(Boolean).join(" · ") || "已移除"
 }
 
 export function ToolSync({ pack, connected }: { pack: OfflineBook; connected: boolean }) {

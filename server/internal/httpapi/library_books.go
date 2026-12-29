@@ -408,6 +408,10 @@ func (h *LibraryHandlers) downloadBook(w http.ResponseWriter, r *http.Request, b
 		h.writeServiceError(w, r, apiErr)
 		return
 	}
+	serveOriginal(w, r, original)
+}
+
+func serveOriginal(w http.ResponseWriter, r *http.Request, original *library.OriginalFile) {
 	defer original.File.Close()
 
 	w.Header().Set("Content-Type", original.MediaType)

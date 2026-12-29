@@ -31,6 +31,7 @@ func (h *LibraryHandlers) batchBooks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
+		Series *string  `json:"series"`
 		IDs    []string `json:"bookIds"`
 		Action string   `json:"action"`
 		Tag    string   `json:"tag"`
@@ -44,8 +45,18 @@ func (h *LibraryHandlers) batchBooks(w http.ResponseWriter, r *http.Request) {
 		writeLibraryError(w, r, 400, "invalid_request", "请选择 1–1000 本书，标签长度为 1–60 字", nil)
 		return
 	}
-	n, err := h.store.BatchBooks(r.Context(), input.IDs, input.Action, input.Tag, h.now())
+	series := ""
+	if input.Series != nil {
+		series = strings.TrimSpace(*input.Series)
+		if !isValidSeriesName(series) {
+			writeLibraryError(w, r, 400, "invalid_request", "系列名称无效", nil)
+			return
+		}
+	}
+	n, err := h.store.BatchBooksInSeries(r.Context(), input.IDs, input.Action, input.Tag, series, h.now())
 	switch {
+	case errors.Is(err, store.ErrSeriesConflict):
+		writeLibraryError(w, r, 409, "series_conflict", "系列中的图书已变化，未修改任何记录。请刷新后重新选择。", nil)
 	case errors.Is(err, store.ErrReaderInvalidInput):
 		writeLibraryError(w, r, 400, "invalid_request", "批量操作无效", nil)
 	case errors.Is(err, store.ErrBookNotFound):

@@ -10,6 +10,7 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
 
+import { isDownloadedLibrary } from "@/features/offline/routes"
 import { METADATA_SOURCES_PATH, normalizePathname } from "@/lib/path"
 
 interface Crumb {
@@ -17,7 +18,7 @@ interface Crumb {
   to?: string
 }
 
-function buildCrumbs(pathname: string): Crumb[] {
+function buildCrumbs(pathname: string, search: string): Crumb[] {
   const path = normalizePathname(pathname)
 
   if (path === "/") {
@@ -25,7 +26,13 @@ function buildCrumbs(pathname: string): Crumb[] {
   }
 
   if (path === "/library") {
-    return [{ label: "首页", to: "/" }, { label: "书库" }]
+    const params = new URLSearchParams(search)
+    const manage = params.get("manage")
+    const current = params.get("scope") === "text" ? "搜索正文"
+      : manage === "series" ? "管理系列" : manage === "trash" ? "回收站" : manage !== null ? "批量整理"
+      : isDownloadedLibrary(path, search) ? "已下载" : null
+    return current ? [{ label: "首页", to: "/" }, { label: "书库", to: "/library" }, { label: current }]
+      : [{ label: "首页", to: "/" }, { label: "书库" }]
   }
 
   if (path.startsWith("/books/")) {
@@ -53,7 +60,7 @@ function buildCrumbs(pathname: string): Crumb[] {
 
 export function AppBreadcrumbs() {
   const location = useLocation()
-  const crumbs = buildCrumbs(location.pathname)
+  const crumbs = buildCrumbs(location.pathname, location.search)
 
   return (
     <Breadcrumb aria-label="面包屑">

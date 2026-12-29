@@ -351,7 +351,12 @@ func (h *ReaderDataHandlers) handleReadingEntries(w http.ResponseWriter, r *http
 		}
 	}
 	const limit = 100
-	items, err := h.store.ListReadingEntries(r.Context(), bookID, all, before, search, tag, limit+1)
+	filter := store.EntryFilter{BookID: bookID, All: all, Search: search, Tag: tag, Color: query.Get("color"), Type: query.Get("type")}
+	if filter.Color != "" && !validAnnotationColor(filter.Color) || filter.Type != "" && filter.Type != "chapter" && filter.Type != "note" && filter.Type != "saved" && filter.Type != "highlight" {
+		h.writeReaderToolStoreError(w, r, store.ErrReaderInvalidInput)
+		return
+	}
+	items, err := h.store.ListReadingEntries(r.Context(), filter, before, limit+1)
 	if err != nil {
 		h.writeReaderToolStoreError(w, r, err)
 		return
@@ -365,6 +370,12 @@ func (h *ReaderDataHandlers) handleReadingEntries(w http.ResponseWriter, r *http
 	}
 	result := map[string]any{"items": items, "next": next}
 	if before == 0 {
+		counts, err := h.store.CountReadingEntries(r.Context(), filter)
+		if err != nil {
+			h.writeReaderToolStoreError(w, r, err)
+			return
+		}
+		result["counts"] = counts
 		books, err := h.store.ListReadingEntryBooks(r.Context(), all, tag)
 		if err != nil {
 			h.writeReaderToolStoreError(w, r, err)

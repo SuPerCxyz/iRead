@@ -250,6 +250,13 @@ export function ReaderTocPanel({
 
       <TabsContent value="toc" className="iread-reader-panel__tab-content">
         <ScrollArea className="iread-reader-panel__scroll">
+          <details className="iread-reader-help">
+            <summary>键盘和触控操作</summary>
+            <p>轻点正文中央显示工具栏。使用左右方向键翻页，S 开关目录，Esc 关闭浮层。</p>
+            {isPdf || manifest?.format === "epub"
+              ? <p>按 / 搜索正文。{!tocOnly && "选中文字可添加高亮和笔记。"}</p>
+              : !tocOnly && <p>在顶部工具栏按页码添加笔记，双页模式可分别选择左右页。</p>}
+          </details>
           {manifestPending ? (
             <p className="iread-reader-panel__status" role="status">
               正在加载目录…

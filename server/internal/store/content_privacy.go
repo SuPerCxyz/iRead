@@ -81,3 +81,11 @@ func (s *Store) SetSiyuanTarget(ctx context.Context, target string) error {
 	_, err := s.db.ExecContext(ctx, "UPDATE content_privacy SET siyuan_target=? WHERE singleton=1", target)
 	return err
 }
+
+// AuthorizeProviderTest 只用于固定测试词，不涉及任何书籍。单本隐私不影响此权限。
+func (s *Store) AuthorizeProviderTest(ctx context.Context) (bool, error) {
+	var allowed bool
+	err := s.db.QueryRowContext(ctx, `INSERT INTO content_access_log(book_id,action,allowed,created_at)
+ SELECT NULL,'metadata',offline=0,? FROM content_privacy WHERE singleton=1 RETURNING allowed`, formatStoreTime(s.nowUTC())).Scan(&allowed)
+	return allowed, err
+}

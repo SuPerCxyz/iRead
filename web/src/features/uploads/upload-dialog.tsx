@@ -54,6 +54,7 @@ import {
   uploadPhaseBadgeVariant,
   uploadProgressPercent,
   uploadStatusText,
+  uploadSummary,
 } from "./model"
 import type { UploadItem, UploadTaskStatus } from "./types"
 import { useUploads } from "./context"
@@ -299,6 +300,8 @@ export function UploadDialog() {
   const isMobile = useIsMobile()
   const inputRef = useRef<HTMLInputElement>(null)
   const dragDepthRef = useRef(0)
+  const counts = uploadSummary(items)
+  const retryable = items.filter(canRetryUpload)
   const [dragActive, setDragActive] = useState(false)
 
   const chooseFiles = () => {
@@ -399,6 +402,21 @@ export function UploadDialog() {
       {items.length === 0 ? (
         <p className="iread-upload__empty">还没有待上传的文件。</p>
       ) : (
+        <>
+        <div className="iread-upload-summary">
+          <p role="status">
+            <strong>{items.length} 个文件 · {formatByteSize(counts.bytes)}</strong>
+            {counts.uploading > 0 && <span>上传中 {counts.uploading}</span>}
+            {counts.indexing > 0 && <span>整理中 {counts.indexing}</span>}
+            {counts.saved > 0 && <span>已保存 {counts.saved}</span>}
+            {counts.duplicates > 0 && <span>已有 {counts.duplicates}</span>}
+            {counts.cancelled > 0 && <span>已取消 {counts.cancelled}</span>}
+            {counts.attention > 0 && <span>待检查 {counts.attention}</span>}
+            {counts.failed > 0 && <span className="iread-failure">失败 {counts.failed}</span>}
+          </p>
+          {retryable.length > 1 && <Button size="sm" variant="outline"
+            onClick={() => retryable.forEach(item => retryItem(item.clientUploadId))}>重试上传失败项（{retryable.length}）</Button>}
+        </div>
         <ScrollArea className="iread-upload__scroll">
           <ItemGroup className="iread-upload__list">
             {items.map((item) => (
@@ -416,6 +434,7 @@ export function UploadDialog() {
             ))}
           </ItemGroup>
         </ScrollArea>
+        </>
       )}
 
       <p className="iread-upload__note">

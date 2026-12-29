@@ -549,3 +549,20 @@ export function serializeUploadSnapshot(items: UploadItem[]): string {
   }
   return JSON.stringify(payload)
 }
+
+export function uploadSummary(items: UploadItem[]) {
+  const counts = { uploading: 0, indexing: 0, saved: 0, duplicates: 0, failed: 0, attention: 0, cancelled: 0, bytes: 0 }
+  for (const item of items) {
+    counts.bytes += item.byteSize
+    if (item.phase === "duplicate") counts.duplicates++
+    else if (item.phase === "cancelled") counts.cancelled++
+    else if (item.phase === "failed") counts.failed++
+    else if (item.phase === "needs-file" || item.phase === "expired") counts.attention++
+    else if (item.phase !== "saved") counts.uploading++
+    else if (item.taskUnavailable || item.task?.state === "cancelled") counts.attention++
+    else if (item.task?.state === "failed") counts.failed++
+    else if (item.task ? indexTaskStatus(item.task).active : item.taskId !== null) counts.indexing++
+    else counts.saved++
+  }
+  return counts
+}

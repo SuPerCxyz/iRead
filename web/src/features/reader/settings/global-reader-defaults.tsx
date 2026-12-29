@@ -1,3 +1,4 @@
+import { useDraftProtection } from "@/features/settings/use-draft-protection"
 import {
   AlertCircle,
   Info,
@@ -113,6 +114,7 @@ export function GlobalReaderDefaults() {
     resetToBuiltIn,
     retryLoad,
   } = useGlobalReaderSettings()
+  useDraftProtection(dirty)
   const { online } = useAppearance()
   const [format, setFormat] = useState<GlobalReaderFormatId>("epub")
   const { data: fonts = [] } = useReaderFonts(format === "epub" || conflict !== null)

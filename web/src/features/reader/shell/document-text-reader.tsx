@@ -346,6 +346,16 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
         <Button ref={triggerRef} type="button" variant="ghost" size="sm" aria-expanded={open} onClick={() => changeOpen(!open)}>
           <ListTree aria-hidden="true" />目录
         </Button>
+        {first.lines > 0 && <form className="iread-line-jump" onSubmit={event => {
+          event.preventDefault()
+          const line = Number(new FormData(event.currentTarget).get("line"))
+          if (Number.isInteger(line) && line >= 1 && line <= first.lines) void request({ mode: "line", number: line }, "jump")
+        }}>
+          <input aria-label="跳转到原文行" name="line" type="number" inputMode="numeric" min={1} max={first.lines}
+            required placeholder="行号" />
+          <Button size="sm" variant="outline" disabled={pending} type="submit">转到</Button>
+          <small role="status">{jumped ? `已定位第 ${jumped} 行 · ` : ""}共 {first.lines} 行</small>
+        </form>}
       </div>
       <div className="iread-document-preview__text-columns">
         <ReaderPanelFrame kind="toc" title="目录" description="查看选定范围的原文。" open={open} mobile={!sidebars}

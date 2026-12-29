@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -23,7 +24,16 @@ func (t annotationToggle) valid() bool {
 	return t.Value != nil && (t.Field == "highlighted" || t.Field == "saved")
 }
 
+func validAnnotationColor(color string) bool {
+	switch color {
+	case "yellow", "green", "blue", "pink":
+		return true
+	}
+	return false
+}
+
 type annotationFields struct {
+	Color       *string `json:"color"`
 	ID          *int64  `json:"id"`
 	Highlighted *bool   `json:"highlighted"`
 	Saved       *bool   `json:"saved"`
@@ -39,6 +49,12 @@ func (v *annotationFields) parse(expected bool) (*store.AnnotationState, bool) {
 		return nil, false
 	}
 	state := &store.AnnotationState{Highlighted: *v.Highlighted, Saved: *v.Saved, Note: note}
+	if v.Color != nil {
+		if !validAnnotationColor(*v.Color) {
+			return nil, false
+		}
+		state.Color = *v.Color
+	}
 	if expected {
 		state.ID = *v.ID
 		if state.ID < 0 || state.ID == 0 && (state.Highlighted || state.Saved || state.Note != "") {
@@ -63,19 +79,33 @@ type annotationInput struct {
 
 func (t annotationInput) change() (store.ReadingAnnotationChange, bool) {
 	if t.Expected == nil && t.Desired == nil {
-		return t.annotationWrite.change()
+		change, ok := t.annotationWrite.change()
+		return change, ok && change.Field != "color"
 	}
 	old, ok := t.Expected.parse(true)
 	desired, valid := t.Desired.parse(false)
-	return store.ReadingAnnotationChange{Expected: old, Desired: desired}, ok && valid && t.Note == nil && t.Field == "" && t.Value == nil
+	return store.ReadingAnnotationChange{Expected: old, Desired: desired}, ok && valid && t.Color == nil && t.Note == nil && t.Field == "" && t.Value == nil
 }
 
 type annotationWrite struct {
+	Color *string `json:"color"`
 	annotationToggle
 	Note *string `json:"note"`
 }
 
 func (t annotationWrite) change() (store.ReadingAnnotationChange, bool) {
+	if t.Color != nil {
+		if !validAnnotationColor(*t.Color) || t.Note != nil {
+			return store.ReadingAnnotationChange{}, false
+		}
+		if t.Field == "" && t.Value == nil {
+			return store.ReadingAnnotationChange{Field: "color", Color: *t.Color}, true
+		}
+		if t.valid() && t.Field == "highlighted" && *t.Value {
+			return store.ReadingAnnotationChange{Field: t.Field, Value: true, Color: *t.Color}, true
+		}
+		return store.ReadingAnnotationChange{}, false
+	}
 	if t.Note != nil {
 		note, ok := readingNote(*t.Note)
 		return store.ReadingAnnotationChange{Field: "note", Note: note}, ok && t.Field == "" && t.Value == nil
@@ -176,8 +206,27 @@ func (h *ReaderDataHandlers) listAnnotations(w http.ResponseWriter, r *http.Requ
 		}
 		before = value
 	}
+	var filter store.AnnotationFilter
+	for _, k := range []string{"id", "page", "spineIndex"} {
+		if !values.Has(k) {
+			continue
+		}
+		v, err := strconv.ParseInt(values.Get(k), 10, 64)
+		if savedOnly || len(values[k]) != 1 || err != nil || v < 0 || v == 0 && k != "spineIndex" || filter != (store.AnnotationFilter{}) {
+			h.writeReaderToolStoreError(w, r, store.ErrReaderInvalidInput)
+			return
+		}
+		switch k {
+		case "id":
+			filter.ID = v
+		case "page":
+			filter.Page = v
+		case "spineIndex":
+			filter.SpineIndex = &v
+		}
+	}
 	const limit = 100
-	items, err := h.store.ListReadingAnnotations(r.Context(), bookID, savedOnly, before, limit+1)
+	items, err := h.store.ListReadingAnnotations(r.Context(), bookID, savedOnly, before, limit+1, filter)
 	if err != nil {
 		h.writeReaderToolStoreError(w, r, err)
 		return
@@ -206,7 +255,7 @@ func (h *ReaderDataHandlers) putAnnotation(w http.ResponseWriter, r *http.Reques
 	}
 	change, validChange := input.change()
 	if !validChange || !validReaderSHA256(input.FileVersion) ||
-		strings.TrimSpace(input.Quote) == "" || len(input.Quote) > 32*1024 || strings.ContainsRune(input.Quote, 0) ||
+		input.LocatorType != "comic-page" && strings.TrimSpace(input.Quote) == "" || len(input.Quote) > 32*1024 || strings.ContainsRune(input.Quote, 0) ||
 		len(input.LocatorPayload) > 16*1024 || len(input.Rects) > 512 {
 		writeReaderError(w, r, http.StatusBadRequest, "invalid_request", "标注选区或状态无效", nil)
 		return
@@ -221,7 +270,8 @@ func (h *ReaderDataHandlers) putAnnotation(w http.ResponseWriter, r *http.Reques
 		h.writeReaderToolStoreError(w, r, store.ErrReadingFileVersion)
 		return
 	}
-	valid := book.Format == "epub" && input.LocatorType == "epub-cfi" && len(input.Rects) == 0 ||
+	comic := (book.Format == "cbz" || book.Format == "cbr") && input.LocatorType == "comic-page"
+	valid := comic && len(input.Rects) == 0 || book.Format == "epub" && input.LocatorType == "epub-cfi" && len(input.Rects) == 0 ||
 		book.Format == "pdf" && input.LocatorType == "pdf-page" && len(input.Rects) > 0
 	for _, rect := range input.Rects {
 		valid = valid && rect.valid()
@@ -238,7 +288,18 @@ func (h *ReaderDataHandlers) putAnnotation(w http.ResponseWriter, r *http.Reques
 	// EPUB 范围 CFI 和 PDF 绝对页坐标作为身份，渲染用的页内位置不参与去重。
 	var identity []byte
 	var sectionTitles []string
-	if book.Format == "epub" {
+	if comic {
+		var anchor struct {
+			Page int `json:"page"`
+		}
+		if json.Unmarshal(payload, &anchor) != nil || book.PageCount <= 0 || !book.allowsPage(anchor.Page) || len(input.SectionPath) > 0 || len(input.SectionTitles) > 0 || change.Field == "highlighted" || change.Desired != nil && change.Desired.Highlighted {
+			h.writeReaderToolStoreError(w, r, store.ErrReaderInvalidInput)
+			return
+		}
+		identity, _ = json.Marshal(anchor)
+		input.Quote = fmt.Sprintf("第 %d 页", anchor.Page)
+		input.Rects = []annotationRect{}
+	} else if book.Format == "epub" {
 		var anchor struct {
 			SpineIndex int    `json:"spineIndex"`
 			CFI        string `json:"cfi"`

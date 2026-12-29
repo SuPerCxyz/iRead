@@ -135,33 +135,38 @@ func (s *Server) prepareKobo(w http.ResponseWriter, r *http.Request, bookID stri
 
 func (s *Server) kobo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'")
+	w.Header().Set("Content-Security-Policy", koboPolicy)
 	switch r.Method {
 	case http.MethodGet:
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, `<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>iRead 配送</title><h1>iRead</h1><form action="/kobo" method="post"><label>单书下载码 <input name="code" type="password" maxlength="16" autocomplete="off" required></label> <button>下载原件</button></form><p>15 分钟内有效，使用后失效。中断时请重新生成。</p></html>`)
+		writeKoboForm(w, 200, "")
 	case http.MethodPost:
 		ctx := r.Context()
 		if offline, err := s.store.ContentPrivacy(ctx, ""); offline || err != nil {
-			http.Error(w, "内容离线，请联系管理员", 403)
+			writeKoboForm(w, 403, "内容服务当前离线，请联系管理员后重试。")
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1024)
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, "下载请求无效", 400)
+			writeKoboForm(w, 400, "下载请求无效，请重新输入。")
 			return
 		}
 		code := strings.ToLower(strings.TrimSpace(r.PostForm.Get("code")))
 		id, err := s.store.RedeemKobo(ctx, auth.HashToken(code), s.now().UTC().Format(time.RFC3339))
 		if err != nil {
-			s.internalError(w, r, "校验下载码失败", err)
+			s.logger.Error("校验下载码失败", "requestId", requestIDFromRequest(r))
+			writeKoboForm(w, 500, "暂时无法校验下载码，请稍后重试。如已失效，请重新生成。")
 			return
 		}
 		if hidden, err := s.store.HiddenFromDevice(ctx, id); id == "" || hidden || err != nil {
-			http.Error(w, "下载码无效或已过期，请重新生成", 403)
+			writeKoboForm(w, 403, "下载码无效或已过期，请核对或重新生成。")
 			return
 		}
-		s.libraryHandlers.downloadBook(w, r, id)
+		original, apiErr := s.libraryHandlers.service.OpenOriginal(ctx, id)
+		if apiErr != nil {
+			writeKoboForm(w, apiErr.Status, "原件暂不可用，本次下载码已使用。请在原件恢复后重新生成。")
+			return
+		}
+		serveOriginal(w, r, original)
 	default:
 		methodNotAllowed(w, r, "GET, POST")
 	}

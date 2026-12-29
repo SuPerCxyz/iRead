@@ -23,11 +23,13 @@ export interface ToolSnapshot {
   deleted: ReaderBookmark[]
 }
 
-async function annotationsFor(bookId: string, version: string, signal?: AbortSignal) {
+async function annotationsFor(bookId: string, version: string, signal?: AbortSignal, location?: ReaderLocation) {
+  const scope = location && ("page" in location.locatorPayload
+    ? { page: location.locatorPayload.page } : { spineIndex: location.locatorPayload.spineIndex })
   const annotations: ReaderAnnotation[] = []
   let before: number | undefined
   do {
-    const page = await getAnnotations(bookId, before, signal)
+    const page = await getAnnotations(bookId, before, signal, scope)
     annotations.push(...page.items.filter(item => item.fileVersion === version && item.available))
     before = page.next ?? undefined
   } while (before)
@@ -49,7 +51,7 @@ export async function downloadTools(pack: OfflineBook, signal: AbortSignal): Pro
   const { bookId, fileVersion } = pack.book
   const text = pack.manifest.format === "pdf" || pack.manifest.format === "epub"
   const [annotations, bookmarks, chapters] = await Promise.all([
-    text ? annotationsFor(bookId, fileVersion, signal) : [],
+    annotationsFor(bookId, fileVersion, signal),
     bookmarksFor(bookId, fileVersion, signal),
     text ? getChapterFavorites(bookId, signal) : null,
   ])
@@ -107,7 +109,8 @@ export async function removeLocalBookmark(pack: OfflineBook, item: ReaderBookmar
 }
 
 function sameFields(a: ReaderAnnotation | null, b: ReaderAnnotation | null) {
-  return !!a?.highlighted === !!b?.highlighted && !!a?.saved === !!b?.saved && (a?.note ?? "") === (b?.note ?? "")
+  return !!a?.highlighted === !!b?.highlighted && (!a?.highlighted || (a.color ?? "yellow") === (b?.color ?? "yellow")) &&
+    !!a?.saved === !!b?.saved && (a?.note ?? "") === (b?.note ?? "")
 }
 
 export async function editLocalAnnotation(pack: OfflineBook, change: AnnotationChange) {
@@ -123,7 +126,11 @@ export async function editLocalAnnotation(pack: OfflineBook, change: AnnotationC
     bookTitle: pack.book.title, fileVersion: pack.book.fileVersion, available: true, highlighted: false, saved: false,
   }) }
   if ("note" in change) local.note = change.note.trim()
-  else local[change.field] = change.value
+  else {
+    local[change.field] = change.value
+    if (change.color) local.color = change.color
+  }
+  if (!local.saved && !local.highlighted && !local.note) local.color = original?.color ?? "yellow"
   state.changed = state.changed.filter(item => !matches(item.local))
   if (!sameFields(original, local)) state.changed.push({ local, original })
   state.annotations = state.annotations.filter(item => !matches(item))
@@ -151,7 +158,7 @@ export type ToolConflict = {
 }
 
 function fields(item: ReaderAnnotation | null) {
-  return { highlighted: !!item?.highlighted, saved: !!item?.saved, note: item?.note ?? "" }
+  return { color: item?.color ?? "yellow", highlighted: !!item?.highlighted, saved: !!item?.saved, note: item?.note ?? "" }
 }
 
 async function sendAnnotation(item: ReaderAnnotation, expected: ReaderAnnotation | null) {
@@ -212,7 +219,7 @@ export async function syncTools(pack: OfflineBook, choice?: { conflict: ToolConf
       saved = resolution && !choice?.keepLocal ? resolution.remote : await sendAnnotation(local, resolution ? resolution.remote : original)
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 409 || error.code !== "annotation_conflict") throw error
-      const remote = (await annotationsFor(bookId, fileVersion)).find(matches) ?? null
+      const remote = (await annotationsFor(bookId, fileVersion, undefined, local.location)).find(matches) ?? null
       if (!sameFields(local, remote)) return { type: "annotation", local, remote, revision: state.revision }
       saved = remote
     }

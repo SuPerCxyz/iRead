@@ -281,8 +281,32 @@ func (h *MetadataHandlers) handleProviders(w http.ResponseWriter, r *http.Reques
 func (h *MetadataHandlers) handleProviderItem(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/v1/metadata-providers/")
 	id = strings.TrimPrefix(id, "/api/v1/metadata/providers/")
+	id, probe := strings.CutSuffix(id, "/test")
 	if id == "" || strings.Contains(id, "/") {
 		writeLibraryError(w, r, http.StatusNotFound, "not_found", "元数据源不存在", nil)
+		return
+	}
+	if probe {
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, r, "POST")
+			return
+		}
+		h.mutation(func(w http.ResponseWriter, r *http.Request) {
+			body, ok := decodeMetadataBody[*struct{}](w, r)
+			if !ok {
+				return
+			}
+			if body == nil {
+				writeLibraryError(w, r, 400, "invalid_request", "请提交空对象", nil)
+				return
+			}
+			result, apiErr := h.service.ProbeProvider(r.Context(), id)
+			if apiErr != nil {
+				h.writeServiceError(w, r, apiErr)
+				return
+			}
+			writeLibraryData(w, 200, result)
+		}).ServeHTTP(w, r)
 		return
 	}
 	switch r.Method {

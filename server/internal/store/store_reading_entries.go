@@ -213,26 +213,64 @@ func writeChapterFavorite(ctx context.Context, tx *sql.Tx, item ChapterFavorite)
 	return &item, nil
 }
 
-func (s *Store) ListReadingEntries(ctx context.Context, bookID string, all bool, before int64, search, tag string, limit int) ([]ReadingEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		WITH entries AS (
+type EntryFilter struct {
+	BookID, Search, Tag, Color, Type string
+	All                              bool
+}
+type EntryCounts struct {
+	Highlighted int `json:"highlighted"`
+	Notes       int `json:"notes"`
+	Saved       int `json:"saved"`
+}
+
+func (f EntryFilter) query(before int64) (string, []any) {
+	q := `WITH entries AS (
 			SELECT o.seq, o.created_at, 'selection' AS kind, a.id, book_id, file_version, saved, note, section_titles AS titles,
-				locator_payload AS locator, locator_type AS source, '' AS node_path, highlighted, quote, rects
+				locator_payload AS locator, locator_type AS source, '' AS node_path, highlighted, quote, rects, color
 			FROM reading_annotations a JOIN reading_entry_order o ON o.annotation_id=a.id
 			WHERE (? = '' OR book_id = ?) AND (saved = 1 OR note <> '' OR (? = 1 AND highlighted = 1))
 			UNION ALL
 			SELECT o.seq, o.created_at, 'chapter', c.id, book_id, file_version, saved, note, titles,
-				locator, source, node_path, 0, '', '[]'
+				locator, source, node_path, 0, '', '[]', ''
 			FROM reading_chapter_favorites c JOIN reading_entry_order o ON o.chapter_id=c.id
 			WHERE (? = '' OR book_id = ?) AND (saved = 1 OR note <> '')
 		)
-		SELECT e.seq, e.created_at, e.kind, e.id, e.book_id, b.display_title, e.file_version, e.file_version = f.sha256,
-			e.saved, e.note, e.titles, e.locator, e.source, e.node_path, e.highlighted, e.quote, e.rects
-		FROM entries e JOIN active_books b ON b.id = e.book_id JOIN book_files f ON f.book_id = b.id
-		WHERE (? = 0 OR e.seq < ?) AND (?='' OR EXISTS(SELECT 1 FROM book_tags t WHERE t.book_id=e.book_id AND t.tag=?))
+		SELECT e.* FROM entries e JOIN active_books b ON b.id = e.book_id
+ WHERE (? = 0 OR e.seq < ?) AND (?='' OR EXISTS(SELECT 1 FROM book_tags t WHERE t.book_id=e.book_id AND t.tag=?))
           AND (? = '' OR instr(lower(e.quote),lower(?)) OR instr(lower(e.note),lower(?))
                OR EXISTS (SELECT 1 FROM json_each(e.titles) WHERE instr(lower(value),lower(?))))
-		ORDER BY e.seq DESC LIMIT ?`, bookID, bookID, all, bookID, bookID, before, before, tag, tag, search, search, search, search, limit)
+		`
+	args := []any{f.BookID, f.BookID, f.All, f.BookID, f.BookID, before, before, f.Tag, f.Tag, f.Search, f.Search, f.Search, f.Search}
+	if f.Color != "" {
+		q += " AND e.highlighted=1 AND e.color=?"
+		args = append(args, f.Color)
+	}
+	switch f.Type {
+	case "chapter":
+		q += " AND e.kind='chapter'"
+	case "highlight":
+		q += " AND e.highlighted=1"
+	case "note":
+		q += " AND e.note<>''"
+	case "saved":
+		q += " AND e.saved=1"
+	}
+	return q, args
+}
+
+func (s *Store) CountReadingEntries(ctx context.Context, f EntryFilter) (EntryCounts, error) {
+	var c EntryCounts
+	q, args := f.query(0)
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE highlighted=1),count(*) FILTER(WHERE note<>''),count(*) FILTER(WHERE saved=1) FROM (`+q+")", args...).Scan(&c.Highlighted, &c.Notes, &c.Saved)
+	return c, err
+}
+
+func (s *Store) ListReadingEntries(ctx context.Context, f EntryFilter, before int64, limit int) ([]ReadingEntry, error) {
+	q, args := f.query(before)
+	rows, err := s.db.QueryContext(ctx, `SELECT e.seq, e.created_at, e.kind, e.id, e.book_id, b.display_title, e.file_version, e.file_version = f.sha256,
+			e.saved, e.note, e.titles, e.locator, e.source, e.node_path, e.highlighted, e.quote, e.rects, e.color
+ FROM (`+q+`) e JOIN books b ON b.id=e.book_id JOIN book_files f ON f.book_id=e.book_id
+ ORDER BY e.seq DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +281,7 @@ func (s *Store) ListReadingEntries(ctx context.Context, bookID string, all bool,
 		var item ReadingAnnotation
 		var titles, path, locator, rects string
 		err := rows.Scan(&entry.Sequence, &entry.CreatedAt, &entry.Kind, &item.ID, &item.BookID, &item.BookTitle, &item.FileVersion, &item.Available,
-			&item.Saved, &item.Note, &titles, &locator, &item.LocatorType, &path, &item.Highlighted, &item.Quote, &rects)
+			&item.Saved, &item.Note, &titles, &locator, &item.LocatorType, &path, &item.Highlighted, &item.Quote, &rects, &item.Color)
 		if err != nil {
 			return nil, err
 		}

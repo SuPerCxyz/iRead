@@ -142,6 +142,7 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
   - `POST /api/v1/books/{bookId}/metadata/refresh`：按当前元数据（ISBN 优先，其次 title+author）抓取候选，只补写空白字段。响应 `{bookId,filledFields,coverFilled,metadataSource,coverSource,fetchedAt,failedSources,candidateCount}`。无候选时 `filledFields=[]` 且 `fetchedAt` 仍更新；上游全部失败时返回 200 并只列 `failedSources`，本地元数据不变。
   - `GET /api/v1/books/{bookId}/metadata/candidates?q=`：返回 `{candidates:[{title,subtitle,authors,publisher,publishedAt,language,identifier,series,seriesIndex,coverUrl,source,score}]}`；`q` 为空时用书籍自身 title/author/ISBN。`coverUrl` 只是候选展示值，服务端不会直接把它写入书籍。
   - `POST /api/v1/books/{bookId}/metadata/apply`：JSON `{source,title,subtitle,authors,publisher,publishedAt,language,identifier,series,seriesIndex,coverUrl,applyTitleToDisplay}`。只写请求中显式给出的字段，且只填空字段；`applyTitleToDisplay` 默认 `false`，即使为 `true` 也不会覆盖用户通过 `PATCH` 改过的显示书名。封面地址必须通过 SSRF 校验与图片解码。
+  - `POST /api/v1/metadata-providers/{id}/test` 接受空对象，使用已启用来源的认证配置发送固定测试词，返回 `{ok,elapsedMs,matches}`。禁用来源返回 409，离线返回 403，外部请求失败或格式无效返回 502。
   - `GET/POST /api/v1/metadata-providers`、`PUT/DELETE /api/v1/metadata-providers/{id}`（`/api/v1/metadata/providers` 为同组别名）：外部源 `{name,baseUrl,authHeader,authValue,enabled,priority,allowPrivate}`。`authValue` 只写不读，响应仅返回 `hasAuthValue`；`baseUrl` 默认拒绝 localhost/私网/链路本地/云元数据，只有 `allowPrivate=true` 才允许内网地址。外部源契约：`GET {baseUrl}/search?title=&author=&isbn=` 返回 `{"results":[Candidate...]}`；可选 `GET {baseUrl}/isbn/{isbn}` 返回单个 Candidate。
   - `GET/PUT /api/v1/metadata/field-priority`：`{priority:{title:[source...],author:[...],cover:[...],series:[...]}}`，字段名受限，来源去重；只影响候选选择顺序的配置，不改变“只填空字段”。
 - 元数据候选缓存写入 `metadata_cache(query_key,source,response_json,fetched_at)`，读取有效期默认 7 天。缓存键使用规范化查询和来源名，自定义来源还使用 ID 和配置更新时间，凭据和地址不入缓存键。低频维护删除超过 30 天的行。索引完成后的自动抓取独立预算 20 秒，单来源 8 秒、整轮 15 秒。无网络时记录各来源失败，书籍仍可进入 `ready`。`field-priority` 按 `title/author/cover/series` 的来源顺序选首个匹配候选，自动补全只填空白字段。重索引没有提取到某可选字段时保留既有值。
@@ -178,11 +179,15 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 
 | 路径 | 方法 | 行为 |
 | --- | --- | --- |
+| `/api/v1/books/{id}/reading-log` | GET | 按结束日筛选会话，首屏提供全量统计和逐日趋势 |
+| `/api/v1/books/batch` | POST | 可选 `series` 约束所选图书，系列冲突时返回 409 并回滚 |
 | `/api/v1/books/{id}/annotations` | GET、PUT | 读取本书标注，按原件版本和选区设置高亮或收藏 |
 | `/api/v1/books/{id}/annotations/{annotationId}` | PUT | 独立变更已有标注的一项状态 |
 | `/api/v1/excerpts` | GET | 分页读取收藏的选区，可按 `bookId` 筛选 |
 | `/api/v1/books/{id}/reading-coverage` | GET、PUT | 读取当前版本的已读区段，写入时按书籍版本合并 |
 | `/api/v1/translate` | POST | 通过配置的外部服务翻译中英选段 |
+
+日志接受 `from`、`to`、`tz` 和 `sort=newest|oldest|duration`。标注按需读取使用互斥的 `page`、`spineIndex` 或 `id`。漫画使用 `comic-page` 和空矩形数组，按页保存笔记。选段高亮的 `color` 可为 `yellow|green|blue|pink`。书摘支持 `type=highlight|note|saved|chapter` 与 `color` 筛选，首页的 `counts` 覆盖筛选后的所有页。[字段及兼容规则](../openspec/changes/build-iread-pwa/contracts.md#阶段-67-增量协议)
 
 所有接口均需认证，变更请求还需 CSRF。SQLite 迁移增量新增标注与区段表。现有续读进度不会转换成已读区段。iRead 只向当前翻译服务发送用户主动提交的选中文字和方向，健康检查与阅读资源独立响应。[完整契约](../openspec/changes/build-iread-pwa/contracts.md#16-阅读选区书摘已读分布和在线翻译)
 
@@ -323,7 +328,7 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 
 ## SQLite 与原件
 
-服务启动时执行未登记的迁移。`0031` 增加 Kobo 同步，`0030` 保存扫描身份，`0029` 扩展原件类型，`0028` 新增书签分类。`0027` 持久保存外部封面，旧版升级时保留 cache/covers 供启动迁移。`0026` 保存跨端动态书架。`0025` 为进度重置保留一次可撤销的状态。`0024` 记录思源授权目标摘要，`0023` 分离设备权限并存储 KOReader 进度，`0022` 保存回收状态，`0021` 新增书籍标签，`0020` 新增本地全文索引。详见[部署及检索限制](../docs/deployment.md#全文搜索)。`0019` 保存阅读设备口令摘要。`0018` 保存内容隐私策略和访问记录。`0017` 按原件和派生版本保存文档位置。`0016` 统一两类书摘的创建序号，历史记录保留旧顺序，新增记录带 UTC 时间。`0015` 保留既有书目关系并接入文字文档类型。读取和写入基于同一当前原件版本，版本为原件的 SHA-256。改名和刷新索引保留原件字节，已失效的阅读位置不应用于新版本。
+服务启动时执行未登记的迁移。`0032` 增加四种标注颜色，旧记录默认黄色。`0031` 增加 Kobo 同步，`0030` 保存扫描身份，`0029` 扩展原件类型，`0028` 新增书签分类。`0027` 持久保存外部封面，旧版升级时保留 cache/covers 供启动迁移。`0026` 保存跨端动态书架。`0025` 为进度重置保留一次可撤销的状态。`0024` 记录思源授权目标摘要，`0023` 分离设备权限并存储 KOReader 进度，`0022` 保存回收状态，`0021` 新增书籍标签，`0020` 新增本地全文索引。详见[部署及检索限制](../docs/deployment.md#全文搜索)。`0019` 保存阅读设备口令摘要。`0018` 保存内容隐私策略和访问记录。`0017` 按原件和派生版本保存文档位置。`0016` 统一两类书摘的创建序号，历史记录保留旧顺序，新增记录带 UTC 时间。`0015` 保留既有书目关系并接入文字文档类型。读取和写入基于同一当前原件版本，版本为原件的 SHA-256。改名和刷新索引保留原件字节，已失效的阅读位置不应用于新版本。
 
 每个实例使用独立的数据库、原件和派生缓存目录。由一个服务进程写入同一数据库。冷备包含完整 DB 目录和图书原件。WAL 或 SHM 文件存在时一起保留。可删除的派生缓存使用独立路径，Office 预览可从原件重建。[升级与恢复步骤](../docs/deployment.md#备份升级和恢复)
 

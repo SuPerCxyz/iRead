@@ -16,13 +16,21 @@ export function AccountSettings() {
     <section className="iread-settings-section" aria-labelledby="settings-account-title">
       <h2 id="settings-account-title" className="iread-settings-section__title">账号与登录</h2>
       <p>{devNoAuth ? "开发预览 · 无密码" : "当前身份 · 管理员"}</p>
-      {!devNoAuth && status?.authenticated ? (
-        <div>
-          <Button type="button" variant="outline" disabled={busy} onClick={() => void logout()}>
-            {busy ? "正在退出…" : "退出登录"}
-          </Button>
-        </div>
-      ) : null}
+      <div className="iread-setting-row">
+        {!devNoAuth && status?.authenticated && <div className="iread-account-identity">
+          {status.profile?.username && <strong>{status.profile.username}</strong>}
+          <p>{status.profile?.method === "oidc" ? "本次使用 OIDC 登录" : status.profile?.method === "password" ? "本次使用本地密码登录" : "已登录"}
+            {status.passwordConfigured === false ? " · 尚未设置本地密码" : status.passwordConfigured ? " · 已设置本地密码" : ""}</p>
+          <p className="iread-settings-note">登录设备与阅读设备分别授权。若设备遗失，请检查并撤销两处访问。</p>
+        </div>}
+        {!devNoAuth && status?.authenticated ? (
+          <div>
+            <Button type="button" variant="outline" disabled={busy} onClick={() => void logout()}>
+              {busy ? "正在退出…" : "退出登录"}
+            </Button>
+          </div>
+        ) : null}
+      </div>
       {!devNoAuth && status?.authenticated ? <><LocalPassword /><LoginSessions /><OpdsDevices /></> : null}
     </section>
   )
@@ -53,10 +61,13 @@ function LoginSessions() {
     },
   })
   return <section className="iread-settings-section" aria-labelledby="login-session-title">
-    <h3 id="login-session-title" className="iread-settings-section__title">登录设备</h3>
-    <Button variant="outline" disabled={sessions.isFetching} onClick={() => void sessions.refetch()}>刷新设备列表</Button>
+    <div className="iread-setting-row">
+      <h3 id="login-session-title" className="iread-settings-section__title">登录设备</h3>
+      <Button variant="outline" disabled={sessions.isFetching} onClick={() => void sessions.refetch()}>刷新设备列表</Button>
+    </div>
     {sessions.isError ? <QueryError title="无法读取登录设备" error={sessions.error} onRetry={() => void sessions.refetch()} /> : null}
     {sessions.isPending ? <p role="status">正在读取登录记录…</p> : null}
+    {sessions.data?.items.length === 0 && <p>暂无登录设备。</p>}
     {revoke.isSuccess ? <p role="status">已撤销该设备的登录会话。</p> : null}
     <ul className="iread-offline-library__list">
       {sessions.data?.items.map(session => <li key={session.id}>

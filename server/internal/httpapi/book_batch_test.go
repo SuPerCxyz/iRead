@@ -55,13 +55,28 @@ func TestBatchBookActionsAndSeries(t *testing.T) {
 	if len(env.getList(t, "/api/v1/books?favorites=true").Data) != 2 {
 		t.Fatal("favorite not applied")
 	}
+	bySeries := func(series string, code int) {
+		body, _ := json.Marshal(map[string]any{"series": series, "bookIds": ids, "action": "tag", "tag": "范围"})
+		readingData[any](t, env.request("POST", "/api/v1/books/batch", body, "application/json"), code)
+	}
+	bySeries("", 400)
+	bySeries("已移出", 409)
 	batch("trash", "", ids[1:], 200)
+	bySeries(name, 409)
+	if len(detail().Tags) > 0 {
+		t.Fatal("系列冲突后存在部分写入")
+	}
 	requireBookIDs(t, env.getList(t, "/api/v1/books?favorites=true"), ids[0])
 	requireBookIDs(t, env.getList(t, "/api/v1/books?trash=true"), ids[1])
 	if len(env.getList(t, "/api/v1/books?tag=科幻").Data) != 0 {
 		t.Fatal("trash leaked into regular tag results")
 	}
 	batch("restore", "", ids[1:], 200)
+	bySeries(name, 200)
+	if len(detail().Tags) != 1 {
+		t.Fatal("系列批量未生效")
+	}
+	batch("untag", "范围", ids, 200)
 	requireBookIDs(t, env.getList(t, "/api/v1/books?tag=科幻"), ids[1])
 	batch("unfavorite", "", ids, 200)
 	batch("finish", "", ids, 200)

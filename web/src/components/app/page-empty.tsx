@@ -17,6 +17,7 @@ export interface EmptyAction {
   label: string
   to?: string
   onClick?: () => void
+  controls?: string
   variant?: "default" | "outline"
 }
 
@@ -65,6 +66,7 @@ export function PageEmpty({
                   type="button"
                   size={buttonSize}
                   variant={action.variant}
+                  aria-controls={action.controls}
                   onClick={action.onClick}
                 >
                   {action.label}

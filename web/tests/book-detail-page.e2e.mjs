@@ -47,6 +47,12 @@ try {
     endedAt: new Date(Date.now() - 60_000).toISOString(),
   })
   assert.equal(log.status, 201)
+  const previous = await api.post("/api/v1/reading/sessions", {
+    bookId: book.bookId, profile: "web", durationSeconds: 240, pagesDelta: 5,
+    startedAt: new Date(Date.now() - 2 * 86400000 - 240000).toISOString(),
+    endedAt: new Date(Date.now() - 2 * 86400000).toISOString(),
+  })
+  assert.equal(previous.status, 201)
   const manifest = await api.get(path + "/manifest")
   assert.equal(manifest.status, 200)
   const spine = manifest.payload.data.formatData.spine[1]
@@ -161,6 +167,28 @@ try {
         await activity.getByRole("button", { name: "重试", exact: true }).click()
       }
       await activity.getByText(/翻阅 3 页/).waitFor()
+      const metrics = activity.locator(".iread-log__metrics")
+      await metrics.getByText("2 次").waitFor()
+      await metrics.getByText("2 天").waitFor()
+      const records = activity.locator(".iread-book__reading-log li")
+      const days = activity.locator(".iread-book__reading-log h3")
+      assert.equal(await days.count(), 2)
+      const recentDay = await days.first().innerText()
+      const earlier = await days.last().innerText()
+      assert.equal(await activity.locator(".iread-log__day").count(), 3)
+      assert.equal(await activity.locator(".iread-log__bars button").count(), 2)
+      assert.equal(await records.getByRole("progressbar").count(), 2)
+      await activity.locator(".iread-log__bars button").first().click()
+      await activity.locator(".iread-log__trend p").filter({ hasText: earlier }).waitFor()
+      if (process.env.IREAD_LAYOUT_SHOTS) await page.screenshot({ path: process.env.IREAD_LAYOUT_SHOTS + "/log-" + width + ".png" })
+      await activity.getByLabel("排序").selectOption("duration")
+      await records.first().getByText("翻阅 5 页").waitFor()
+      await activity.getByLabel("起始日期").fill(recentDay)
+      await metrics.getByText("1 次").waitFor()
+      assert.equal(await records.count(), 1)
+      await activity.getByRole("button", { name: "重置条件" }).click()
+      await metrics.getByText("2 次").waitFor()
+      await records.first().getByText("翻阅 3 页").waitFor()
 
       const more = page.getByRole("button", { name: "更多操作《" + book.title + "》" })
       await more.click()
@@ -224,6 +252,43 @@ try {
       await context.close()
     }
   }
+  const history = await browser.newContext({ baseURL: base, storageState, viewport: { width: 1440, height: 960 } })
+  const historyApi = new AuthedApi(history.request, base)
+  await historyApi.fetchStatus()
+  for (let day = 1; day <= 23; day++) {
+    const endedAt = Date.now() - day * 2 * 86400000
+    const session = await historyApi.post("/api/v1/reading/sessions", {
+      bookId: empty.bookId, profile: "web", durationSeconds: day, pagesDelta: day,
+      startedAt: new Date(endedAt - day * 1000).toISOString(), endedAt: new Date(endedAt).toISOString(),
+    })
+    assert.equal(session.status, 201)
+  }
+  const page = await history.newPage()
+  page.setDefaultTimeout(8000)
+  await page.goto("/books/" + empty.bookId + "?tab=log")
+  const logPanel = page.locator(".iread-log")
+  const records = logPanel.locator(".iread-book__reading-log li")
+  await logPanel.getByText("仅显示有阅读记录的日期").waitFor()
+  assert.equal(await logPanel.locator(".iread-log__bars button").count(), 14)
+  if (process.env.IREAD_LAYOUT_SHOTS) await page.screenshot({ path: process.env.IREAD_LAYOUT_SHOTS + "/log-many.png" })
+  await logPanel.getByRole("button", { name: "更早" }).click()
+  assert.equal(await logPanel.locator(".iread-log__bars button").count(), 9)
+  await logPanel.getByRole("button", { name: "更近" }).click()
+  await logPanel.getByLabel("排序").selectOption("oldest")
+  await records.first().getByText("翻阅 23 页").waitFor()
+  await logPanel.getByLabel("排序").selectOption("duration")
+  await records.first().getByText("翻阅 23 页").waitFor()
+  await logPanel.getByRole("button", { name: "加载更多阅读日志" }).click()
+  await records.last().getByText("翻阅 1 页").waitFor()
+  const pages = await records.locator("span:last-child").allTextContents()
+  assert.deepEqual(pages, Array.from({ length: 23 }, (_, i) => "翻阅 " + (23 - i) + " 页"))
+  assert.equal(await logPanel.locator(".iread-log__metrics").getByText("23 次").count(), 1)
+  for (const width of [320, 390, 768, 1024]) {
+    await page.setViewportSize({ width, height: 740 })
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+  }
+  console.log("PASS 跨 46 天的 23 条会话、14 日分页、时长和日期排序、窄屏与续页统计")
+  await history.close()
 } finally {
   await browser.close()
 }

@@ -39,7 +39,8 @@ import { useBookActionFeedback, type BookActionFeedback } from "@/features/libra
 import { BookActionNotices } from "@/features/library/components/book-action-notices"
 import { BookActions, type BookIndexAction } from "@/features/library/components/book-actions"
 import { BookCover } from "@/features/library/components/book-cover"
-import { BookActivity, BookFilePanel, BookReadingLogPanel, BookRelatedPanel } from "@/features/library/components/book-detail-panels"
+import { BookActivity, BookFilePanel, BookRelatedPanel } from "@/features/library/components/book-detail-panels"
+import { BookReadingLogPanel } from "@/features/library/components/book-reading-log"
 import { BookReview } from "@/features/library/components/book-review"
 import { DocumentPreviewProblem } from "@/features/library/components/document-preview-problem"
 import { documentPreviewPath, documentPreviewQuery } from "@/features/library/document-preview"
@@ -526,6 +527,12 @@ function BookDetails({ bookId }: { bookId: string | undefined }) {
       {subtitle ? <p className="iread-book__subtitle">{subtitle}</p> : null}
       {authors ? <p className="iread-book__authors">{authors}</p> : null}
       <div className="iread-book__badges">
+        {(book.metadata?.series || book.series) && <Link className="iread-book__series-link" to={"/library?manage=series&series=" + encodeURIComponent(book.metadata?.series || book.series || "")}>
+          {book.metadata?.series || book.series}{book.metadata?.seriesIndex != null && " · " + book.metadata.seriesIndex}
+        </Link>}
+        {book.personalReview?.rating != null && <span className="iread-book__stars" aria-label={`我的评分 ${book.personalReview.rating} 星`}>
+          <span aria-hidden="true">{"★".repeat(book.personalReview.rating)}{"☆".repeat(5 - book.personalReview.rating)}</span>
+        </span>}
         <Badge variant="outline">{FORMAT_LABELS[book.format]}</Badge>
         {indexStatus?.cancelling || taskState === "cancelled" ? null : <Badge variant={BOOK_STATUS_VARIANTS[book.status]}>
           {BOOK_STATUS_LABELS[book.status]}
@@ -589,7 +596,7 @@ function BookDetails({ bookId }: { bookId: string | undefined }) {
           </TabsContent>
           <TabsContent className="iread-book__sections" value="log">
             {header}
-            <BookReadingLogPanel bookId={book.bookId} />
+            <BookReadingLogPanel book={book} />
           </TabsContent>
           <TabsContent className="iread-book__sections" value="entries">
             {header}

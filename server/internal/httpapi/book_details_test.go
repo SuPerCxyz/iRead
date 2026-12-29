@@ -139,3 +139,56 @@ func TestBookDetailsReadingLogAndLocalRelations(t *testing.T) {
 	readingData[any](t, env.request(http.MethodGet, "/api/v1/books/"+other+"/reading-log?cursor="+cursor, nil, ""), http.StatusBadRequest)
 	readingData[any](t, env.request(http.MethodGet, "/api/v1/books/"+strings.Repeat("c", 32)+"/reading-log", nil, ""), http.StatusNotFound)
 }
+
+func TestBookReadingLogFullSummaryAndScope(t *testing.T) {
+	env := newLibraryHTTPEnv(t, readableTestValidator(), allowAllMiddleware, allowAllMiddleware)
+	book := *env.upload("summary.epub", []byte("summary tests")).BookID
+	base := "/api/v1/books/" + book + "/reading-log?"
+	type logPage struct {
+		Items      []readingSessionDTO
+		Summary    *store.LogSummary
+		Trend      []store.LogDay
+		NextCursor *string
+	}
+	read := func(q string, status int) logPage {
+		t.Helper()
+		return readingData[logPage](t, env.request("GET", base+q, nil, ""), status)
+	}
+	empty := read("", 200)
+	if empty.Summary == nil || empty.Summary.FirstAt != nil || empty.Trend == nil || len(empty.Trend) != 0 {
+		t.Fatal("invalid empty log")
+	}
+	// 第一条跨上海午夜，第二条与第一条结束时间相同，第三条跨天。
+	midnight := time.Date(2024, 2, 29, 16, 0, 0, 0, time.UTC)
+	for i, sec := range []int64{40, 80, 20} {
+		end := midnight
+		if i == 2 {
+			end = end.Add(24 * time.Hour)
+		}
+		_, err := env.store.CreateReadingSession(t.Context(), store.CreateReadingSessionParams{BookID: book, Profile: "web", SessionID: fmt.Sprintf("%032x", i+1), StartedAt: end.Add(-time.Duration(sec) * time.Second), EndedAt: end, DurationSeconds: sec, PagesDelta: int64(i + 1), Now: end})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := "sort=duration&limit=1&tz=Asia%2FShanghai"
+	first := read(q, 200)
+	summary := first.Summary
+	if len(first.Items) != 1 || first.Items[0].DurationSeconds != 80 || first.NextCursor == nil || summary.TotalSessions != 3 || summary.TotalPages != 6 || summary.TotalSeconds != 140 || summary.AverageSeconds != 47 || summary.LongestSeconds != 80 || summary.ActiveDays != 2 || !summary.FirstAt.Equal(midnight.Add(-80*time.Second)) || !summary.LastAt.Equal(midnight.Add(24*time.Hour)) || len(first.Trend) != 2 || first.Trend[0].Date != "2024-03-01" || first.Trend[0].TotalSeconds != 120 {
+		t.Fatalf("summary=%+v trend=%+v", summary, first.Trend)
+	}
+	token := "&cursor=" + url.QueryEscape(*first.NextCursor)
+	second := read(q+token, 200)
+	if second.Summary != nil || len(second.Items) != 1 || second.Items[0].DurationSeconds != 40 {
+		t.Fatal("wrong cursor page")
+	}
+	read("sort=oldest"+token, 400)
+	read(q+"&from=2024-03-01"+token, 400)
+	read("sort=duration&tz=UTC"+token, 400)
+	for _, invalid := range []string{"sort=unknown", "tz=Unknown/Name", "from=2023-02-29", "from=2024-03-02&to=2024-03-01"} {
+		read(invalid, 400)
+	}
+	only := read("from=2024-03-01&to=2024-03-01&sort=oldest", 200)
+	if len(only.Items) != 2 || only.Summary.TotalSeconds != 120 || only.Items[0].DurationSeconds != 40 {
+		t.Fatal("exclusive end day or wrong ordering")
+	}
+}

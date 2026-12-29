@@ -1,3 +1,4 @@
+import { useReaderViewport } from "../use-reader-viewport"
 import { useLayoutEffect, useRef } from "react"
 import type { ReactNode, RefObject } from "react"
 import { Pin, PinOff, X } from "lucide-react"
@@ -56,6 +57,7 @@ export function ReaderPanelFrame({
   children,
 }: ReaderPanelFrameProps) {
   const contentRef = useRef<HTMLDivElement | null>(null)
+  useReaderViewport(contentRef, mobile && open)
   const placement = useRef(sidebar)
   const installed = useInstalledPwa()
   const isMobile = useIsMobile()

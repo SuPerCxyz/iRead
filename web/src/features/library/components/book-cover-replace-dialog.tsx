@@ -35,6 +35,8 @@ export function BookCoverReplaceDialog({
   onOpenChange: (open: boolean) => void
   onConfirm: (candidate: BookCoverCandidate) => void
 }) {
+  const [attempt, setAttempt] = useState(0)
+  const [decoded, setDecoded] = useState(false)
   const [preview, setPreview] = useState<string | null>(null)
   const [previewFailed, setPreviewFailed] = useState(false)
   useEffect(() => {
@@ -50,7 +52,7 @@ export function BookCoverReplaceDialog({
       request.abort()
       if (objectURL) URL.revokeObjectURL(objectURL)
     }
-  }, [book.bookId, candidate.url, open])
+  }, [book.bookId, candidate.url, open, attempt])
 
   return (
     <Dialog open={open} onOpenChange={(next) => {
@@ -76,9 +78,15 @@ export function BookCoverReplaceDialog({
                 <div className="iread-cover-replace__fallback">
                   <ImageOff aria-hidden="true" />
                   <span>无法预览</span>
+                  <Button variant="outline" size="sm" onClick={() => {
+                    setPreview(null)
+                    setDecoded(false)
+                    setPreviewFailed(false)
+                    setAttempt(value => value + 1)
+                  }}>重试预览</Button>
                 </div>
               ) : preview ? (
-                <img src={preview} alt="候选封面预览" onError={() => { setPreviewFailed(true) }} />
+                <img src={preview} alt="候选封面预览" onLoad={() => setDecoded(true)} onError={() => { setPreviewFailed(true) }} />
               ) : <span role="status">正在加载封面…</span>}
             </div>
             <figcaption>新封面 · {candidate.source}</figcaption>
@@ -95,7 +103,7 @@ export function BookCoverReplaceDialog({
           <Button type="button" variant="outline" disabled={pending} onClick={() => { onOpenChange(false) }}>
             保留当前封面
           </Button>
-          <Button type="button" disabled={pending} onClick={() => { onConfirm(candidate) }}>
+          <Button type="button" disabled={pending || previewFailed || !decoded} onClick={() => { onConfirm(candidate) }}>
             {pending ? "正在更换…" : "更换封面"}
           </Button>
         </DialogFooter>

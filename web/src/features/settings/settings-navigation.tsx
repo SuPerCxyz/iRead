@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react"
-import { createPath, Link, useLocation } from "react-router-dom"
+import { confirmDraftExit } from "./use-draft-protection"
+import { createPath, Link, useLocation, useNavigate } from "react-router-dom"
 
 import { Button } from "@/components/ui/button"
 import { METADATA_SOURCES_PATH } from "@/lib/path"
@@ -20,23 +20,19 @@ type SettingsSection = (typeof settingsSections)[number]["id"]
 
 export function SettingsNavigation({ active }: { active: SettingsSection }) {
   const location = useLocation()
-  const navigation = useRef<HTMLElement>(null)
+  const navigate = useNavigate()
   const source = active === "metadata" ? location.state : { from: createPath(location), scrollY: 0 }
 
-  useEffect(() => {
-    const rail = navigation.current
-    if (!rail || rail.scrollWidth <= rail.clientWidth) return
-    const current = rail.querySelector('[aria-current="page"]')
-    if (!current) return
-
-    const bounds = rail.getBoundingClientRect()
-    const link = current.getBoundingClientRect()
-    if (link.left < bounds.left) rail.scrollLeft += link.left - bounds.left
-    if (link.right > bounds.right) rail.scrollLeft += link.right - bounds.right
-  }, [active])
-
   return (
-    <nav ref={navigation} className="iread-settings__navigation" aria-label="设置分组">
+    <nav className="iread-settings__navigation" aria-label="设置分组">
+      <label className="iread-settings-picker">设置分组
+        <select value={active} onChange={event => {
+          const next = settingsSections.find(section => section.id === event.target.value)
+          if (next && confirmDraftExit()) navigate(next.path, { state: next.id === "metadata" ? source : undefined })
+        }}>
+          {settingsSections.map(section => <option key={section.id} value={section.id}>{section.label}</option>)}
+        </select>
+      </label>
       {settingsSections.map(({ id, label, path }) => (
         <Button key={id} asChild size="sm" variant="ghost">
           <Link to={path} state={id === "metadata" ? source : undefined} aria-current={id === active ? "page" : undefined}>

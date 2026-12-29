@@ -14,7 +14,7 @@ import type {
   PDFPageProxy,
   RenderTask,
 } from "pdfjs-dist"
-import { findPdfPageMatches, PDF_SEARCH_LIMIT as SEARCH_LIMIT, type PdfSearchMatch } from "./search-model"
+import { findPdfPageMatches, PDF_SEARCH_LIMIT as SEARCH_LIMIT, type PdfSearchMatch, type PdfSearchOptions } from "./search-model"
 export type { PdfSearchMatch } from "./search-model"
 import workerSrc from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url"
 import workerCompatSrc from "./pdf.worker.compat.mjs?url&no-inline"
@@ -983,6 +983,8 @@ export class PdfReaderEngine {
     this.#emitLocation()
   }
 
+  getVisiblePages() { return [...this.#visiblePages] }
+
   getDiagnostics() {
     return {
       ...this.getNetworkStats(),
@@ -1135,6 +1137,7 @@ export class PdfReaderEngine {
         rect.setAttribute("width", String(Math.abs(right - left)))
         rect.setAttribute("height", String(Math.abs(top - bottom)))
         rect.setAttribute("data-iread-highlight", "")
+        rect.setAttribute("data-color", item.color ?? "yellow")
         svg.append(rect)
       }
     }
@@ -1259,7 +1262,7 @@ export class PdfReaderEngine {
     this.#clearSearchHighlights()
   }
 
-  async search(query: string, externalSignal?: AbortSignal): Promise<PdfSearchMatch[]> {
+  async search(query: string, externalSignal?: AbortSignal, options: PdfSearchOptions = {}): Promise<PdfSearchMatch[]> {
     this.clearSearch()
     const normalized = query.trim()
     if (!normalized) return []
@@ -1280,7 +1283,8 @@ export class PdfReaderEngine {
         const textContent = await page.getTextContent()
         if (cancelled()) return []
         const items = textContent.items.filter((item): item is typeof item & { str: string; hasEOL?: boolean } => "str" in item)
-        matches.push(...findPdfPageMatches(items, normalized, pageNumber, SEARCH_LIMIT - matches.length))
+        matches.push(...findPdfPageMatches(items, normalized, pageNumber, SEARCH_LIMIT - matches.length, options))
+        options.onProgress?.(pageNumber, this.#pageCount, matches.length)
         if (!this.#rendered.has(pageNumber) && !this.#renderPromises.has(pageNumber)) page.cleanup()
         if (matches.length >= SEARCH_LIMIT) break
       }

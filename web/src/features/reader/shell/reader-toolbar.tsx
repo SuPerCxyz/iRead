@@ -12,6 +12,7 @@ import {
   RotateCw,
   Search,
   Settings2,
+  StickyNote,
   ZoomIn,
   ZoomOut,
 } from "lucide-react"
@@ -83,7 +84,8 @@ interface ReaderTopToolbarProps {
   tocOnly?: boolean
   onOpenSettings?: () => void
   settingsOpen: boolean
-  searchFormat: "PDF" | "EPUB" | null
+  searchFormat: string | null
+  comicNotes?: { pages: number[]; pending: boolean; open: (page: number) => void }
   onOpenSearch: () => void
   onReturnToLocation?: () => void
   tocTriggerRef: RefObject<HTMLButtonElement | null>
@@ -110,6 +112,7 @@ export function ReaderTopToolbar({
   onOpenSettings,
   settingsOpen,
   searchFormat,
+  comicNotes,
   onOpenSearch,
   onReturnToLocation,
   tocTriggerRef,
@@ -189,6 +192,17 @@ export function ReaderTopToolbar({
             <TooltipContent>返回原处</TooltipContent>
           </Tooltip>
         ) : null}
+        {comicNotes?.pages.map(page => (
+          <Tooltip key={page}>
+            <TooltipTrigger asChild>
+              <Button size="sm" variant="ghost" aria-label={`第 ${page} 页笔记`}
+                disabled={comicNotes.pending} onClick={() => comicNotes.open(page)}>
+                <StickyNote aria-hidden="true" />{page}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>第 {page} 页笔记</TooltipContent>
+          </Tooltip>
+        ))}
         {searchFormat ? (
           <Tooltip>
             <TooltipTrigger asChild>

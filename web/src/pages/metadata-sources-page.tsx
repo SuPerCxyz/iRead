@@ -15,7 +15,7 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle }
 import { QueryError } from "@/features/library/components/query-error"
 import { describeApiError } from "@/features/library/errors"
 import {
-  deleteMetadataSource, fetchMetadataSources, metadataSourcesQueryKey, saveMetadataSource,
+  testMetadataSource, deleteMetadataSource, fetchMetadataSources, metadataSourcesQueryKey, saveMetadataSource,
   type MetadataSource, type MetadataSources,
 } from "@/features/settings/metadata-sources/api"
 import { MetadataSourceDialog } from "@/features/settings/metadata-sources/source-dialog"
@@ -42,7 +42,27 @@ export function MetadataSourcesPage() {
     refetchOnMount: "always",
   })
 
+  const [checks, setChecks] = useState<Record<string, { message: string; failed?: boolean }>>({})
+  const test = useMutation({
+    mutationFn: testMetadataSource,
+    networkMode: "always",
+    retry: false,
+    onSuccess: (data, id) => {
+      const message = `${new Date().toLocaleTimeString()} 连接成功 · ${data.elapsedMs} ms · 返回 ${data.matches} 条结果`
+      setChecks(previous => ({ ...previous, [id]: { message } }))
+    },
+    onError: (error, id) => {
+      const reason = describeApiError(error, { fallback: "请检查连接地址、认证与隐私设置后重试。" })
+      setChecks(previous => ({ ...previous, [id]: { failed: true, message: `${new Date().toLocaleTimeString()} 测试失败 · ${reason}` } }))
+    },
+  })
+
   function reflectChange(id: string, updated: MetadataSource | null) {
+    setChecks(previous => {
+      const next = { ...previous }
+      delete next[id]
+      return next
+    })
     queryClient.setQueryData<MetadataSources>(metadataSourcesQueryKey, (current) => {
       if (current === undefined) return current
       const providers = current.providers.filter((source) => source.id !== id)
@@ -89,79 +109,87 @@ export function MetadataSourcesPage() {
   return (
     <section className="iread-page" aria-labelledby="metadata-sources-title">
       <h1 id="metadata-sources-title" className="iread-sr-only" data-route-heading tabIndex={-1}>元数据来源</h1>
-      <div className="iread-page__content iread-metadata-sources__content">
+      <div className="iread-page__content iread-settings-layout">
         <SettingsNavigation active="metadata" />
-        <header className="iread-metadata-sources__toolbar">
-          <Button type="button" variant="outline" className="iread-metadata-sources__back" onClick={goBack}>
-            <ArrowLeft aria-hidden="true" />{label}
-          </Button>
-          <Button ref={newButton} type="button" disabled={query.data === undefined || change.isPending}
-            onClick={(event) => openEditor(null, event.currentTarget)}>
-            <Plus aria-hidden="true" />添加来源
-          </Button>
-        </header>
+        <div className="iread-settings__panel iread-metadata-sources__content">
+          <header className="iread-metadata-sources__toolbar">
+            <Button type="button" variant="outline" className="iread-metadata-sources__back" onClick={goBack}>
+              <ArrowLeft aria-hidden="true" />{label}
+            </Button>
+            <Button ref={newButton} type="button" disabled={query.data === undefined || change.isPending}
+              onClick={(event) => openEditor(null, event.currentTarget)}>
+              <Plus aria-hidden="true" />添加来源
+            </Button>
+          </header>
 
-        {query.isPending ? <p className="iread-metadata-sources__hint" role="status">正在加载来源…</p> : null}
-        {query.isError ? <QueryError title="无法加载来源" error={query.error} onRetry={() => void query.refetch()} /> : null}
-        {feedback?.error ? <Alert variant="destructive"><AlertDescription>{feedback.message}</AlertDescription></Alert> : null}
-        {feedback && !feedback.error ? <p className="iread-metadata-sources__hint" role="status">{feedback.message}</p> : null}
+          {query.isPending ? <p className="iread-metadata-sources__hint" role="status">正在加载来源…</p> : null}
+          {query.isError ? <QueryError title="无法加载来源" error={query.error} onRetry={() => void query.refetch()} /> : null}
+          {feedback?.error ? <Alert variant="destructive"><AlertDescription>{feedback.message}</AlertDescription></Alert> : null}
+          {feedback && !feedback.error ? <p className="iread-metadata-sources__hint" role="status">{feedback.message}</p> : null}
 
-        {query.data ? (
-          <>
-            <section className="iread-metadata-sources__section" aria-labelledby="builtin-sources-title">
-              <h2 id="builtin-sources-title">内置来源</h2>
-              <p className="iread-metadata-sources__hint">内置来源由部署配置管理。</p>
-              {query.data.builtin.length > 0 ? (
-                <ItemGroup className="iread-metadata-sources__list">
-                  {query.data.builtin.map((name) => (
-                    <Item key={name} role="listitem" variant="outline" size="sm">
-                      <ItemContent><ItemTitle>{builtinNames[name] ?? name}</ItemTitle></ItemContent>
-                      <Badge variant="secondary">已启用</Badge>
-                    </Item>
-                  ))}
-                </ItemGroup>
-              ) : <p className="iread-metadata-sources__hint">当前没有启用的内置来源。</p>}
-            </section>
-
-            <section className="iread-metadata-sources__section" aria-labelledby="custom-sources-title">
-              <h2 id="custom-sources-title">自定义来源</h2>
-              {query.data.providers.length > 0 ? (
-                <ItemGroup className="iread-metadata-sources__list">
-                  {query.data.providers.map((source) => {
-                    const toggleLabel = source.enabled ? "停用" : "启用"
-                    return (
-                      <Item key={source.id} role="listitem" variant="outline" className="iread-metadata-sources__row">
-                        <ItemContent className="iread-metadata-sources__source">
-                          <ItemTitle>{source.name}</ItemTitle>
-                          <ItemDescription>{source.baseUrl}</ItemDescription>
-                          <div className="iread-metadata-sources__status">
-                            <Badge variant={source.enabled ? "secondary" : "outline"}>{source.enabled ? "已启用" : "已停用"}</Badge>
-                            {source.hasAuthValue ? <Badge variant="outline">认证已配置</Badge> : null}
-                            <span>优先顺序 {source.priority}</span>
-                          </div>
-                        </ItemContent>
-                        <ItemActions className="iread-metadata-sources__actions">
-                          <Button type="button" size="sm" variant="outline" disabled={change.isPending} aria-label={`编辑 ${source.name}`}
-                            onClick={(event) => openEditor(source, event.currentTarget)}>编辑</Button>
-                          <Button type="button" size="sm" variant="outline" disabled={change.isPending} aria-label={`${toggleLabel} ${source.name}`}
-                            onClick={() => { setFeedback(null); change.mutate({ action: "toggle", source }) }}>{toggleLabel}</Button>
-                          <Button type="button" size="sm" variant="ghost" disabled={change.isPending} aria-label={`删除 ${source.name}`}
-                            onClick={(event) => {
-                              dialogTrigger.current = event.currentTarget
-                              change.reset()
-                              setFeedback(null)
-                              setDeletion(source)
-                            }}>删除</Button>
-                        </ItemActions>
+          {query.data ? (
+            <>
+              <section className="iread-metadata-sources__section" aria-labelledby="builtin-sources-title">
+                <h2 id="builtin-sources-title">内置来源</h2>
+                <p className="iread-metadata-sources__hint">内置来源由部署配置管理。</p>
+                {query.data.builtin.length > 0 ? (
+                  <ItemGroup className="iread-metadata-sources__list">
+                    {query.data.builtin.map((name) => (
+                      <Item key={name} role="listitem" variant="outline" size="sm">
+                        <ItemContent><ItemTitle>{builtinNames[name] ?? name}</ItemTitle></ItemContent>
+                        <Badge variant="secondary">已启用</Badge>
                       </Item>
-                    )
-                  })}
-                </ItemGroup>
-              ) : <PageEmpty icon={Database} title="暂无自定义来源" description="添加来源后，可用于补全书籍元数据。" />}
-            </section>
-          </>
-        ) : null}
+                    ))}
+                  </ItemGroup>
+                ) : <p className="iread-metadata-sources__hint">当前没有启用的内置来源。</p>}
+              </section>
 
+              <section className="iread-metadata-sources__section" aria-labelledby="custom-sources-title">
+                <h2 id="custom-sources-title">自定义来源</h2>
+                <p className="iread-metadata-sources__hint">仅可测试已启用的来源。测试使用固定样例，不发送书库内容。最近结果仅在本页保留。</p>
+                {query.data.providers.length > 0 ? (
+                  <ItemGroup className="iread-metadata-sources__list">
+                    {query.data.providers.map((source) => {
+                      const toggleLabel = source.enabled ? "停用" : "启用"
+                      return (
+                        <Item key={source.id} role="listitem" variant="outline" className="iread-metadata-sources__row">
+                          <ItemContent className="iread-metadata-sources__source">
+                            <ItemTitle>{source.name}</ItemTitle>
+                            <ItemDescription>{source.baseUrl}</ItemDescription>
+                            <div className="iread-metadata-sources__status">
+                              <Badge variant={source.enabled ? "secondary" : "outline"}>{source.enabled ? "已启用" : "已停用"}</Badge>
+                              {source.hasAuthValue ? <Badge variant="outline">认证已配置</Badge> : null}
+                              <span>优先顺序 {source.priority}</span>
+                            </div>
+                            {checks[source.id] && <p role={checks[source.id].failed ? "alert" : "status"}>{checks[source.id].message}</p>}
+                          </ItemContent>
+                          <ItemActions className="iread-metadata-sources__actions">
+                            <Button type="button" size="sm" variant="outline" disabled={!source.enabled || change.isPending || test.isPending}
+                              aria-label={`测试连接 ${source.name}`} onClick={() => test.mutate(source.id)}>
+                              {test.isPending && test.variables === source.id ? "测试中…" : checks[source.id]?.failed ? "重试连接" : "测试连接"}
+                            </Button>
+                            <Button type="button" size="sm" variant="outline" disabled={change.isPending || test.isPending} aria-label={`编辑 ${source.name}`}
+                              onClick={(event) => openEditor(source, event.currentTarget)}>编辑</Button>
+                            <Button type="button" size="sm" variant="outline" disabled={change.isPending || test.isPending} aria-label={`${toggleLabel} ${source.name}`}
+                              onClick={() => { setFeedback(null); change.mutate({ action: "toggle", source }) }}>{toggleLabel}</Button>
+                            <Button type="button" size="sm" variant="ghost" disabled={change.isPending || test.isPending} aria-label={`删除 ${source.name}`}
+                              onClick={(event) => {
+                                dialogTrigger.current = event.currentTarget
+                                change.reset()
+                                setFeedback(null)
+                                setDeletion(source)
+                              }}>删除</Button>
+                          </ItemActions>
+                        </Item>
+                      )
+                    })}
+                  </ItemGroup>
+                ) : <PageEmpty icon={Database} title="暂无自定义来源" description="添加来源后，可用于补全书籍元数据。" />}
+              </section>
+            </>
+          ) : null}
+
+        </div>
         <MetadataSourceDialog source={editor?.source ?? null} open={editor !== null} onClose={() => setEditor(null)}
           restoreFocus={restoreFocus} onSaved={(source) => {
             setFeedback({ message: "已保存来源。" })
@@ -178,8 +206,8 @@ export function MetadataSourcesPage() {
               <p className="iread-metadata-sources__error" role="alert">{describeApiError(change.error, { fallback: "删除失败，请重试。" })}</p>
             ) : null}
             <AlertDialogFooter>
-              <AlertDialogCancel disabled={change.isPending}>取消</AlertDialogCancel>
-              <AlertDialogAction variant="destructive" disabled={change.isPending} onClick={(event) => {
+              <AlertDialogCancel disabled={change.isPending || test.isPending}>取消</AlertDialogCancel>
+              <AlertDialogAction variant="destructive" disabled={change.isPending || test.isPending} onClick={(event) => {
                 event.preventDefault()
                 if (deletion !== null) change.mutate({ action: "delete", source: deletion })
               }}>{change.isPending ? "正在删除…" : "删除来源"}</AlertDialogAction>

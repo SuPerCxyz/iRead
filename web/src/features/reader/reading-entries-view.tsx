@@ -13,12 +13,31 @@ import { siyuanPath, type SiyuanConfig } from "@/features/settings/content-priva
 import { ApiError, apiGet, apiPost } from "@/lib/api"
 import { useLoginOnAuthError } from "@/features/library/hooks"
 
-import { chapterFavoritesKey, getReadingEntries, readingLibraryMarkdown, readingNotesMarkdown, setChapterFavorite, updateChapterFavorite, useReadingEntries, type ReadingEntry } from "./reading-entries"
+import { chapterFavoritesKey, getReadingEntries, readingLibraryMarkdown, readingNotesMarkdown, setChapterFavorite, updateChapterFavorite, useReadingEntries, type EntryFilter, type ReadingEntry } from "./reading-entries"
+import { useEntryFilter } from "./use-entry-filter"
 import { ReadingNoteDialog } from "./reading-note-dialog"
-import { annotationKey, readingEntriesKey, setAnnotationNote, setAnnotationState, setSelectionAnnotation } from "./reading-tools"
+import { markColors, colorOptions, type MarkColor, annotationKey, readingEntriesKey, setAnnotationNote, setAnnotationState, setSelectionAnnotation } from "./reading-tools"
 
-export function ReadingEntriesList({ query, showBook, canRead = true, searching = false }: {
+function groupEntries(entries: ReadingEntry[], byChapter: boolean) {
+  const groups = new Map<string, { label: string; rows: ReadingEntry[] }>()
+  for (const entry of entries) {
+    const target = entry.kind === "chapter" ? entry.chapter : entry.selection
+    const titles = entry.kind === "chapter" ? entry.chapter.titles : entry.selection.sectionTitles
+    const date = entry.createdAt ? new Date(entry.createdAt).toLocaleDateString() : "日期未知"
+    const locator = entry.kind === "selection" ? entry.selection.location.locatorPayload : null
+    const fallback = locator && ("page" in locator ? `第 ${locator.page} 页` : `第 ${locator.spineIndex + 1} 章`)
+    const label = byChapter ? target.bookTitle + " · " + (titles?.join(" / ") || fallback || "未分章") : date
+    const key = byChapter ? target.bookId + ":" + label : date
+    const group = groups.get(key) ?? { label, rows: [] }
+    group.rows.push(entry)
+    groups.set(key, group)
+  }
+  return [...groups.values()].flatMap(({ label, rows }) => rows.map((item, index) => ({ item, heading: index ? "" : label })))
+}
+
+export function ReadingEntriesList({ query, showBook, group, canRead = true, searching = false }: {
   query: ReturnType<typeof useReadingEntries>
+  group: string
   searching?: boolean
   showBook: boolean
   canRead?: boolean
@@ -36,7 +55,11 @@ export function ReadingEntriesList({ query, showBook, canRead = true, searching 
     ])
   }
   const change = useMutation({
-    mutationFn: async ({ item, restore }: { item: ReadingEntry; restore?: boolean }) => {
+    mutationFn: async ({ item, restore, color }: { item: ReadingEntry; restore?: boolean; color?: MarkColor }) => {
+      if (color && item.kind === "selection") {
+        await setAnnotationState(item.selection, "highlighted", true, color)
+        return
+      }
       if (item.kind === "chapter") {
         if (restore && !item.chapter.note) await setChapterFavorite(item.chapter.bookId, item.chapter.fileVersion, item.chapter, true)
         else await updateChapterFavorite(item.chapter, { saved: restore || !item.chapter.saved })
@@ -48,10 +71,10 @@ export function ReadingEntriesList({ query, showBook, canRead = true, searching 
     },
     networkMode: "always",
     onMutate: () => setNotice(null),
-    onSuccess: async (_, { item, restore }) => {
+    onSuccess: async (_, { item, restore, color }) => {
       const target = item.kind === "chapter" ? item.chapter : item.selection
-      setUndo(!restore && target.saved && target.available ? item : null)
-      setNotice(restore || !target.saved ? "已收藏。" : "已取消收藏。")
+      setUndo(!color && !restore && target.saved && target.available ? item : null)
+      setNotice(color ? "高亮已改为" + markColors[color] + "。" : restore || !target.saved ? "已收藏。" : "已取消收藏。")
       await refresh(target.bookId)
     },
   })
@@ -59,7 +82,8 @@ export function ReadingEntriesList({ query, showBook, canRead = true, searching 
   const [review, setReview] = useState<number | null>(null)
   const all = query.data?.pages.flatMap(page => page.items) ?? []
   const index = Math.max(0, Math.min(review ?? 0, all.length - 1))
-  const entries = review === null ? all : all.slice(index, index + 1)
+  const counts = query.data?.pages[0]?.counts
+  const entries = review === null ? groupEntries(all, group === "chapter") : all.slice(index, index + 1).map(item => ({ item, heading: "" }))
   async function advance() {
     if (query.hasNextPage && index + 1 === all.length) {
       const more = await query.fetchNextPage()
@@ -81,7 +105,7 @@ export function ReadingEntriesList({ query, showBook, canRead = true, searching 
       </Button> : null}
       {change.isError ? (
         <Alert variant="destructive"><AlertDescription>
-          {describeApiError(change.error, { fallback: "未能更新收藏，请重试。" })}
+          {describeApiError(change.error, { fallback: "未能更新书摘，请重试。" })}
           <Button type="button" size="sm" variant="outline" onClick={() => {
             if (change.variables) change.mutate(change.variables)
           }}>重试</Button>
@@ -92,6 +116,11 @@ export function ReadingEntriesList({ query, showBook, canRead = true, searching 
           description="阅读时可以收藏章节，或者选中文字后添加划线、收藏和笔记。" />
           : <p className="iread-book__muted">暂无划线与收藏。</p>
       ) : null}
+      {counts && <div className="iread-entry-counts" aria-label="当前范围统计">
+        <span>划线 <strong>{counts.highlighted}</strong></span>
+        <span>笔记 <strong>{counts.notes}</strong></span>
+        <span>收藏 <strong>{counts.saved}</strong></span>
+      </div>}
       {showBook && !!all.length && <div className="iread-excerpts__header">
         {review === null ? <Button variant="outline" size="sm" onClick={() => setReview(0)}>逐条回顾</Button> : <>
           <Button variant="outline" size="sm" disabled={!index} onClick={() => setReview(index - 1)}>上一条</Button>
@@ -102,17 +131,19 @@ export function ReadingEntriesList({ query, showBook, canRead = true, searching 
         </>}
       </div>}
       {entries.length ? (
-        <ul className="iread-annotation-list">
-          {entries.map(item => {
+        <ul className="iread-annotation-list iread-grouped-entries">
+          {entries.map(({ item, heading }) => {
             const target = item.kind === "chapter" ? item.chapter : item.selection
             const labels = item.kind === "chapter" ? item.chapter.titles : item.selection.sectionTitles
             const to = `/read/${encodeURIComponent(target.bookId)}?${item.kind === "chapter" ? "chapter" : "annotation"}=${target.id}`
             return (
               <li key={`${item.kind}:${target.id}`}>
+                {heading && <h3>{heading}</h3>}
                 {showBook ? <p className="iread-excerpts__book">{target.bookTitle}</p> : null}
                 {item.createdAt && <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString()}</time>}
                 {labels?.length ? <p className="iread-reading-entry__path">{labels.join(" / ")}</p> : null}
-                {item.kind === "selection" ? <blockquote>{item.selection.quote}</blockquote> : null}
+                {item.kind === "selection" && item.selection.highlighted && <small>{markColors[item.selection.color ?? "yellow"]}划线</small>}
+                {item.kind === "selection" ? <blockquote data-color={item.selection.highlighted ? item.selection.color ?? "yellow" : undefined}>{item.selection.quote}</blockquote> : null}
                 {target.note ? <p className="iread-reading-entry__note">{target.note}</p> : null}
                 {!target.available ? <p>原件已更新，无法定位。</p> : !canRead ? <p>当前原件无法打开。</p> : null}
                 <div className="iread-annotation-list__actions">
@@ -124,6 +155,13 @@ export function ReadingEntriesList({ query, showBook, canRead = true, searching 
                   {!target.available && (item.kind === "selection" || labels?.length) ? <Button asChild size="sm" variant="outline">
                     <Link to="/library?scope=text" state={{ relocate: item.kind === "selection" ? item.selection.quote : labels?.at(-1) }}>重新查找原文</Link>
                   </Button> : null}
+                  {item.kind === "selection" && item.selection.highlighted && target.available &&
+                    <div className="iread-mark-palette" role="group" aria-label="修改划线颜色">
+                      {colorOptions.map(color => <Button key={color} data-color={color} size="icon-sm" variant="ghost"
+                        disabled={change.isPending} aria-pressed={(item.selection.color ?? "yellow") === color}
+                        title={markColors[color]} aria-label={"改为" + markColors[color]}
+                        onClick={() => change.mutate({ item, color })}><span aria-hidden="true" /></Button>)}
+                    </div>}
                   {target.saved || target.available ? <Button size="sm" variant="ghost" disabled={change.isPending}
                     onClick={() => change.mutate({ item })}>{target.saved ? "取消收藏" : "收藏"}</Button> : null}
                   {target.available || target.note ? <Button size="sm" variant="ghost" onClick={() => {
@@ -163,7 +201,7 @@ function selectNoteFile(title: string) {
     types: [{ description: "Markdown", accept: { "text/markdown": [".md"] } }] })
 }
 
-export function ReadingNotesExport({ bookId, bookTitle, disabled, search = "", tag = "" }: { tag?: string; search?: string; bookId: string; bookTitle: string; disabled?: boolean }) {
+export function ReadingNotesExport({ bookId, bookTitle, disabled, search = "", tag = "", filter }: { filter?: EntryFilter; tag?: string; search?: string; bookId: string; bookTitle: string; disabled?: boolean }) {
   const [concise, setConcise] = useState(false)
   const [preview, setPreview] = useState<{ notebook: string; title: string; count: number; markdown: string; bookIds: string[] } | null>(null)
   const active = useRef<AbortController | null>(null)
@@ -184,7 +222,7 @@ export function ReadingNotesExport({ bookId, bookTitle, disabled, search = "", t
       const entries: ReadingEntry[] = []
       let before: string | undefined
       do {
-        const page = await getReadingEntries(bookId, true, before, request.signal, search, tag)
+        const page = await getReadingEntries(bookId, true, before, request.signal, search, tag, filter)
         entries.push(...page.items)
         before = page.next ?? undefined
       } while (before)
@@ -288,14 +326,17 @@ export function ReadingNotesExport({ bookId, bookTitle, disabled, search = "", t
 }
 
 export function BookReadingEntries({ bookId, bookTitle, canRead }: { bookId: string; bookTitle: string; canRead: boolean }) {
-  const query = useReadingEntries(bookId, true)
+  const { filter, controls, group, filtered } = useEntryFilter()
+  const key = JSON.stringify([bookId, filter])
+  const query = useReadingEntries(bookId, true, "", "", filter)
   return (
     <section className="iread-book__reading-entries" aria-labelledby="book-reading-entries">
       <header className="iread-excerpts__header">
         <h2 id="book-reading-entries">划线与收藏</h2>
-        <ReadingNotesExport key={bookId} bookId={bookId} bookTitle={bookTitle} disabled={!query.data?.pages.some(page => page.items.length)} />
+        {controls}
+        <ReadingNotesExport key={key} filter={filter} bookId={bookId} bookTitle={bookTitle} disabled={!query.data?.pages.some(page => page.items.length)} />
       </header>
-      <ReadingEntriesList query={query} showBook={false} canRead={canRead} />
+      <ReadingEntriesList key={key} group={group} searching={filtered} query={query} showBook={false} canRead={canRead} />
     </section>
   )
 }

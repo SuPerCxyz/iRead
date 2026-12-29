@@ -180,7 +180,8 @@ export function WeeklyReadingWidget({
       }
     >
       <p className="iread-home-widget__value" data-home-weekly-seconds={stats.totalSeconds}>
-        {formatReadingDuration(stats.totalSeconds)}
+        {formatReadingDuration(stats.totalSeconds).split(/(\d+)/).map((part, index) => !part ? null
+          : <span key={index} className={index % 2 ? undefined : "iread-home-widget__unit"}>{part}</span>)}
       </p>
       <ol className="iread-home-bars" aria-label="本周每日阅读时长">
         {series.map((day, index) => (
@@ -405,6 +406,7 @@ export function YearGoalWidget({
     return (
       <WidgetFrame icon={Target} label="年度目标">
         <div className="iread-home-goal__empty">
+          <p className="iread-home-widget__value" aria-hidden="true">—</p>
           <p className="iread-home-widget__muted">
             还没有设置年度目标。
           </p>

@@ -3,7 +3,7 @@ import { useInfiniteQuery } from "@tanstack/react-query"
 import { apiGet, apiPut, isRecord } from "@/lib/api"
 
 import type { PdfChapterTarget } from "./pdf"
-import { invalidReadingResponse, parseAnnotation, readingEntriesKey, type ReaderAnnotation } from "./reading-tools"
+import { invalidReadingResponse, markColors, parseAnnotation, readingEntriesKey, type ReaderAnnotation } from "./reading-tools"
 import { parseReaderLocation, type EpubAnchorLocatorPayload } from "./types"
 
 type ChapterTarget = {
@@ -36,7 +36,9 @@ export type ChapterFavoriteTarget = ChapterTarget
 
 export type ReadingEntry = { createdAt?: string } & ({ kind: "selection"; selection: ReaderAnnotation } | { kind: "chapter"; chapter: ChapterFavorite })
 
+export interface EntryFilter { type: string; color: string }
 export interface ReadingEntryPage {
+  counts?: { highlighted: number; notes: number; saved: number }
   items: ReadingEntry[]
   next: string | null
   books: { id: string; title: string }[]
@@ -134,10 +136,12 @@ export async function updateChapterFavorite(item: ChapterFavorite, change: { sav
   return data === null ? null : readChapter(data)
 }
 
-export async function getReadingEntries(bookId: string, all: boolean, before?: string, signal?: AbortSignal, search = "", tag = ""): Promise<ReadingEntryPage> {
+export async function getReadingEntries(bookId: string, all: boolean, before?: string, signal?: AbortSignal, search = "", tag = "", filter?: EntryFilter): Promise<ReadingEntryPage> {
   const query = new URLSearchParams()
   if (bookId) query.set("bookId", bookId)
   if (all) query.set("view", "all")
+  if (filter?.type) query.set("type", filter.type)
+  if (filter?.color) query.set("color", filter.color)
   if (tag) query.set("tag", tag)
   if (search) query.set("q", search)
   if (before) query.set("before", before)
@@ -153,13 +157,16 @@ export async function getReadingEntries(bookId: string, all: boolean, before?: s
     if (!isRecord(raw) || typeof raw.id !== "string" || typeof raw.title !== "string") invalidReadingResponse()
     return { id: raw.id, title: raw.title }
   }) : []
-  return { items, next: data.next, books }
+  const counts = data.counts
+  return { items, next: data.next, books, counts: isRecord(counts) &&
+    typeof counts.highlighted === "number" && typeof counts.notes === "number" && typeof counts.saved === "number"
+    ? { highlighted: counts.highlighted, notes: counts.notes, saved: counts.saved } : undefined }
 }
 
-export function useReadingEntries(bookId: string, all = false, search = "", tag = "") {
+export function useReadingEntries(bookId: string, all = false, search = "", tag = "", filter?: EntryFilter) {
   return useInfiniteQuery({
-    queryKey: [...readingEntriesKey, bookId, all, search, tag],
-    queryFn: ({ pageParam, signal }) => getReadingEntries(bookId, all, pageParam ?? undefined, signal, search, tag),
+    queryKey: [...readingEntriesKey, bookId, all, search, tag, filter],
+    queryFn: ({ pageParam, signal }) => getReadingEntries(bookId, all, pageParam ?? undefined, signal, search, tag, filter),
     initialPageParam: null as string | null,
     getNextPageParam: page => page.next,
     networkMode: "always",
@@ -183,7 +190,10 @@ export function readingNotesMarkdown(bookTitle: string, entries: ReadingEntry[],
     const item = entry.kind === "chapter" ? entry.chapter : entry.selection
     const titles = entry.kind === "chapter" ? entry.chapter.titles : entry.selection.sectionTitles
     parts.push(`## ${titles?.length ? markdownText(titles.join(" / ")).replace(/\n/g, " ") : entry.kind === "chapter" ? "章节" : "选段"}`)
-    if (entry.kind === "selection") parts.push(markdownBlock(entry.selection.quote))
+    if (entry.kind === "selection") {
+      if (entry.selection.highlighted) parts.push(`**${markColors[entry.selection.color ?? "yellow"]}高亮**`)
+      parts.push(markdownBlock(entry.selection.quote))
+    }
     if (item.note) parts.push(`**笔记**\n\n${markdownBlock(item.note)}`)
     if (concise) continue
     let position: string
@@ -203,6 +213,8 @@ export function readingNotesMarkdown(bookTitle: string, entries: ReadingEntry[],
         const pages = [...new Set(entry.selection.rects.map(rect => rect.page))].sort((a, b) => a - b)
         const start = entry.selection.rects.find(rect => rect.page === page)
         position = `PDF 第 ${pages.length ? pages.join("、") : page} 页${start ? `，起点 PDF X ${start.left}，PDF Y ${start.top}` : ""}`
+      } else if (locator.locatorType === "comic-page") {
+        position = `漫画第 ${locator.locatorPayload.page} 页`
       } else if (locator.locatorType === "epub-cfi") {
         position = `${locator.locatorPayload.href} ${locator.locatorPayload.cfi}`.trim()
       } else {

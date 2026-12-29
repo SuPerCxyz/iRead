@@ -1,3 +1,4 @@
+import { useDraftProtection } from "@/features/settings/use-draft-protection"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { useId, useRef, useState } from "react"
 
@@ -18,6 +19,7 @@ import { fetchBookDetail, updateManualBookMetadata } from "../api"
 import { describeApiError } from "../errors"
 import { libraryQueryKeys } from "../query-keys"
 import type { BookDetail, ManualBookMetadataPatch } from "../types"
+import { useEditClose } from "./use-edit-close"
 import { QueryError } from "./query-error"
 
 const textFields = [
@@ -77,12 +79,13 @@ function BookMetadataForm({ book, onSubmit, onCancel, saving, error }: {
   const [initial] = useState(() => draftFromBook(book))
   const [draft, setDraft] = useState(initial)
   const changes = metadataChanges(initial, draft)
+  useDraftProtection(Object.keys(changes).length > 0)
   const canSave = Object.keys(changes).length > 0 &&
     (typeof changes.seriesIndex !== "number" || Number.isFinite(changes.seriesIndex))
   const setField = (field: keyof MetadataDraft, value: string) => setDraft((current) => ({ ...current, [field]: value }))
 
   return (
-    <form className="iread-book-metadata-form" aria-busy={saving} onSubmit={(event) => {
+    <form className="iread-book-metadata-form" aria-busy={saving} data-dirty={Object.keys(changes).length > 0} onSubmit={(event) => {
       event.preventDefault()
       if (!saving && canSave) onSubmit(changes)
     }}>
@@ -115,6 +118,8 @@ function BookMetadataForm({ book, onSubmit, onCancel, saving, error }: {
         <Alert variant="destructive"><AlertDescription>{describeApiError(error)}</AlertDescription></Alert>
       ) : null}
       <DialogFooter>
+        <Button type="button" variant="ghost" disabled={saving || !Object.keys(changes).length}
+          onClick={() => setDraft(initial)}>还原表单</Button>
         <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>取消</Button>
         <Button type="submit" disabled={saving || !canSave}>
           {saving ? "正在保存…" : "保存"}
@@ -133,7 +138,7 @@ function BookMetadataLoader({ bookId, ...formProps }: Omit<Parameters<typeof Boo
     refetchOnMount: "always",
   })
   if (query.isPending || !query.isFetchedAfterMount) return <Skeleton className="iread-book-metadata-form__loading" />
-  if (query.isError) return <QueryError title="无法读取元数据" error={query.error} onRetry={() => void query.refetch()} />
+  if (!query.data) return <QueryError title="无法读取元数据" error={query.error} onRetry={() => void query.refetch()} />
   return <BookMetadataForm book={query.data} {...formProps} />
 }
 
@@ -152,17 +157,19 @@ export function BookMetadataDialog({ bookId, title, open, onOpenChange, onSaved,
     onSuccess: () => { onOpenChange(false); onSaved() },
     onSettled: () => { saving.current = false },
   })
+  const { content, requestClose, confirmation } = useEditClose(() => {
+    mutation.reset()
+    onOpenChange(false)
+  })
   const changeOpen = (next: boolean) => {
-    if (!next && saving.current) return
-    if (!next) mutation.reset()
-    onOpenChange(next)
+    if (!next && !saving.current) requestClose()
   }
   const keepOpenWhileSaving = (event: Event) => {
     if (saving.current) event.preventDefault()
   }
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
-      <DialogContent className="iread-book-metadata-dialog" onCloseAutoFocus={restoreFocus}
+      <DialogContent ref={content} className="iread-book-metadata-dialog" onCloseAutoFocus={restoreFocus}
         showCloseButton={!mutation.isPending} onEscapeKeyDown={keepOpenWhileSaving}
         onInteractOutside={keepOpenWhileSaving}>
         <DialogHeader>
@@ -175,6 +182,7 @@ export function BookMetadataDialog({ bookId, title, open, onOpenChange, onSaved,
             saving.current = true
             mutation.mutate(changes)
           }} /> : null}
+        {confirmation}
       </DialogContent>
     </Dialog>
   )

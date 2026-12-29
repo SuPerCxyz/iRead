@@ -571,7 +571,7 @@ SW 预缓存仅包含版本化 Shell 静态资产、本地安装图标及阅读�
 - 登录后的 `GET /api/v1/system/writer` 提供 writer，可为 available、missing 或 isolation_unavailable。缺少隔离时转换任务报 document_isolation_unavailable。
 - `PUT /api/v1/books/{bookId}/annotations` 保持既有定位字段，允许以 `expected:{id,highlighted,saved,note}` 和 `desired:{highlighted,saved,note}` 替代单字段修改。两组字段全部必填。空笔记使用空串，新建的 expected.id 为 0。比较失败返回 409 annotation_conflict。删除全部状态返回 null。
 - 书籍详情增加 trashed。系列项增加 status、canRead、canPreview。batch 返回 updated 为去重后处理的图书数量，含状态已经一致的图书。
-- 设备创建新增 kind，默认 opds。kobo 要求 bookId，password 是 15 分钟可用一次的配送码，`POST /kobo` 表单字段为 code。koreader 仅接受 `/kosync` 下的登录、读取和写入，不开放注册。管理员 `GET /api/v1/devices/{id}/progress` 获取最近 100 项 `{items:[{document,progress,percentage,device,device_id,timestamp}]}`，百分比为 0–1，时间戳为秒。
+- 设备创建新增 kind，默认 opds。kobo 要求 bookId，password 是 15 分钟可用一次的配送码，`POST /kobo` 表单字段为 code。无效码返回 403，兑换故障返回 500，无法打开原件时保留下载错误状态码。以上错误均保留 HTML 表单，不回显输入。成功兑换后原码已消费。koreader 仅接受 `/kosync` 下的登录、读取和写入，不开放注册。管理员 `GET /api/v1/devices/{id}/progress` 获取最近 100 项 `{items:[{document,progress,percentage,device,device_id,timestamp}]}`，百分比为 0–1，时间戳为秒。
 - `GET /api/v1/notes/siyuan` 返回 `{configured,enabled,notebookId}`，PUT 接收 `{enabled}`，POST 接收 `{bookIds,title,markdown}` 并返回 `{id}`。仅真实会话可调用，服务端按配置固定目标，拒绝重定向。内容外联记录新增 siyuan。无法确认写入时 502 notes_unconfirmed，不自动重试。
 
 ## 30. 进度重置、整理迁移和容量（阶段 48、49、51、52）
@@ -606,3 +606,12 @@ SW 预缓存仅包含版本化 Shell 静态资产、本地安装图标及阅读�
 - `GET /api/v1/imports` 新增 `unchanged`，为 duplicates 中按文件身份直接跳过的数量。文件身份摘要和图书关联跨进程保留，移除源文件不会删除原件。
 - 管理员 `POST /api/v1/devices/{id}/exchange` 接收 `{bookId,document,action:"preview"}`，返回 `{token,localPage,remotePage,pageCount,canPull,canPush,reason}`。显式选择 pull 或 push 时携带相同上下文与 token，分页图书按 1 起算，不能映射时拒绝。版本、撤销、隐私或任一进度已变不得继续，重新获取预览。
 - `POST /api/v1/devices` 支持 `kind:"kobo-sync"`。创建响应额外返回一次性显示的完整 endpoint，含凭据，禁止日志记录。该端点下 GET `/v1/initialization` 和 `/v1/library/sync` 支持同步初始化与分批目录，使用 `X-Kobo-SyncToken`，有余项时 `X-Kobo-Sync: continue`。GET `/v1/library/{Ids}/metadata`、GET/PUT `/v1/library/{Ids}/state`、登记的原件和封面链接仅对已授权非私密 EPUB 开放。Kobo 定位独立保存。管理员 DELETE 设备后凭据失效，备份和恢复不带设备及关联状态。既有 kind=kobo 的一次性浏览器单书领取保留。
+
+## 阶段 67 增量协议
+
+以下均沿用 /api/v1 前缀和原鉴权、CSRF 及响应封装。
+
+- GET /books/{bookId}/reading-log 保留 cursor、limit、items、nextCursor。新增可选 from、to（YYYY-MM-DD，含首尾）、tz（IANA，默认 Asia/Shanghai）、sort（newest 默认、oldest、duration 最长优先）。按 endedAt 本地日归属。第一页提供 summary 的 totalSeconds、totalSessions、totalPages、activeDays、firstAt、lastAt、longestSeconds、averageSeconds，首尾为最早开始和最近结束或 null，平均取整数秒。trend 按日期升序列出有记录的 {date,totalSeconds,sessions}。筛选变化后重取首页。
+- POST /books/batch 可附 series 指定原系列名。存在不在该系列或已回收的卷返回 409 series_conflict，不写任何条目。updated 仍表示去重后处理量。
+- GET /books/{bookId}/annotations 保留 before，新增互斥的 page（从 1 起）、spineIndex（从 0 起）、id。PDF 任一矩形命中即返回；无匹配时 items 为空。标注和 reading-entries 中的 selection 增加 color（yellow 默认、green、blue、pink）。GET /reading-entries 的 color 仅命中该色高亮。type=highlight|note|saved|chapter 分别筛选高亮、笔记、收藏或章节。保留 view=all 以包含纯高亮。首页 counts:{highlighted,notes,saved} 统计当前全部筛选条件匹配的所有条目，可重叠，books 继续提供该视图和书籍标签下的可选书名。PUT 标注支持 field=highlighted 且 value=true 时提供 color；按编号可仅提交 color。expected、desired 可选颜色，旧客户端省略时不比较或覆盖颜色。漫画使用 comic-page，rects 为空，quote 由服务器固定为“第 X 页”，支持 note 和 saved。
+- POST /metadata-providers/{id}/test 请求体为 {}，仅测试已启用的自定义来源。成功返回 {ok:true,elapsedMs,matches}，空结果也可成功，不返回候选、认证资料或内部错误。备份接口保持现有语义。

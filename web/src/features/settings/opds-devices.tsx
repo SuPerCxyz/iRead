@@ -1,3 +1,4 @@
+import { useDraftProtection } from "./use-draft-protection"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 
@@ -36,6 +37,7 @@ export function OpdsDevices() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState("")
+  useDraftProtection(!!credential || !!name.trim())
   async function update(revoke?: Device) {
     setBusy(true)
     setError(null)
@@ -96,6 +98,8 @@ export function OpdsDevices() {
     </div>}
     {error && !target && <p role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
+    {devices.isPending && <p role="status">正在读取阅读设备…</p>}
+    {devices.isSuccess && !devices.data.items.length && <p>尚未授权阅读设备。</p>}
     {devices.isError && <QueryError title="无法读取阅读设备" error={devices.error} onRetry={() => void devices.refetch()} />}
     <ul className="iread-offline-library__list">
       {devices.data?.items.map(device => <li key={device.id}>
@@ -150,6 +154,7 @@ export function KoboDelivery({ bookId, title }: { bookId: string; title: string 
   const [code, setCode] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
+  useDraftProtection(!!code)
   async function create() {
     setBusy(true)
     setError("")

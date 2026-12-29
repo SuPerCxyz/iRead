@@ -307,6 +307,7 @@ export function AppearanceSettings() {
           <Field>
             <FieldLabel id="theme-mode-label">主题模式</FieldLabel>
             <RadioGroup
+              className="iread-mode-options"
               aria-labelledby="theme-mode-label"
               value={value.themeMode}
               onKeyDown={handleThemeModeKeyDown}

@@ -1,6 +1,6 @@
 import { ReadingReset } from "./reading-reset"
 import { KoboDelivery } from "@/features/settings/opds-devices"
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { Link, createPath, useLocation } from "react-router-dom"
 
 import { Button } from "@/components/ui/button"
@@ -10,12 +10,11 @@ import { ContentPrivacy } from "@/features/settings/content-privacy"
 import { BookOfflinePanel } from "@/features/offline/book-offline-panel"
 import { formatReadingDuration } from "@/features/reading/types"
 
-import { fetchBookReadingLog, fetchRelatedBooks } from "../api"
+import { fetchRelatedBooks } from "../api"
 import { useLoginOnAuthError } from "../hooks"
 import { libraryQueryKeys } from "../query-keys"
 import { FORMAT_LABELS, formatByteSize, formatProgressPercent, isDocumentFormat, type BookDetail, type RelatedBookReason } from "../types"
 import { BookCover } from "./book-cover"
-import { formatBookDateTime } from "./book-info"
 import { QueryError } from "./query-error"
 
 function formatDuration(seconds: number): string {
@@ -35,9 +34,6 @@ export function BookFilePanel({ book }: { book: BookDetail }) {
         <div className="iread-book__fact"><dt>文件大小</dt><dd>{formatByteSize(book.byteSize)}</dd></div>
       </dl>
       <div className="iread-excerpts__header">
-        {book.series && <Button asChild variant="outline"><Link to={"/library?manage=series&series=" + encodeURIComponent(book.series)}>
-          查看系列 · {book.series}
-        </Link></Button>}
         {book.tags?.map(tag => <Button key={tag} asChild variant="ghost"><Link to={"/library?tag=" + encodeURIComponent(tag)}>#{tag}</Link></Button>)}
       </div>
       {!!book.editions?.length && <details>
@@ -69,48 +65,11 @@ export function BookActivity({ book }: { book: BookDetail }) {
           <span>{formatProgressPercent(progress)}</span>
         </div>
       )}
-      {total >= 60 && progress !== undefined && progress > 0 && progress < 100 && !book.finished ?
-        <p>按当前阅读速度，预计还需 {formatDuration(Math.ceil(total * (100 - progress) / progress))}</p> : null}
-      <p>{total > 0 ? `累计阅读 ${formatDuration(total)}` : "暂无累计时长"}</p>
-    </section>
-  )
-}
-
-export function BookReadingLogPanel({ bookId }: { bookId: string }) {
-  const query = useInfiniteQuery({
-    queryKey: libraryQueryKeys.readingLog(bookId),
-    queryFn: ({ pageParam, signal }) => fetchBookReadingLog(bookId, pageParam, signal),
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.nextCursor,
-  })
-  useLoginOnAuthError(query.error)
-  const sessions = query.data?.pages.flatMap((page) => page.items)
-  const retry = () => query.isFetchNextPageError ? void query.fetchNextPage() : void query.refetch()
-  return (
-    <section className="iread-book__section" aria-labelledby="book-details-reading-log">
-      <h2 id="book-details-reading-log">阅读日志</h2>
-      {query.isPending ? <Skeleton className="iread-book__line-skeleton" aria-label="正在读取阅读日志" /> : null}
-      {query.isError ? <QueryError title="无法读取阅读日志" error={query.error} onRetry={retry} /> : null}
-      {!query.isError && sessions?.length === 0 ? <p className="iread-book__muted">暂无阅读会话</p> : null}
-      {sessions?.length ? (
-        <ul className="iread-book__reading-log">
-          {sessions.map((session) => (
-            <li key={session.sessionId}>
-              <div>
-                <time dateTime={session.startedAt}>{formatBookDateTime(session.startedAt)}</time>
-                <span aria-hidden="true"> – </span>
-                <time dateTime={session.endedAt}>{formatBookDateTime(session.endedAt)}</time>
-              </div>
-              <span>{formatDuration(session.durationSeconds)}{session.pagesDelta > 0 ? ` · 翻阅 ${session.pagesDelta} 页` : ""}</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {query.hasNextPage && !query.isFetchNextPageError ? (
-        <Button type="button" size="sm" variant="outline" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
-          {query.isFetchingNextPage ? "正在加载…" : "加载更多阅读日志"}
-        </Button>
-      ) : null}
+      <div className="iread-book__reading-estimate">
+        <p>{total > 0 ? <>累计阅读 <strong>{formatDuration(total)}</strong></> : "暂无累计时长"}</p>
+        {total >= 60 && progress !== undefined && progress > 0 && progress < 100 && !book.finished &&
+          <p>按当前阅读速度，预计还需 <strong>{formatDuration(Math.ceil(total * (100 - progress) / progress))}</strong></p>}
+      </div>
     </section>
   )
 }

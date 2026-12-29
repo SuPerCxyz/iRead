@@ -86,7 +86,8 @@ async function verifyToolbar(page, mobile) {
     await format.press("Enter")
     await page.getByRole("option", { name: "EPUB", exact: true }).waitFor()
     await page.keyboard.press("Escape")
-    assert.ok(await panel.isVisible(), "退出嵌套下拉后筛选弹层仍打开")
+    await page.getByRole("option", { name: "EPUB", exact: true }).waitFor({ state: "hidden" })
+    await panel.waitFor({ state: "visible" })
     await page.waitForFunction(() => document.activeElement?.id === "library-format")
     await page.keyboard.press("Escape")
     await panel.waitFor({ state: "hidden" })
@@ -116,6 +117,7 @@ async function verifyToolbar(page, mobile) {
   await page.waitForURL(url => url.searchParams.get("format") === "epub" &&
     url.searchParams.get("readingState") === "unread" && url.searchParams.get("sort") === "title")
   if (mobile) await openFilters()
+  await panel.locator(".iread-library__active-filter").nth(2).waitFor()
   assert.equal(await panel.locator(".iread-library__active-filter").count(), 3)
   await panel.getByRole("button", { name: "清除筛选" }).click()
   await page.waitForURL("**/library")
@@ -195,6 +197,7 @@ try {
     })
     try {
       const page = await context.newPage()
+      page.setDefaultTimeout(9000)
       const input = page.getByRole("searchbox", { name: "搜索图书" })
       const match = page.locator('a[href="/books/' + bookId + '"]').first()
       const broaden = page.getByRole("button", { name: "搜全部图书", exact: true })
@@ -249,7 +252,7 @@ try {
       await page.getByRole("button", { name: "清除搜索" }).click()
       await page.waitForURL(url => !url.searchParams.has("q"))
       assert.equal(new URL(page.url()).searchParams.get("shelf"), shelf.shelf)
-      assert.equal(await broaden.count(), 0)
+      await broaden.waitFor({ state: "detached" })
       const returnToLibrary = () => width < 768 ? page.getByRole("menuitem", { name: "返回全部图书" }) :
         page.getByRole("button", { name: "返回全部图书" })
       if (width < 768) {

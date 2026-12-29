@@ -35,7 +35,7 @@ export function SettingsPage() {
         设置
       </h1>
 
-      <div className="iread-page__content">
+      <div className="iread-page__content iread-settings-layout">
         <SettingsNavigation active={group} />
         <div className="iread-settings__panel">
           <Panel />

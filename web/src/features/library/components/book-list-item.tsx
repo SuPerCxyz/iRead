@@ -1,3 +1,4 @@
+import type { ReactNode } from "react"
 import { Link, useLocation } from "react-router-dom"
 
 import { Badge } from "@/components/ui/badge"
@@ -26,6 +27,7 @@ interface BookListItemProps {
   showFormat: boolean
   showSubtitle: boolean
   coverRatio: LibraryCoverRatio
+  selection?: ReactNode
   showActions?: boolean
   libraryDetail?: LibraryDetailOrigin
   onAddToShelf?: (restoreFocus: (event: Event) => void) => void
@@ -40,6 +42,7 @@ export function BookListItem({
   showFormat,
   showSubtitle,
   coverRatio,
+  selection,
   showActions = false,
   libraryDetail,
   onAddToShelf,
@@ -57,8 +60,9 @@ export function BookListItem({
       className="iread-book-list__item"
       data-book-card={book.bookId}
     >
+      {selection}
       <div className="iread-book-list__cover-cell">
-        <Link className="iread-book-list__cover-link" {...detailLink} aria-label={`《${book.title}》封面，查看详情`}>
+        <Link className="iread-book-list__cover-link" {...detailLink} tabIndex={selection ? -1 : undefined} aria-label={`《${book.title}》封面，查看详情`}>
           <ItemMedia variant="image" className="iread-book-list__cover">
             <BookCover book={book} variant="list" ratio={coverRatio} />
           </ItemMedia>
@@ -76,7 +80,7 @@ export function BookListItem({
       <div className="iread-book-list__information">
         <div className="iread-book-list__content">
           <ItemTitle className="iread-book-list__title" title={book.title}>
-            <Link className="iread-book-list__link" {...detailLink} aria-label={`查看《${book.title}》详情`}>
+            <Link className="iread-book-list__link" {...detailLink} tabIndex={selection ? -1 : undefined} aria-label={`查看《${book.title}》详情`}>
               {book.title}
             </Link>
           </ItemTitle>

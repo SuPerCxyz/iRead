@@ -166,3 +166,21 @@ func ValidateProviderBase(rawURL string, allowPrivate bool) (*url.URL, error) {
 	parsed.Fragment = ""
 	return parsed, nil
 }
+
+// Probe 只检测已保存源的搜索协议。不经候选缓存，不允许调用方提供查询书名。
+func (p *ExternalProvider) Probe(ctx context.Context) (int, error) {
+	if _, err := ValidateProviderBase(p.baseURL, p.allowPrivate); err != nil {
+		return 0, err
+	}
+	options := p.fetchOptions()
+	options.MaxBytes = 1 << 20
+	raw, err := p.fetcher.GetJSON(ctx, p.searchURL(url.Values{"title": {"iRead-connection-test"}}), options)
+	if err != nil {
+		return 0, err
+	}
+	var reply externalSearchResponse
+	if decodeStrictJSON(raw, &reply) != nil || reply.Results == nil {
+		return 0, errors.New("元数据响应缺少有效结果数组")
+	}
+	return len(reply.Results), nil
+}

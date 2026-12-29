@@ -5,7 +5,8 @@ import { PageEmpty } from "@/components/app/page-empty"
 export function NotFoundPage() {
   return (
     <div className="iread-page">
-      <div className="iread-page__content">
+      <div className="iread-page__content iread-not-found">
+        <p aria-hidden="true">404</p>
         <PageEmpty
           icon={SearchX}
           title="页面不存在"

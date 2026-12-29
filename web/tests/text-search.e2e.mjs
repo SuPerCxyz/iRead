@@ -30,6 +30,10 @@ try {
   await search("TermExample")
   await button("加载更多结果").click()
   await page.getByText("TermExample52", { exact: true }).waitFor()
+  assert.equal(await page.locator(".iread-text-search mark").count(), 53)
+  await page.locator(".iread-text-search").getByRole("button", { name: "清除搜索" }).click()
+  await page.waitForURL(url => !url.searchParams.has("q"))
+  await page.locator(".iread-text-search mark").first().waitFor({ state: "detached" })
   await search("Long source line 9600")
   await page.getByRole("link", { name: /第 9600 行/ }).click()
   await page.waitForFunction(() => {

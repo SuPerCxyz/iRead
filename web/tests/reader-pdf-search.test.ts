@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest"
 import { findPdfPageMatches } from "../src/features/reader/pdf/search-model"
 describe("PDF 逐命中搜索与文字层映射", () => {
+  it("区分大小写、全词、跨字符片段以及连续中文", () => {
+    const items = [{ str: "read reader Read 读者阅读 " }, { str: "Re" }, { str: "ad" }]
+    expect(findPdfPageMatches(items, "Read", 1, 20, { caseSensitive: true })).toHaveLength(2)
+    expect(findPdfPageMatches(items, "read", 1, 20, { wholeWord: true })).toHaveLength(3)
+    expect(findPdfPageMatches(items, "read", 1, 20, { caseSensitive: true, wholeWord: true })).toHaveLength(1)
+    expect(findPdfPageMatches(items, "阅读", 1, 20, { wholeWord: true })).toHaveLength(1)
+  })
   it("跨多个text item且同页多命中，每项身份及片段不同", () => {
     const hits = findPdfPageMatches([{ str: "al" }, { str: "pha beta alpha" }, { str: " beta" }], "alpha beta", 2)
     expect(hits).toHaveLength(2)

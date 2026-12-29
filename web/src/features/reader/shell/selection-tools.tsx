@@ -6,7 +6,7 @@ import { describeApiError } from "@/features/library/errors"
 import { ApiError } from "@/lib/api"
 
 import { copyReaderText } from "../clipboard"
-import { sameSelection, translateSelection, type AnnotationField, type ReaderAnnotation, type ReaderSelection } from "../reading-tools"
+import { markColors, colorOptions, type MarkColor, sameSelection, translateSelection, type AnnotationField, type ReaderAnnotation, type ReaderSelection } from "../reading-tools"
 
 type TranslationLanguage = "en" | "zh-Hans"
 type TranslationState = {
@@ -32,7 +32,7 @@ export function ReaderSelectionTools({
   selection: ReaderSelection | null
   annotations: ReaderAnnotation[]
   busy: boolean
-  onToggle: (selection: ReaderSelection, field: AnnotationField, item?: ReaderAnnotation) => void
+  onToggle: (selection: ReaderSelection, field: AnnotationField, item?: ReaderAnnotation, color?: MarkColor) => void
   onEditNote: (selection: ReaderSelection, item?: ReaderAnnotation) => void
   onNotice: (message: string) => void
 }) {
@@ -98,6 +98,16 @@ export function ReaderSelectionTools({
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => onEditNote(selection, marked)}>
             <StickyNote aria-hidden="true" />{marked?.note ? "编辑笔记" : "笔记"}
           </Button>
+          <div className="iread-mark-palette" role="group" aria-label="高亮颜色">
+            {colorOptions.map(color => (
+              <Button key={color} variant="ghost" size="icon-sm" data-color={color}
+                aria-label={markColors[color] + "高亮"} title={markColors[color]}
+                aria-pressed={!!marked?.highlighted && (marked.color ?? "yellow") === color}
+                disabled={busy} onClick={() => onToggle(selection, "highlighted", marked, color)}>
+                <span aria-hidden="true" />
+              </Button>
+            ))}
+          </div>
           <span id={translationHintId} className="iread-reader-selection-tools__hint"> {offline ? "离线阅读时不能使用翻译。" : "在线翻译会将所选文字发送给当前翻译服务。"}</span>
         </div>
       ) : null}

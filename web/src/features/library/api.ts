@@ -17,6 +17,7 @@ import {
   type BookSort,
   type ManualBookMetadataPatch,
   type PersonalBookReview,
+  type ReadingLogFilter,
 } from "./types"
 
 export const BOOKS_ENDPOINT = "/api/v1/books"
@@ -121,8 +122,10 @@ export async function updatePersonalBookReview(bookId: string, fields: Partial<P
   return parsePersonalReview(await apiPatch<unknown>(`${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}/review`, fields))
 }
 
-export async function fetchBookReadingLog(bookId: string, cursor: string | null, signal?: AbortSignal) {
-  const params = new URLSearchParams()
+export async function fetchBookReadingLog(bookId: string, cursor: string | null, filter: ReadingLogFilter, signal?: AbortSignal) {
+  const params = new URLSearchParams({ tz: "Asia/Shanghai", sort: filter.sort })
+  if (filter.from) params.set("from", filter.from)
+  if (filter.to) params.set("to", filter.to)
   if (cursor !== null) params.set("cursor", cursor)
   const query = params.size > 0 ? `?${params}` : ""
   return parseBookReadingLog(await apiGet<unknown>(`${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}/reading-log${query}`, signal))
@@ -178,8 +181,8 @@ export interface BookMetadataRefreshResult {
   candidateCount: number
 }
 
-export async function refreshBookMetadata(bookId: string): Promise<BookMetadataRefreshResult> {
-  const data = await apiPost<unknown>(`${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}/metadata/refresh`)
+export async function refreshBookMetadata(bookId: string, signal?: AbortSignal): Promise<BookMetadataRefreshResult> {
+  const data = await apiPost<unknown>(`${BOOKS_ENDPOINT}/${encodeURIComponent(bookId)}/metadata/refresh`, undefined, signal)
   const rawCandidate = isRecord(data) ? (data.coverCandidate ?? null) : null
   let coverCandidate: BookCoverCandidate | null = null
   if (rawCandidate !== null) {

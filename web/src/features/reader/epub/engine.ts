@@ -146,10 +146,11 @@ function isAnnotationOverlayer(value: unknown): value is AnnotationOverlayer {
   return typeof value === "object" && value !== null && "add" in value && "remove" in value
 }
 
-function drawAnnotationRects(rects: DOMRectList): SVGElement {
+function drawAnnotationRects(rects: DOMRectList, color: ReaderAnnotation["color"]): SVGElement {
   const svg = "http://www.w3.org/2000/svg"
   const group = document.createElementNS(svg, "g")
-  group.setAttribute("fill", "var(--iread-reader-mark)")
+  group.setAttribute("fill", `var(--iread-mark-${color ?? "yellow"}, var(--iread-reader-mark))`)
+  group.setAttribute("data-color", color ?? "yellow")
   group.setAttribute("data-iread-highlight", "")
   for (const position of rects) {
     const rect = document.createElementNS(svg, "rect")
@@ -1641,7 +1642,7 @@ export class EpubEngine implements EpubReaderEngine {
           const resolved = this.book?.resolveCFI(item.location.locatorPayload.cfi)
           const range = resolved?.anchor(doc)
           if (!range || normalizeAnnotationQuote(range.toString()) !== normalizeAnnotationQuote(item.quote)) continue
-          overlayer.add(key, range, drawAnnotationRects)
+          overlayer.add(key, range, rects => drawAnnotationRects(rects, item.color))
           current.add(key)
         } catch {
           // 无法解析的范围仍可在列表查看。

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react"
 import { Heart } from "lucide-react"
 import { Link, useLocation } from "react-router-dom"
 
@@ -21,6 +22,7 @@ interface BookCardProps {
   showFormat?: boolean
   showSubtitle?: boolean
   coverRatio?: LibraryCoverRatio
+  selection?: ReactNode
   showActions?: boolean
   libraryDetail?: LibraryDetailOrigin
   onAddToShelf?: (restoreFocus: (event: Event) => void) => void
@@ -37,6 +39,7 @@ export function BookCard({
   showFormat = true,
   showSubtitle = false,
   coverRatio = "original",
+  selection,
   showActions = false,
   libraryDetail,
   onAddToShelf,
@@ -58,7 +61,7 @@ export function BookCard({
       >
         <Link
           className="iread-book-card__cover-link"
-          {...detailLink}
+          {...detailLink} tabIndex={selection ? -1 : undefined}
           aria-label={coverLabel}
         >
           <BookCover book={book} variant="grid" ratio="2:3" />
@@ -73,7 +76,7 @@ export function BookCard({
         </Link>
         <Link
           className="iread-book-card__link"
-          {...detailLink}
+          {...detailLink} tabIndex={selection ? -1 : undefined}
           aria-label={detailLabel}
         >
           <h3 className="iread-book-card__title" title={book.title}>
@@ -86,12 +89,13 @@ export function BookCard({
 
   return (
     <article className="iread-book-card" data-book-card={book.bookId}>
-      <Link className="iread-book-card__cover-link" {...detailLink} aria-label={coverLabel}>
+      {selection}
+      <Link className="iread-book-card__cover-link" {...detailLink} tabIndex={selection ? -1 : undefined} aria-label={coverLabel}>
         <BookCover book={book} variant="grid" ratio={coverRatio} />
       </Link>
       <div className="iread-book-card__information">
         <div className="iread-book-card__body">
-          <Link className="iread-book-card__link" {...detailLink} aria-label={detailLabel}>
+          <Link className="iread-book-card__link" {...detailLink} tabIndex={selection ? -1 : undefined} aria-label={detailLabel}>
             <h3 className="iread-book-card__title" title={book.title}>
               {book.title}
             </h3>

@@ -47,9 +47,15 @@ export function DownloadedBooksPage() {
             </div>
           )}
         </header>
-        <OfflineDownloadUsage catalog={catalog} />
-        {generation && <DownloadManagement key={generation} books={books} />}
-        {generation ? <SyncCenter connected={connected} books={books} /> : null}
+        <section className="iread-panel iread-download-status" aria-label="本机下载概览">
+          <OfflineDownloadUsage catalog={catalog} />
+          {query.isSuccess && generation && <>
+            <p>可离线阅读 {books.filter(book => book.complete).length} 本 · 待修复 {books.filter(book => !book.complete).length} 本 · 待同步修改 {books.filter(book => book.pendingEdits).length} 本</p>
+            <p className="iread-settings-note">修复会重新下载原件。新副本准备好之前，本机旧副本会保留。请先处理待同步修改。</p>
+          </>}
+        </section>
+        {generation && query.isSuccess && <DownloadManagement key={generation} books={books} />}
+        {generation && query.isSuccess ? <SyncCenter connected={connected} books={books} /> : null}
         {generation !== null ? (
             <>
               {query.isSuccess && books.length === 0 && jobs.length === 0 ?
@@ -60,7 +66,8 @@ export function DownloadedBooksPage() {
                   <li key={job.book.bookId}>
                     <div>
                       <strong>{job.book.title}</strong>
-                      <p role="status">{job.progress ? `已保存 ${job.progress.pieces} / ${job.progress.totalPieces} 项` :
+                      {job.progress && <progress aria-label="下载进度" value={job.progress.pieces} max={job.progress.totalPieces} />}
+                      <p role={job.status === "error" ? "alert" : "status"}>{job.progress ? `已保存 ${job.progress.pieces} / ${job.progress.totalPieces} 项` :
                         job.message ?? "正在下载到本机…"}</p>
                     </div>
                     {job.status === "downloading" ? <Button type="button" variant="outline" onClick={() => cancelOfflineDownload(job.book.bookId)}>取消下载</Button> :
@@ -80,7 +87,7 @@ export function DownloadedBooksPage() {
                     <div className="iread-offline-actions">
                       {pack.complete ? <Button asChild><Link to={offlineBookPath(pack.book.bookId)}
                         state={{ from: DOWNLOADED_BOOKS_PATH, scrollY: 0 }}>打开</Link></Button> : null}
-                      {!pack.complete && connected && !jobs.some(job => job.book.bookId === pack.book.bookId) ?
+                      {!pack.complete && !pack.pendingEdits && connected && !jobs.some(job => job.book.bookId === pack.book.bookId) ?
                         <Button disabled={removing !== null} onClick={() => void startOfflineDownload(pack.book, true)}>
                           {pack.invalidated ? "下载最新版本" : "修复本机副本"}
                         </Button> : null}

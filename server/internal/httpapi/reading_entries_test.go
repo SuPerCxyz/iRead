@@ -182,9 +182,10 @@ func TestReadingEntryPagingAndMixedCursors(t *testing.T) {
 		readingData[store.ChapterFavorite](t, api.request(http.MethodPut, "/api/v1/books/"+book+"/chapter-favorites", body, true, true, nil), http.StatusOK)
 	}
 	type response struct {
-		Items []store.ReadingEntry
-		Next  *string
-		Books []store.AnnotationBook
+		Counts store.EntryCounts
+		Items  []store.ReadingEntry
+		Next   *string
+		Books  []store.AnnotationBook
 	}
 	get := func(extra string) response {
 		return readingData[response](t, api.request(http.MethodGet, "/api/v1/reading-entries?view=all&bookId="+book+"&q=section"+extra, "", true, true, nil), http.StatusOK)
@@ -196,6 +197,9 @@ func TestReadingEntryPagingAndMixedCursors(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := get("&tag=测试")
+	if first.Counts.Saved != 102 {
+		t.Fatalf("counted only one page: %+v", first.Counts)
+	}
 	if len(first.Items) != 100 || first.Next == nil || len(first.Books) != 1 {
 		t.Fatalf("unexpected first page: %d books %d next %v", len(first.Items), len(first.Books), first.Next)
 	}

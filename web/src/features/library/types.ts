@@ -103,7 +103,24 @@ export interface BookReadingActivity {
   lastCompletion: { at: string; source: "manual" | "progress" | "legacy" } | null
 }
 
+export interface ReadingLogFilter {
+  from: string
+  to: string
+  sort: "newest" | "oldest" | "duration"
+}
+
 export interface BookReadingLog {
+  summary?: {
+    totalSeconds: number
+    totalSessions: number
+    totalPages: number
+    activeDays: number
+    firstAt: string | null
+    lastAt: string | null
+    longestSeconds: number
+    averageSeconds: number
+  }
+  trend?: Array<{ date: string; totalSeconds: number; sessions: number }>
   items: Array<{ sessionId: string; startedAt: string; endedAt: string; durationSeconds: number; pagesDelta: number }>
   nextCursor: string | null
 }
@@ -381,7 +398,30 @@ function parseBookReadingActivity(value: unknown): BookReadingActivity {
 
 export function parseBookReadingLog(value: unknown): BookReadingLog {
   if (!isRecord(value) || !Array.isArray(value.items)) protocolError("服务器返回的阅读日志无效。")
-  return { nextCursor: readNullableString(value, "nextCursor", "阅读日志分页信息"), items: value.items.map((entry) => {
+  const summary = value.summary
+  if (summary != null && !isRecord(summary)) protocolError("阅读汇总无效。")
+  const trend = value.trend
+  if (trend != null && !Array.isArray(trend)) protocolError("阅读趋势无效。")
+  return {
+    summary: summary ? {
+      totalSeconds: readFiniteNumber(summary, "totalSeconds", "总时长"),
+      totalSessions: readFiniteNumber(summary, "totalSessions", "阅读次数"),
+      totalPages: readFiniteNumber(summary, "totalPages", "翻页数"),
+      activeDays: readFiniteNumber(summary, "activeDays", "阅读天数"),
+      longestSeconds: readFiniteNumber(summary, "longestSeconds", "最长阅读"),
+      averageSeconds: readFiniteNumber(summary, "averageSeconds", "平均阅读"),
+      firstAt: readNullableString(summary, "firstAt", "首次阅读"),
+      lastAt: readNullableString(summary, "lastAt", "最近阅读"),
+    } : undefined,
+    trend: trend?.map(day => {
+      if (!isRecord(day)) protocolError("阅读趋势日期无效。")
+      return {
+        date: readString(day, "date", "阅读日期"),
+        totalSeconds: readFiniteNumber(day, "totalSeconds", "当日阅读"),
+        sessions: readFiniteNumber(day, "sessions", "当日次数"),
+      }
+    }),
+    nextCursor: readNullableString(value, "nextCursor", "阅读日志分页信息"), items: value.items.map((entry) => {
     if (!isRecord(entry)) protocolError("服务器返回的阅读会话无效。")
     return {
       sessionId: readString(entry, "sessionId", "阅读会话编号"),

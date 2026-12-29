@@ -5,10 +5,13 @@ import {
   Search,
 } from "lucide-react"
 import { useInfiniteQuery } from "@tanstack/react-query"
-import { useEffect, useRef, useState, useCallback } from "react"
+import { lazy, Suspense, useEffect, useRef, useState, useCallback } from "react"
 import { useLocation, useNavigationType, useSearchParams } from "react-router-dom"
 
 import { useIPhoneBottomNavigation } from "@/app/use-iphone-bottom-navigation"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { useBookSelection } from "@/features/library/components/book-selection"
 import { PageEmpty } from "@/components/app/page-empty"
 import { ItemGroup } from "@/components/ui/item"
 import { useSidebar } from "@/components/ui/sidebar"
@@ -26,7 +29,7 @@ import { BOOK_FORMAT_NAMES } from "@/features/library/formats"
 import { useLibraryReturnAnchor, type LibraryDetailOrigin } from "@/features/library/detail-navigation"
 import {
   buildLibrarySearchParams,
-  hasNarrowingFilters,
+  hasNarrowingFilters, DEFAULT_LIBRARY_FILTERS, libraryFilterSummary,
   parseLibraryFilters,
   type LibraryFilters,
 } from "@/features/library/filters"
@@ -45,6 +48,9 @@ import {
 import type { BookSummary } from "@/features/library/types"
 import { useUploads } from "@/features/uploads/context"
 import { useInstalledPwa } from "@/pwa/install-mode"
+
+const BatchActions = lazy(async () => ({ default: (await import("@/features/library/components/batch-actions")).BatchActions }))
+const SavedFilters = lazy(async () => ({ default: (await import("@/features/library/components/saved-filters")).SavedFilters }))
 
 const SEARCH_DEBOUNCE_MS = 350
 
@@ -214,6 +220,11 @@ export function LibraryPage() {
     currentShelf === null ? null : shelfTitle(currentShelf, shelves)
   const shelfCountValue =
     currentShelf === null ? null : shelfCount(currentShelf, shelves)
+  const [selecting, setSelecting] = useState(false)
+  const ready = !filtering && searchText.trim() === filters.q
+  const selection = useBookSelection(ready ? books : [], from)
+  const chips = libraryFilterSummary(filters)
+  const scope = [shelfTitleText, ...chips.map(entry => entry.label)].filter(Boolean).join(" · ")
   const showEmptyLibrary =
     isEmpty && currentShelf === null && !hasQueryFilters
   const showEmptyShelf = isEmpty && currentShelf !== null && !hasQueryFilters
@@ -231,6 +242,7 @@ export function LibraryPage() {
         readingState: null,
         cursor: null,
       }),
+      { state: { focusLibrarySearch: true } },
     )
     searchInputRef.current?.focus()
   }
@@ -261,6 +273,7 @@ export function LibraryPage() {
       shelfTitle={shelfTitleText}
       count={total ?? (narrowFilters ? null : shelfCountValue)}
       filtering={filtering}
+      onSelectBooks={!selecting && books.length && ready ? () => setSelecting(true) : undefined}
       searchText={searchText}
       searchInputRef={searchInputRef}
       onSearchChange={setSearchText}
@@ -295,6 +308,29 @@ export function LibraryPage() {
             onSelectShelf={selectShelf} />
         </> : toolbar}
 
+        {(!showEmptyLibrary || selecting) && <div className="iread-library-scope">
+          {chips.map(({ key, label }) => <Button key={key} variant="secondary" size="sm"
+            aria-label={"移除条件 " + label} disabled={selection.locked}
+            onClick={() => {
+              if (key === "q") setSearchText("")
+              patchFilters({ [key]: DEFAULT_LIBRARY_FILTERS[key] })
+            }}><span>{label}</span><span aria-hidden>×</span></Button>)}
+          {(chips.length > 0 || currentShelf) && <Dialog>
+            <DialogTrigger asChild><Button size="sm" variant="outline" disabled={!ready || selection.locked}>保存为动态书架</Button></DialogTrigger>
+            <DialogContent className="iread-smart-dialog">
+              <DialogHeader><DialogTitle>保存为动态书架</DialogTitle>
+                <DialogDescription>{scope}</DialogDescription></DialogHeader>
+              <Suspense fallback={<p role="status">正在读取动态书架…</p>}>
+                <SavedFilters filters={buildLibrarySearchParams(filters).toString()} expanded />
+              </Suspense>
+            </DialogContent>
+          </Dialog>}
+        </div>}
+        {selecting && <Suspense fallback={<p role="status">正在加载批量操作…</p>}>
+          <BatchActions key={from} {...selection.actions} scope={scope} trash={false}
+            series={currentShelf?.kind === "series" ? currentShelf.name : undefined}
+            exit={() => { selection.actions.clear(); setSelecting(false) }} />
+        </Suspense>}
         <p className="iread-sr-only" role="status">{filtering ? "正在更新筛选结果" : ""}</p>
         <div className="iread-library__layout" aria-busy={filtering || undefined}>
           <div className="iread-library__main" inert={filtering}>
@@ -354,7 +390,7 @@ export function LibraryPage() {
                 description="当前搜索或筛选条件下没有结果。"
                 actions={[
                   ...(currentShelf !== null && filters.q !== "" ? [
-                    { label: "搜全部图书", onClick: searchAllBooks },
+                    { label: "搜全部图书", controls: !compact || searchOpen ? "library-search" : undefined, onClick: searchAllBooks },
                   ] : []),
                   {
                     label: "清除筛选",
@@ -378,7 +414,8 @@ export function LibraryPage() {
                           showFormat={view.value.showFormat}
                           showSubtitle={view.value.showSubtitle}
                           coverRatio={view.value.coverRatio}
-                          showActions
+                          selection={selecting ? selection.overlay(book) : undefined}
+                          showActions={!selecting}
                           libraryDetail={libraryDetail}
                           onAddToShelf={(restoreFocus) => setShelfBook({ bookId: book.bookId, title: book.title, restoreFocus })}
                           onFeedback={(result) => feedback.report(book, result)}
@@ -403,7 +440,8 @@ export function LibraryPage() {
                           showFormat={view.value.showFormat}
                           showSubtitle={view.value.showSubtitle}
                           coverRatio={view.value.coverRatio}
-                          showActions
+                          selection={selecting ? selection.overlay(book) : undefined}
+                          showActions={!selecting}
                           libraryDetail={libraryDetail}
                           onAddToShelf={(restoreFocus) => setShelfBook({ bookId: book.bookId, title: book.title, restoreFocus })}
                           onFeedback={(result) => feedback.report(book, result)}

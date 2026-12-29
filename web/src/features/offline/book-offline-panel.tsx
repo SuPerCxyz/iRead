@@ -44,6 +44,10 @@ export function BookOfflinePanel({ book }: { book: OfflineBookIdentity }) {
         <p>整本离线需要 HTTPS 或 localhost 的受信地址。当前地址仍可在线阅读。</p>
       ) : devNoAuth || generation === null ? (
         <p>离线下载需要在线登录管理员会话。</p>
+      ) : query.isPending && !pending ? (
+        <p role="status">正在检查本机下载状态…</p>
+      ) : query.isError && !pending ? (
+        <p role="alert">无法读取本机下载状态。<Button type="button" size="sm" variant="ghost" onClick={() => void query.refetch()}>重试</Button></p>
       ) : (
         <>
           <p role="status">
@@ -57,14 +61,14 @@ export function BookOfflinePanel({ book }: { book: OfflineBookIdentity }) {
           ) : null}
           {job?.message ? <p role={job.status === "error" ? "alert" : "status"}>{job.message}</p> : null}
           {deleteError ? <p role="alert">{deleteError}</p> : null}
-          {query.isError ? <p role="alert">无法读取本机下载状态。<Button type="button" size="sm" variant="ghost" onClick={() => void query.refetch()}>重试</Button></p> : null}
+          {entry?.pendingEdits ? <p>有尚未同步的标注或书签。请先在已下载中同步或导出。</p> : null}
           <div className="iread-offline-actions">
             {pending ? <Button type="button" variant="outline" onClick={() => cancelOfflineDownload(book.bookId)}>取消下载</Button> :
-              !complete && canDownload ? <Button type="button" disabled={deleteState === "removing"} onClick={() => {
+              !complete && canDownload ? <Button type="button" disabled={deleteState === "removing" || !!entry?.pendingEdits || pending} onClick={() => {
                 setDeleteState("idle")
                 void startOfflineDownload(book)
               }}>{job?.message || entry ? "重新下载" : "下载到本机"}</Button> : null}
-            {entry ? <Button type="button" variant="outline" disabled={deleteState === "removing"} onClick={() => void remove()}>
+            {entry ? <Button type="button" variant="outline" disabled={deleteState === "removing" || !!entry?.pendingEdits || pending} onClick={() => void remove()}>
               {deleteState === "removing" ? "正在移除…" : "移除本机副本"}
             </Button> : null}
             {complete ? <Button asChild variant="outline"><Link to={offlineBookPath(book.bookId)}

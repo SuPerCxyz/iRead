@@ -26,6 +26,9 @@ try {
   for (const mode of ["网格视图", "列表视图"]) {
     await page.getByRole("button", { name: mode, exact: true }).click()
     await cards.first().waitFor()
+    await page.getByRole("button", { name: "多选", exact: true }).click()
+    await page.getByRole("button", { name: "选择已加载的前 1000 本" }).click()
+    await page.getByText("已选 1000 本，已达单次上限").waitFor()
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight / 2))
     await page.waitForFunction(() => [...document.querySelectorAll("[data-book-card]")].some(e =>
       Number(e.dataset.bookCard) > 4950 && Number(e.dataset.bookCard) < 5050))
@@ -33,6 +36,16 @@ try {
     assert.ok(size < 150, "DOM must be bounded")
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
     await last.waitFor()
+    assert.ok(await last.getByRole("checkbox").isDisabled())
+    const batch = page.locator(".iread-batch")
+    assert.ok(await batch.evaluate(node => {
+      const rect = node.getBoundingClientRect()
+      return rect.top >= 0 && rect.bottom < innerHeight && node.scrollWidth <= node.clientWidth + 1
+    }))
+    await batch.getByRole("button", { name: "取消选择" }).click()
+    await last.locator(".iread-book-select").click()
+    await batch.getByText("已选 1 本", { exact: true }).waitFor()
+    await batch.getByRole("button", { name: "退出多选" }).click()
     await last.locator("a").first().click()
     await page.waitForURL("**/books/" + id)
     await page.goBack()

@@ -1,3 +1,4 @@
+import { useDraftProtection } from "@/features/settings/use-draft-protection"
 import {
   useMutation,
   useQueryClient,
@@ -19,6 +20,7 @@ import { Input } from "@/components/ui/input"
 import { readerQueryKeys } from "@/features/reader/shell/query-keys"
 import { ApiError } from "@/lib/api"
 
+import { useEditClose } from "./use-edit-close"
 import { updateBookTitle } from "../api"
 import { libraryQueryKeys } from "../query-keys"
 import type { BookDetail, BookListPage } from "../types"
@@ -77,16 +79,19 @@ function BookTitleForm({
   onOpenChange,
   onSaved,
   savingRef,
+  cancel,
 }: {
   bookId: string
   title: string
   onOpenChange: (open: boolean) => void
   onSaved?: () => void
   savingRef: RefObject<boolean>
+  cancel: () => void
 }) {
   const queryClient = useQueryClient()
   const inputRef = useRef<HTMLInputElement>(null)
   const [value, setValue] = useState(title)
+  useDraftProtection(value !== title)
   const [formError, setFormError] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState<unknown | null>(null)
 
@@ -149,7 +154,7 @@ function BookTitleForm({
 
   return (
     <form
-      className="iread-book-title-dialog__form"
+      className="iread-book-title-dialog__form" data-dirty={value !== title}
       onSubmit={(event) => {
         event.preventDefault()
         submit()
@@ -188,9 +193,7 @@ function BookTitleForm({
           type="button"
           variant="outline"
           disabled={mutation.isPending}
-          onClick={() => {
-            onOpenChange(false)
-          }}
+          onClick={cancel}
         >
           取消
         </Button>
@@ -214,9 +217,10 @@ export function BookTitleDialog({
   restoreFocus,
 }: BookTitleDialogProps) {
   const savingRef = useRef(false)
+  const { content, requestClose, confirmation } = useEditClose(() => onOpenChange(false))
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (next || !savingRef.current) onOpenChange(next) }}>
-      <DialogContent className="iread-book-title-dialog" onCloseAutoFocus={restoreFocus}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next && !savingRef.current) requestClose() }}>
+      <DialogContent ref={content} className="iread-book-title-dialog" onCloseAutoFocus={restoreFocus}>
         <DialogHeader>
           <DialogTitle>编辑书名</DialogTitle>
           <DialogDescription>
@@ -229,7 +233,9 @@ export function BookTitleDialog({
           onOpenChange={onOpenChange}
           onSaved={onSaved}
           savingRef={savingRef}
+          cancel={requestClose}
         />
+        {confirmation}
       </DialogContent>
     </Dialog>
   )

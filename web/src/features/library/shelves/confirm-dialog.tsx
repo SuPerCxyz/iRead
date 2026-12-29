@@ -15,6 +15,7 @@ interface AlertDialogConfirmProps {
   title: string
   description: string
   confirmLabel: string
+  destructive?: boolean
   busy?: boolean
   error?: string | null
   onOpenChange: (open: boolean) => void
@@ -27,6 +28,7 @@ export function AlertDialogConfirm({
   title,
   description,
   confirmLabel,
+  destructive = true,
   busy = false,
   error = null,
   onOpenChange,
@@ -48,7 +50,7 @@ export function AlertDialogConfirm({
           <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
           <Button
             type="button"
-            variant="destructive"
+            variant={destructive ? "destructive" : "default"}
             disabled={busy}
             onClick={onConfirm}
           >

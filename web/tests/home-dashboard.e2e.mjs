@@ -15,7 +15,7 @@ import { chromium } from "playwright"
 
 const WEB_DIR = fileURLToPath(new URL("..", import.meta.url))
 const DIST_DIR = path.join(WEB_DIR, "dist")
-const SCREENSHOT_DIR = "/tmp/opencode"
+const SCREENSHOT_DIR = process.env.IREAD_HOME_SHOTS ?? "/tmp/opencode"
 
 const APPEARANCE_VALUE = {
   themeMode: "light",
@@ -563,13 +563,13 @@ async function main() {
       "最近阅读应使用统计上方的独立区域",
     )
     assert.ok(
-      continueBox.width < 1920 * 0.45,
-      "continue 不应铺满全宽",
+      continueBox.width > widgetBox.width * 2,
+      "单本续读应占据主要展示区",
     )
     assert.equal(
       await columnCount(desktop.page, ".iread-home__continue-section"),
-      3,
-      "桌面最近阅读使用三列",
+      2,
+      "桌面最近阅读使用主次两列",
     )
     assert.equal(
       await desktop.page.evaluate(

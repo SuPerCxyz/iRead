@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -78,7 +80,53 @@ func (h *LibraryHandlers) patchBookReview(w http.ResponseWriter, r *http.Request
 	writeLibraryData(w, http.StatusOK, review)
 }
 
+func readingLogFilter(values url.Values) (store.LogOptions, string, error) {
+	var f store.LogOptions
+	tz := values.Get("tz")
+	if tz == "" {
+		tz = defaultReadingTimezone
+	}
+	f.Order = values.Get("sort")
+	if f.Order == "" {
+		f.Order = "newest"
+	}
+	if (f.Order != "newest" && f.Order != "oldest" && f.Order != "duration") || tz == "Local" || len(tz) > 100 {
+		return f, "", store.ErrReaderInvalidInput
+	}
+	var err error
+	if f.Timezone, err = time.LoadLocation(tz); err != nil {
+		return f, "", err
+	}
+	from, to := values.Get("from"), values.Get("to")
+	parse := func(raw string) (time.Time, error) {
+		day, e := time.ParseInLocation(time.DateOnly, raw, f.Timezone)
+		if e != nil || day.Year() < 2 || day.Year() >= 9999 {
+			return day, store.ErrReaderInvalidInput
+		}
+		return day, nil
+	}
+	if from != "" {
+		if f.Start, err = parse(from); err != nil {
+			return f, "", err
+		}
+	}
+	if to != "" {
+		day, err := parse(to)
+		if err != nil || day.Before(f.Start) {
+			return f, "", store.ErrReaderInvalidInput
+		}
+		f.End = day.AddDate(0, 0, 1)
+	}
+	if from == "" && to == "" && tz == defaultReadingTimezone && f.Order == "newest" {
+		return f, "", nil
+	}
+	key := sha256.Sum256([]byte(from + "|" + to + "|" + tz + "|" + f.Order))
+	return f, hex.EncodeToString(key[:]), nil
+}
+
 type readingLogCursor struct {
+	Filter    string `json:"filter,omitempty"`
+	Duration  int64  `json:"duration,omitempty"`
 	BookID    string `json:"bookId"`
 	EndedAt   string `json:"endedAt"`
 	SessionID string `json:"sessionId"`
@@ -86,6 +134,11 @@ type readingLogCursor struct {
 
 func (h *LibraryHandlers) getBookReadingLog(w http.ResponseWriter, r *http.Request, bookID string) {
 	values := r.URL.Query()
+	filter, scope, err := readingLogFilter(values)
+	if err != nil {
+		writeLibraryError(w, r, 400, "invalid_request", "日期范围、时区或排序无效", nil)
+		return
+	}
 	limit := 20
 	if raw := values.Get("limit"); raw != "" {
 		next, err := strconv.Atoi(raw)
@@ -99,7 +152,7 @@ func (h *LibraryHandlers) getBookReadingLog(w http.ResponseWriter, r *http.Reque
 	if cursor := values.Get("cursor"); cursor != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(cursor)
 		var token readingLogCursor
-		if err != nil || len(cursor) > 512 || json.Unmarshal(raw, &token) != nil || token.BookID != bookID {
+		if err != nil || len(cursor) > 512 || json.Unmarshal(raw, &token) != nil || token.BookID != bookID || token.Filter != scope || token.Duration < 0 || token.Duration > store.MaxReadingSessionSeconds {
 			writeLibraryError(w, r, http.StatusBadRequest, "invalid_cursor", "阅读日志游标无效", nil)
 			return
 		}
@@ -109,9 +162,10 @@ func (h *LibraryHandlers) getBookReadingLog(w http.ResponseWriter, r *http.Reque
 			writeLibraryError(w, r, http.StatusBadRequest, "invalid_cursor", "阅读日志游标无效", nil)
 			return
 		}
-		after = &store.ReadingLogCursor{EndedAt: endedAt, SessionID: token.SessionID}
+		after = &store.ReadingLogCursor{EndedAt: endedAt, SessionID: token.SessionID, Duration: token.Duration}
 	}
-	sessions, err := h.store.ListBookReadingLog(r.Context(), bookID, after, limit+1)
+	result, err := h.store.ListBookReadingLog(r.Context(), bookID, filter, after, limit+1)
+	sessions := result.Sessions
 	if err != nil {
 		h.internalError(w, r, "读取书籍阅读日志失败", err)
 		return
@@ -119,7 +173,7 @@ func (h *LibraryHandlers) getBookReadingLog(w http.ResponseWriter, r *http.Reque
 	var nextCursor *string
 	if len(sessions) > limit {
 		tail := sessions[limit-1]
-		token, _ := json.Marshal(readingLogCursor{BookID: bookID, EndedAt: tail.EndedAt.Format(time.RFC3339Nano), SessionID: tail.SessionID})
+		token, _ := json.Marshal(readingLogCursor{BookID: bookID, Filter: scope, Duration: tail.DurationSeconds, EndedAt: tail.EndedAt.Format(time.RFC3339Nano), SessionID: tail.SessionID})
 		cursor := base64.RawURLEncoding.EncodeToString(token)
 		nextCursor = &cursor
 		sessions = sessions[:limit]
@@ -128,10 +182,13 @@ func (h *LibraryHandlers) getBookReadingLog(w http.ResponseWriter, r *http.Reque
 	for _, session := range sessions {
 		items = append(items, readingSessionDTOFrom(session))
 	}
-	writeLibraryData(w, http.StatusOK, struct {
-		Items      []readingSessionDTO `json:"items"`
-		NextCursor *string             `json:"nextCursor"`
-	}{Items: items, NextCursor: nextCursor})
+	response := map[string]any{"items": items, "nextCursor": nextCursor}
+	if after == nil {
+		response["summary"] = result.Summary
+		response["trend"] = result.Trend
+	}
+	writeLibraryData(w, http.StatusOK, response)
+
 }
 
 func (h *LibraryHandlers) getRelatedBooks(w http.ResponseWriter, r *http.Request, bookID string) {

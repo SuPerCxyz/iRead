@@ -5,6 +5,7 @@ import { useMatch } from "react-router-dom"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { useSidebar } from "@/components/ui/sidebar"
+import { uploadSummary } from "@/features/uploads/model"
 import { useUploads } from "@/features/uploads/context"
 import { SHELL_PATHS } from "@/lib/path"
 
@@ -49,12 +50,17 @@ export function AppTopbar({ children, compact = false }: { children: ReactNode; 
 }
 
 function AppTopbarUpload({ compact = false }: { compact?: boolean }) {
-  const { openUpload } = useUploads()
+  const { openUpload, items, rejections } = useUploads()
+  const progress = uploadSummary(items)
+  const failed = progress.failed + progress.attention + rejections.length
+  const count = failed || progress.uploading + progress.indexing
   return (
     <Button type="button" size={compact ? "icon" : "sm"} variant={compact ? "ghost" : "outline"}
       className="iread-topbar__upload" aria-label="上传图书" title={compact ? "上传图书" : undefined}
       onClick={openUpload}>
       <Upload aria-hidden="true" />
+      {count > 0 && <span className="iread-upload-count" data-error={failed > 0}
+        title={failed ? `${count} 项待处理` : `${count} 项正在上传或整理`}>{count > 99 ? "99+" : count}</span>}
       {compact ? null : <span className="iread-topbar__upload-label">上传</span>}
     </Button>
   )

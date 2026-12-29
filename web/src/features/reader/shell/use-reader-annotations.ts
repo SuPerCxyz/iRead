@@ -1,5 +1,5 @@
-import { useEffect, useMemo } from "react"
-import { useInfiniteQuery, useMutation, useQueryClient, type InfiniteData } from "@tanstack/react-query"
+import { useEffect } from "react"
+import { useQueries, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { useLoginOnAuthError } from "@/features/library/hooks"
 
@@ -8,27 +8,29 @@ import {
   excerptKey,
   getAnnotations,
   readingEntriesKey,
-  sameSelection,
+  type MarkColor,
   setAnnotationNote,
   setAnnotationState,
   setSelectionAnnotation,
   setSelectionNote,
   type AnnotationField,
   type ReaderAnnotation,
-  type ReaderAnnotationPage,
   type ReaderSelection,
 } from "../reading-tools"
-import { isEpubReaderEngine, isPdfReaderEngine, type ReaderEngine } from "./engine"
+import type { ReaderLocation } from "../types"
+import { isComicReaderEngine, isEpubReaderEngine, isPdfReaderEngine, type ReaderEngine } from "./engine"
 
 import { readTools, type OfflineBook } from "@/features/offline/pack-store"
 import { editLocalAnnotation } from "@/features/offline/tool-edits"
 
 export type AnnotationChange = {
   item: ReaderAnnotation
+  color?: MarkColor
   field: AnnotationField
   value: boolean
 } | {
   selection: ReaderSelection
+  color?: MarkColor
   field: AnnotationField
   value: boolean
 } | {
@@ -44,31 +46,58 @@ export function useReaderAnnotations(
   fileVersion: string | null,
   engine: ReaderEngine | null,
   enabled: boolean,
+  location: ReaderLocation | null,
+  pages: number[],
+  annotationId?: number | null,
   pack?: OfflineBook,
 ) {
   const client = useQueryClient()
-  const supported = isEpubReaderEngine(engine) || isPdfReaderEngine(engine)
-  const queryKey = pack ? [...annotationKey(bookId), pack.id] : annotationKey(bookId)
-  const query = useInfiniteQuery({
-    queryKey,
-    queryFn: ({ pageParam, signal }) => pack ? readTools(pack).then(state => ({ items: state.annotations, next: null, books: [] })) : getAnnotations(bookId, pageParam ?? undefined, signal),
-    initialPageParam: null as number | null,
-    getNextPageParam: page => page.next,
-    enabled: enabled && supported,
+  const drawing = isEpubReaderEngine(engine) || isPdfReaderEngine(engine)
+  const supported = drawing || isComicReaderEngine(engine)
+  const queryKey = annotationKey(bookId)
+  const base = [...queryKey, fileVersion, pack?.id ?? "online"]
+  const scopes = location && "spineIndex" in location.locatorPayload
+    ? [{ spineIndex: location.locatorPayload.spineIndex }]
+    : pages.map(page => ({ page }))
+  const active = enabled && supported
+  const marks = useQueries({
+    queries: active ? (pack ? [null] : scopes).map(scope => ({
+      queryKey: [...base, "marks", scope],
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        if (pack) return (await readTools(pack)).annotations
+        const rows: ReaderAnnotation[] = []
+        if (scope) {
+          let before: number | undefined
+          do {
+            const result = await getAnnotations(bookId, before, signal, scope)
+            rows.push(...result.items)
+            before = result.next ?? undefined
+          } while (before)
+        }
+        return rows
+      },
+      networkMode: "always" as const,
+      staleTime: 15000,
+      retry: false,
+    })) : [],
+    combine: results => ({
+      items: [...new Map(results.flatMap(result => result.data ?? []).map(item => [item.id, item])).values()],
+      pending: results.some(result => result.isPending),
+      error: results.find(result => result.error)?.error,
+    }),
+  })
+  const link = useQuery({
+    queryKey: [...base, "target", annotationId],
+    enabled: active && !!annotationId && !pack,
+    queryFn: ({ signal }) => getAnnotations(bookId, undefined, signal, { id: Number(annotationId) }),
     networkMode: "always",
     retry: false,
   })
-  const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = query
   useEffect(() => {
-    if (enabled && supported && hasNextPage && !isFetching && !isFetchNextPageError) void fetchNextPage()
-  }, [enabled, fetchNextPage, hasNextPage, isFetchNextPageError, isFetching, supported])
-
-  const items = useMemo(() => query.data?.pages.flatMap(page => page.items) ?? [], [query.data])
-  useEffect(() => {
-    if (enabled && supported) {
-      engine.setReadingAnnotations(items.filter(item => item.available && item.fileVersion === fileVersion))
+    if (enabled && drawing) {
+      engine.setReadingAnnotations(marks.items.filter(item => item.available && item.fileVersion === fileVersion))
     }
-  }, [enabled, engine, fileVersion, items, supported])
+  }, [enabled, engine, fileVersion, marks.items, drawing])
 
   const mutation = useMutation({
     networkMode: "always",
@@ -78,44 +107,25 @@ export function useReaderAnnotations(
         return "item" in change ? setAnnotationNote(change.item, change.note)
           : setSelectionNote(bookId, fileVersion ?? "", change.selection, change.note)
       }
-      return "item" in change ? setAnnotationState(change.item, change.field, change.value)
-        : setSelectionAnnotation(bookId, fileVersion ?? "", change.selection, change.field, change.value)
+      return "item" in change ? setAnnotationState(change.item, change.field, change.value, change.color)
+        : setSelectionAnnotation(bookId, fileVersion ?? "", change.selection, change.field, change.value, change.color)
     },
-    onSuccess: async (saved, change) => {
-      await client.cancelQueries({ queryKey, exact: true })
-      client.setQueryData<InfiniteData<ReaderAnnotationPage, number | null>>(queryKey, cached => {
-        if (!cached) return saved ? { pages: [{ items: [saved], next: null, books: [] }], pageParams: [null] } : undefined
-        const id = saved?.id ?? ("item" in change ? change.item.id :
-          cached.pages.flatMap(page => page.items).find(item => sameSelection(change.selection, item))?.id)
-        let found = false
-        const pages = cached.pages.map(page => ({ ...page, items: page.items.flatMap(item => {
-          if (item.id !== id) return [item]
-          found = true
-          return saved ? [saved] : []
-        }) }))
-        if (saved && !found && pages[0]) pages[0].items.unshift(saved)
-        return { ...cached, pages }
-      })
-      if (pack) return
-      await Promise.all([
-        client.invalidateQueries({ queryKey }),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey })
+      if (!pack) await Promise.all([
         client.invalidateQueries({ queryKey: excerptKey }),
         client.invalidateQueries({ queryKey: readingEntriesKey }),
       ])
     },
   })
-  useLoginOnAuthError(query.error ?? mutation.error)
-
+  useLoginOnAuthError(marks.error ?? link.error ?? mutation.error)
   return {
-    items,
-    pending: query.isPending,
-    complete: query.isSuccess && !hasNextPage,
-    error: query.error,
+    ...marks,
+    target: pack ? marks.items.find(item => item.id === annotationId) : link.data?.items.find(item => item.id === annotationId && item.bookId === bookId),
+    targetComplete: pack ? !marks.pending : link.isSuccess,
+    targetError: pack ? marks.error : link.error,
     writeError: mutation.error,
-    retry: () => {
-      if (isFetchNextPageError) void fetchNextPage()
-      else void query.refetch()
-    },
+    retry: () => void client.invalidateQueries({ queryKey }),
     busy: mutation.isPending,
     change: mutation.mutateAsync,
     supported,

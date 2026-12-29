@@ -21,6 +21,9 @@ interface BackupStatus {
   running: boolean
   message: string
   success: boolean
+  missing: number
+  damaged: number
+  operation: string
   checked: number
   total: number
   orphaned: number
@@ -57,14 +60,29 @@ export function BackupSettings() {
     {status.isError ? <QueryError title="无法读取备份目录" error={status.error} onRetry={() => void status.refetch()} /> : null}
     {data?.enabled === false ? <p>请在部署时将 IREAD_BACKUP_DIR 指向独立的备份目录。</p> : null}
     {data?.enabled ? <>
-      <p className="iread-settings-note">备份包含数据库、原件和自定义字体。请保护备份目录并预留完整副本空间。浏览器上的未同步记录不在备份中。</p>
-      <div className="iread-offline-actions">
-        <Button disabled={busy} onClick={() => job.mutate({ operation: "create" })}>创建备份</Button>
-        <Button variant="outline" disabled={status.isFetching} onClick={() => void status.refetch()}>刷新列表</Button>
+      <div className="iread-setting-row">
+        <p className="iread-settings-note">备份包含数据库、原件和自定义字体。请保护备份目录并预留完整副本空间。浏览器上的未同步记录不在备份中。</p>
+        <div className="iread-offline-actions">
+          <Button disabled={busy} onClick={() => job.mutate({ operation: "create" })}>创建备份</Button>
+          <Button variant="outline" disabled={status.isFetching} onClick={() => void status.refetch()}>刷新列表</Button>
+        </div>
       </div>
+      <details className="iread-backup-help">
+        <summary>校验和恢复步骤</summary>
+        <ol>
+          <li>先校验选中的快照。若原件缺失或损坏，请核对备份目录或换用完整快照。</li>
+          <li>在独立目录恢复，保留当前书库。核对恢复结果后再停服、备份旧卷并切换目录。</li>
+          <li>重新登录并授权阅读设备。使用思源时，需重新确认授权。</li>
+        </ol>
+      </details>
+      <h3>本次服务启动后的最近任务</h3>
       {data.message ? <p role={data.success || data.running ? "status" : "alert"}>
-        {data.message} · 已检查 {data.checked} / {data.total} 本 · 孤立文件 {data.orphaned} 个
-      </p> : null}
+        <strong>{data.operation === "create" ? "创建" : data.operation === "verify" ? "校验" : data.operation === "restore" ? "恢复" : "任务"}
+          {data.running ? "进行中" : data.success ? "成功" : "失败"}</strong> · <span>{data.message}</span>
+        <br />已检查 {data.checked} / {data.total} 本 · 缺失 {data.missing} 本 · 损坏 {data.damaged} 本 · 孤立文件 {data.orphaned} 个
+      </p> : <p>暂无操作记录。</p>}
+      {data.running && data.total > 0 && <progress aria-label="备份任务进度" max={data.total} value={data.checked} />}
+      <h3>可用快照 · {data.items.length}</h3>
       {error && !restore ? <p role="alert">{error}</p> : null}
       {!data.items.length ? <p>暂无备份。</p> : null}
       <ul className="iread-offline-library__list">{data.items.map(item =>

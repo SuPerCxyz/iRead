@@ -1,3 +1,4 @@
+import { useDraftProtection } from "../use-draft-protection"
 import { useRef, useState, type FormEvent } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -84,8 +85,12 @@ export function MetadataSourceDialog({ source, open, onClose, onSaved, restoreFo
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const [dirty, setDirty] = useState(false)
+  useDraftProtection(open && dirty)
+
   function close() {
-    if (saving.current) return
+    if (saving.current || (dirty && !window.confirm("放弃未保存的来源设置？"))) return
+    setDirty(false)
     setError(null)
     onClose()
   }
@@ -121,6 +126,7 @@ export function MetadataSourceDialog({ source, open, onClose, onSaved, restoreFo
     setError(null)
     try {
       onSaved(await saveMetadataSource(source?.id ?? null, input))
+      setDirty(false)
       onClose()
     } catch (failure) {
       setError(describeApiError(failure, { fallback: "无法保存来源，请重试。" }))
@@ -132,7 +138,11 @@ export function MetadataSourceDialog({ source, open, onClose, onSaved, restoreFo
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) close() }}>
-      <DialogContent className="iread-metadata-source-dialog" showCloseButton={!pending} onCloseAutoFocus={restoreFocus}>
+      <DialogContent onChangeCapture={() => setDirty(true)}
+        onClickCapture={event => {
+          if (event.target instanceof Element && event.target.closest('[role="switch"]')) setDirty(true)
+        }}
+        className="iread-metadata-source-dialog" showCloseButton={!pending} onCloseAutoFocus={restoreFocus}>
         <DialogHeader>
           <DialogTitle>{source === null ? "添加元数据来源" : "编辑元数据来源"}</DialogTitle>
           <DialogDescription>保存后，刷新书籍元数据时会使用当前启用的来源。</DialogDescription>

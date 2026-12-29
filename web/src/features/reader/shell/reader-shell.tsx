@@ -83,6 +83,7 @@ import { chapterFavoritesKey, getChapterFavorite } from "../reading-entries"
 import { ReadingNoteDialog } from "../reading-note-dialog"
 import type { AnnotationField, ReaderAnnotation, ReaderSelection } from "../reading-tools"
 import { ReaderAnnotationsPanel } from "./annotations-panel"
+import { visiblePages as comicVisiblePages } from "../comic/pagination"
 import { ReaderSelectionTools } from "./selection-tools"
 import { useReaderSelection } from "./use-reader-selection"
 import { useReaderAnnotations } from "./use-reader-annotations"
@@ -1658,7 +1659,12 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
       })
   }, [chapterFailure, chapterRetrying, engine])
 
-  const annotations = useReaderAnnotations(bookId, activeFileVersion, engine, !preview && engineReady, offlineBook)
+  const comicPages = location?.locatorType === "comic-page" && pageCount
+    ? comicVisiblePages(location.locatorPayload.page, pageCount, comicSettings.mode, comicSettings.direction) : []
+  const markPages = location?.locatorType === "pdf-page" && isPdfReaderEngine(engine)
+    ? [...new Set([location.locatorPayload.page, ...engine.getVisiblePages()])] : comicPages
+  const annotations = useReaderAnnotations(bookId, activeFileVersion, engine, !preview && engineReady,
+    location, markPages, annotationId, offlineBook)
   const selection = useReaderSelection(engine, !preview && !restartPending && engineReady && !modalOpen)
   const favorites = useChapterFavorites(bookId, activeFileVersion,
     !preview && engineReady && tocOpen && (manifest?.format === "epub" || manifest?.format === "pdf"),
@@ -1756,12 +1762,12 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     const first = current.rects.find(rect => rect.page === page)
     return first ? { ...current, sectionTitles: pdfSectionTitles(pdfOutline, first) } : current
   }
-  const { items, complete, error: annotationError, supported: annotationsSupported } = annotations
+  const { items, target: linkedAnnotation, targetComplete: complete, targetError: annotationError, supported: annotationsSupported } = annotations
   const openedAnnotation = useRef<number | null>(null)
   const [settledAnnotation, setSettledAnnotation] = useState<number | null>(null)
   useEffect(() => {
     if (!annotationId || !readingPositionReady || openedAnnotation.current === annotationId) return
-    const item = items.find(row => row.id === annotationId)
+    const item = linkedAnnotation
     if (!item && annotationsSupported && !complete && !annotationError) return
     return scheduleDeepLink(() => {
       openedAnnotation.current = annotationId
@@ -1769,11 +1775,11 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
         if (openedAnnotation.current === annotationId) setSettledAnnotation(annotationId)
       }
       if (!item?.available || item.fileVersion !== activeFileVersion) {
-        setNotice("该书摘的原文已不可定位。")
+        setNotice(annotationError ? "书摘加载失败，请重试。" : "该书摘的原文已不可定位。")
         settle()
       } else void navigateTo(item.location, undefined, true, item).finally(settle)
     })
-  }, [activeFileVersion, annotationError, annotationId, annotationsSupported, complete, items, navigateTo, readingPositionReady])
+  }, [activeFileVersion, annotationError, annotationId, annotationsSupported, complete, linkedAnnotation, navigateTo, readingPositionReady])
   useReadingCoverage(bookId, activeFileVersion, engine,
     !offline && readingPositionReady && (!annotationId || settledAnnotation === annotationId) && (!chapterId || settledChapter === chapterId),
     modalOpen || progressConflictOpen || exitPhase !== "idle" || chapterFailure !== null,
@@ -2281,7 +2287,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     engineAvailable &&
     engineError === null
   const searchFormat = !restartPending && engineReady && manifest?.readingCapabilities.canRead && engine?.capabilities.canSearch
-    ? manifest.format === "pdf" ? "PDF" : "EPUB"
+    ? manifest.format === "pdf" ? "PDF" : (bookQuery.data?.format ?? "epub").toUpperCase()
     : null
   const activeNotice = offline ? notice ?? progressSyncMessage : progressSyncMessage ?? notice
   const restartBodyError = bookQuery.isError || manifestQuery.isError || manifest?.readingCapabilities.canRead === false ||
@@ -2304,6 +2310,16 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
         {cacheRuntime && new URLSearchParams(window.location.search).get("diagnostics") === "1" &&
           <ReaderDiagnostics cache={cacheRuntime} engine={engine} />}
         <ReaderTopToolbar
+          comicNotes={!preview && comicActive && annotations.supported ? {
+            pages: comicPages, pending: annotations.busy || annotations.pending || !!annotations.error || !canNavigate,
+            open: page => {
+              const target = manifest && pageLocationForManifest(manifest, page, location, currentDocumentInfo)
+              if (!target || target.locatorType !== "comic-page") return
+              const item = items.find(row => row.location.locatorType === "comic-page" && row.location.locatorPayload.page === page)
+              setNoteTarget({ item, version: activeFileVersion,
+                selection: { location: target, rects: [], quote: `第 ${page} 页`, left: 0, top: 0 } })
+            },
+          } : undefined}
           visible={shell.toolbars === "visible"}
           title={documentPreview ? title : preview ? `试读 · ${title}` : offline ? `离线 · ${title}` : title}
           book={bookQuery.data ?? null}
@@ -2401,9 +2417,9 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
                 void bookmarksQuery.fetchNextPage()
               }}
               onJumpToBookmark={navigateFromToc}
-              annotations={!preview && annotations.supported ? <ReaderAnnotationsPanel items={items} pending={annotations.pending}
-                error={annotations.error} writeError={annotations.writeError} notice={notice}
-                busy={annotations.busy} onRetry={annotations.retry}
+              annotations={!preview && annotations.supported ? <ReaderAnnotationsPanel bookId={bookId} pack={offlineBook} comic={comicActive}
+                writeError={annotations.writeError} notice={notice}
+                busy={annotations.busy}
                 onEditNote={item => setNoteTarget({ item, version: activeFileVersion })}
                 onRemove={(item, field) => {
                   void annotations.change({ item, field, value: false })
@@ -2502,9 +2518,9 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
           <ReaderSelectionTools offline={offline} bookId={bookId} key={activeFileVersion} selection={selection} annotations={items}
             busy={annotations.busy} onNotice={setNotice}
             onEditNote={(current, item) => setNoteTarget({ item, selection: selectionWithSection(current), version: activeFileVersion })}
-            onToggle={(current, field, item) => {
-              const value = !item?.[field]
-              void annotations.change(item ? { item, field, value } : { selection: selectionWithSection(current), field, value })
+            onToggle={(current, field, item, color) => {
+              const value = !!color || !item?.[field]
+              void annotations.change(item ? { item, field, value, color } : { selection: selectionWithSection(current), field, value, color })
                 .then(() => setNotice(annotationMessage(field, value)), reportAnnotationFailure)
             }}
           />
@@ -2541,6 +2557,15 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
               {restart.canRetry ? <Button type="button" size="sm" variant="outline" onClick={restart.retry}>重试重读</Button> : null}
               <Button type="button" size="sm" variant="ghost" onClick={goBack}>{exitLabel}</Button>
             </> : null}
+          </div>
+        ) : annotations.error || annotationError ? (
+          <div role="alert" className="iread-reader-shell__notice">
+            暂时无法读取标注。
+            <Button size="sm" variant="outline" onClick={() => {
+              if (annotationError) openedAnnotation.current = null
+              setNotice(null)
+              annotations.retry()
+            }}>重试标注</Button>
           </div>
         ) : activeNotice === null ? null : (
           <div
@@ -2620,7 +2645,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
               onJump={origin => setJumpOrigin({ engine, location: origin })}
             />
           ) : isEpubReaderEngine(engine) ? (
-            <ReaderEpubSearchPanel engine={engine} onJump={match => {
+            <ReaderEpubSearchPanel format={searchFormat ?? "EPUB"} engine={engine} onJump={match => {
               const request = startNavigation("search")
               void navigateTo(match.location, request, true).then(ok => {
                 if (ok) finishNavigation(request)

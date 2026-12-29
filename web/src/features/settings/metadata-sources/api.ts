@@ -32,6 +32,12 @@ export function saveMetadataSource(id: string | null, input: MetadataSourceInput
     : apiPut<MetadataSource>(`${PROVIDERS_ENDPOINT}/${encodeURIComponent(id)}`, input)
 }
 
+export function testMetadataSource(id: string) {
+  return apiPost<{ ok: true; matches: number; elapsedMs: number }>(
+    `${PROVIDERS_ENDPOINT}/${encodeURIComponent(id)}/test`, {},
+  )
+}
+
 export function deleteMetadataSource(id: string): Promise<void> {
   return apiRequest<void>(`${PROVIDERS_ENDPOINT}/${encodeURIComponent(id)}`, { method: "DELETE" })
 }

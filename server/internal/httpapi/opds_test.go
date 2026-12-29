@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"database/sql"
 	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +99,10 @@ func TestDeviceKOReaderKobo(t *testing.T) {
 	if call("GET", path+"/"+doc, "").Code != 401 {
 		t.Fatal("revoke")
 	}
+	bad := call("POST", "/kobo", "code=mistyped123")
+	if bad.Code != 403 || !strings.Contains(bad.Header().Get("Content-Type"), "text/html") || !strings.Contains(bad.Header().Get("Cache-Control"), "no-store") || strings.Contains(bad.Body.String(), "mistyped123") || !strings.Contains(bad.Body.String(), `<form action="/kobo"`) || !strings.Contains(bad.Body.String(), `role="alert"`) {
+		t.Fatal("Kobo failed to offer a safe retry")
+	}
 	k := create("kobo")
 	fetch := func() *httptest.ResponseRecorder { return call("POST", "/kobo", "code="+k.Password) }
 	res := fetch()
@@ -105,6 +112,34 @@ func TestDeviceKOReaderKobo(t *testing.T) {
 	k = create("kobo")
 	if err := env.store.SetContentPrivacy(t.Context(), *upload.BookID, true); err != nil || fetch().Code != 403 {
 		t.Fatal("late privacy change")
+	}
+	if err := env.store.SetContentPrivacy(t.Context(), *upload.BookID, false); err != nil {
+		t.Fatal(err)
+	}
+	k = create("kobo")
+	db, err := sql.Open("sqlite", readerTestDSN(env.dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TRIGGER unavailable BEFORE DELETE ON reading_devices BEGIN SELECT RAISE(ABORT,'test'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if res = fetch(); res.Code != 500 || !strings.Contains(res.Body.String(), `<form action="/kobo"`) || strings.Contains(res.Body.String(), k.Password) {
+		t.Fatal("redemption outage")
+	}
+	if _, err = db.Exec("DROP TRIGGER unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := env.store.GetBookDetail(t.Context(), *upload.BookID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(env.root, "books", detail.File.StorageRelPath)); err != nil {
+		t.Fatal(err)
+	}
+	if res = fetch(); res.Code != 404 || !strings.Contains(res.Body.String(), "下载码已使用") || fetch().Code != 403 {
+		t.Fatal("missing original must explain code consumption")
 	}
 }
 

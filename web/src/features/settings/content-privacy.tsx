@@ -59,8 +59,11 @@ export function PrivacySettings() {
     <SiyuanSettings />
     <section className="iread-settings-section">
       <h3 className="iread-settings-section__title">最近的联网权限检查</h3>
-      <p className="iread-settings-note">记录授权结果，不代表外部服务已收到请求或成功响应。</p>
-      <Button variant="outline" disabled={activity.isFetching} onClick={() => void activity.refetch()}>刷新记录</Button>
+      <div className="iread-setting-row">
+        <p className="iread-settings-note">记录授权结果，不代表外部服务已收到请求或成功响应。</p>
+        <Button variant="outline" disabled={activity.isFetching} onClick={() => void activity.refetch()}>刷新记录</Button>
+      </div>
+      {activity.isPending && <p role="status">正在加载联网检查记录…</p>}
       {activity.isError ? <QueryError title="无法读取记录" error={activity.error} onRetry={() => void activity.refetch()} /> : null}
       {activity.isSuccess && !activity.data.items.length ? <p>暂无记录。</p> : null}
       <ul className="iread-offline-library__list">{activity.data?.items.map((entry, index) =>
@@ -86,11 +89,12 @@ function SiyuanSettings() {
   return <section className="iread-settings-section">
     <h3 className="iread-settings-section__title">思源笔记</h3>
     {config.isError && <QueryError title="无法核对思源授权" error={config.error} onRetry={() => void config.refetch()} />}
-    {config.data && (config.data.configured ? <>
+    {config.isPending && <p role="status">正在读取授权状态…</p>}
+    {config.data && (config.data.configured ? <div className="iread-setting-row">
       <p>目标笔记本 {config.data.notebookId}。授权后可从书摘页逐次确认发送。撤销仅阻止今后发送。</p>
       <Button variant="outline" disabled={update.isPending || config.isFetching}
         onClick={() => update.mutate(!config.data.enabled)}>{config.data.enabled ? "撤销思源授权" : "授权发送到思源"}</Button>
-    </> : <p>请在服务器配置思源地址、令牌和目标笔记本。</p>)}
+    </div> : <p>请在服务器配置思源地址、令牌和目标笔记本。</p>)}
     {update.isError && <p role="alert">授权变更失败，请检查服务器配置。</p>}
   </section>
 }

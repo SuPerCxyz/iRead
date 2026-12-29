@@ -25,7 +25,8 @@ class PageBoundary extends Component<{ children: ReactNode; path: string }> {
   render() {
     if (!this.state.failed) return this.props.children
     return (
-      <main className="iread-page">
+      <main className="iread-page iread-recovery">
+        <h1>页面暂不可用</h1>
         <p role="alert">无法打开页面。请检查网络或重新加载应用。</p>
         <Button onClick={() => window.location.reload()}>重新加载</Button>
         <Button asChild variant="outline"><a href="/library">返回书库</a></Button>
@@ -38,7 +39,7 @@ function PageContent() {
   const location = useLocation()
   return (
     <PageBoundary path={location.pathname}>
-      <Suspense fallback={<p className="iread-page" role="status">正在打开页面…</p>}>
+      <Suspense fallback={<p className="iread-page iread-loading" role="status">正在打开页面…</p>}>
         <RouteFocus />
         <ScrollRestoration />
         <AppRoutes />
