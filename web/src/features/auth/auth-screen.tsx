@@ -32,6 +32,9 @@ interface AuthScreenProps {
   setupTokenRequired: boolean
   onSetup: (password: string, setupToken?: string) => Promise<void>
   onLogin: (password: string) => Promise<void>
+  passwordConfigured: boolean
+  oidcConfigError: boolean
+  onRetry: () => Promise<void>
   onOIDC?: () => Promise<void>
   oidcCallbackFailed?: boolean
 }
@@ -117,6 +120,9 @@ export function AuthScreen({
   setupTokenRequired,
   onSetup,
   onLogin,
+  passwordConfigured,
+  oidcConfigError,
+  onRetry,
   onOIDC,
   oidcCallbackFailed,
 }: AuthScreenProps) {
@@ -133,8 +139,21 @@ export function AuthScreen({
 
   const isSetup = mode === "setup"
   const busy = passwordBusy || oidcPending
-  const oidcAvailable = !isSetup && onOIDC !== undefined
-  const showSetupToken = isSetup && setupTokenRequired
+  const oidcAvailable = onOIDC !== undefined && !oidcConfigError
+  const showPassword = isSetup ? !oidcAvailable && !oidcConfigError : passwordConfigured
+  const blocked = !showPassword && !oidcAvailable
+  const showSetupToken = isSetup && showPassword && setupTokenRequired
+  const retryHint = showPassword ? "请重试或使用密码登录。" : "请重试。"
+  function description() {
+    if (blocked) return isSetup
+      ? "OIDC 配置有误。请检查服务端配置，再重新检查登录状态。"
+      : "此账号尚未设置本地密码。请恢复服务端 OIDC 配置并重新启用，再检查登录状态。"
+    if (isSetup) return oidcAvailable
+      ? "首次登录时，系统将验证指定身份并自动创建管理员账号。"
+      : "首次使用需要设置唯一的管理员密码。密码只保存在本机服务。"
+    if (!showPassword) return "请使用已配置的 OIDC 身份登录。"
+    return oidcAvailable ? "使用管理员密码或 OIDC 登录以访问你的书库。" : "输入管理员密码以继续访问你的书库。"
+  }
   const passwordError = error?.field === "password" ? error.message : null
   const confirmError = error?.field === "confirm" ? error.message : null
   const setupTokenError =
@@ -157,7 +176,7 @@ export function AuthScreen({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (busy || submittingRef.current) {
+    if (!showPassword || busy || submittingRef.current) {
       return
     }
 
@@ -202,6 +221,7 @@ export function AuthScreen({
       if (
         caught instanceof ApiError &&
         (caught.code === "already_initialized" ||
+          caught.code === "oidc_required" ||
           caught.code === "not_initialized")
       ) {
         return
@@ -213,15 +233,19 @@ export function AuthScreen({
   }
 
   const handleOIDC = async () => {
-    if (!onOIDC || busy || submittingRef.current) return
+    if (!oidcAvailable || !onOIDC || busy || submittingRef.current) return
     submittingRef.current = true
     setError(null)
     setOIDCPending(true)
     try {
       await onOIDC()
-    } catch {
+    } catch (cause) {
+      // 登录页打开期间，部署端可能关闭或重新配置了 OIDC。
+      if (cause instanceof ApiError && (cause.status === 404 || cause.code === "oidc_not_available")) {
+        await onRetry()
+      }
       setError({
-        message: "暂时无法开始 OIDC 登录。请重试或使用密码登录。",
+        message: "暂时无法开始 OIDC 登录。" + retryHint,
         summary: true,
       })
     } finally {
@@ -267,13 +291,7 @@ export function AuthScreen({
           <h1 className="iread-auth__title">
             {isSetup ? "初始化 iRead" : "登录 iRead"}
           </h1>
-          <p className="iread-auth__description">
-            {isSetup
-              ? "首次使用需要设置唯一的管理员密码。密码只保存在本机服务。"
-              : oidcAvailable
-                ? "使用管理员密码或 OIDC 登录以访问你的书库。"
-                : "输入管理员密码以继续访问你的书库。"}
-          </p>
+          <p className="iread-auth__description">{description()}</p>
         </div>
 
         {notice === null ? null : (
@@ -282,13 +300,26 @@ export function AuthScreen({
           </p>
         )}
 
-        {!isSetup && oidcCallbackFailed && !oidcPending && error === null ? (
+        {oidcAvailable && oidcCallbackFailed && !oidcPending && error === null ? (
           <p className="iread-auth__error" role="alert">
-            OIDC 登录未完成。请重试或使用密码登录。
+            OIDC 登录未完成。{retryHint}
           </p>
         ) : null}
 
-        <form
+        {oidcConfigError && showPassword && <p className="iread-auth__notice" role="status">
+          OIDC 配置有误，仍可使用本地密码登录。
+        </p>}
+        {!showPassword && error?.summary && (
+          <p ref={summaryRef} className="iread-auth__error" role="alert" tabIndex={-1}>{error.message}</p>
+        )}
+        {blocked && (
+          <Button type="button" className="iread-auth__submit" disabled={busy} onClick={() => {
+            setOIDCPending(true)
+            void onRetry().finally(() => setOIDCPending(false))
+          }}>{busy ? "正在检查" : "重新检查登录状态"}</Button>
+        )}
+
+        {showPassword ? <form
           className="iread-auth__form"
           noValidate
           aria-busy={busy}
@@ -415,13 +446,14 @@ export function AuthScreen({
                 ? "设置密码并进入"
                 : "登录"}
           </Button>
-        </form>
+        </form> : null}
 
         {oidcAvailable ? (
           <Button
             className="iread-auth__submit"
             type="button"
-            variant="outline"
+            variant={showPassword ? "outline" : "default"}
+            autoFocus={!showPassword}
             disabled={busy}
             onClick={() => { void handleOIDC() }}
           >
@@ -429,11 +461,13 @@ export function AuthScreen({
           </Button>
         ) : null}
 
-        <p className="iread-auth__meta">
-          {isSetup
+        {!blocked && <p className="iread-auth__meta">
+          {!showPassword
+            ? "登录后，可在「设置 → 账号与登录」中补设本地密码。"
+            : isSetup
             ? "初始化完成后，请妥善保管密码；当前版本不提供找回流程。"
             : "会话保存在浏览器的安全 Cookie 中，页面关闭后仍可保持登录。"}
-        </p>
+        </p>}
       </div>
     </div>
   )

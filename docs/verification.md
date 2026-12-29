@@ -32,6 +32,25 @@
 
 独立 HTTP 测试核对每本上传、索引、首尾共 24 处正文标记的顺序、中文、插图读取与原件逐字节一致。另用受保护头和超限意图验证拒绝。Calibre 默认只生成一个 FB2 分节，验证章节结构时额外传入 `--sectionize toc`。样本不能代表所有固定版式、复杂 KF8 结构或 HUFF 压缩书籍。
 
+### OIDC 首次登录
+
+使用临时 0031 数据库与回环模拟身份提供方。两个独立预认证上下文同时通过真实 HTTP 回调，得到同一个管理员的两个有效会话。定向 Go 测试覆盖错误签名、Issuer、audience、Subject、过期、重放、会话写入失败回滚、禁止绕过 setup、密码登录保留、会话撤销与并发补设。没有使用外部提供方账号或生产凭据。
+
+Chromium 使用生产前端构建和本地模拟服务。已验证提供方不可用、取消、错误身份、重放、首次成功后返回原页面、会话重开和离线入口、OIDC 关闭与恢复、双标签补设冲突、密码回退，以及按原安装令牌完成初始化后再启用 OIDC。开关变化后，旧页面可重新识别登录方式。另有 34 项认证单测、前端类型检查、定向 lint 和构建通过，安装令牌与开发免认证另用模拟响应验证兼容性。
+
+在项目根目录执行以下命令复验。浏览器脚本使用已构建的 `web/dist`、本机 Chromium 与临时服务，需要先在 `web` 目录执行 `pnpm build`。
+
+```bash
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -f "$work/iread" && rmdir "$work"' EXIT
+  (cd server && go test -count=1 ./internal/httpapi ./internal/store ./internal/config ./internal/auth -run 'OIDC|Auth|Admin|Session|Setup|Login')
+  (cd server && go build -o "$work/iread" ./cmd/iread)
+  IREAD_OIDC_TEST_BINARY="$work/iread" IREAD_OIDC_TEST_WEB_DIR="$PWD/web/dist" node web/tests/auth-oidc.e2e.mjs
+)
+```
+
 ### 前端构建
 
 该次 Web 构建通过 lint、样式检查、TypeScript 和 48 个文件共 451 例单元测试，生产构建无警告。冻结入口 `index-CngAUxQS.js` 为 417.97 kB，gzip 后 122.35 kB。拆出的 React 运行时 `react-runtime-C1iE8mnY.js` 为 218.75 kB，PDF 入口 `pdf-BKxJylRG.js` 为 72.07 kB，PDF 核心 `pdf-core-Cw6Oi7cx.js` 为 499.35 kB。与下文长读基线相比，PDF 核心及 Worker 保持不变。阅读页新增渲染窗口、取消计数、就绪耗时和命中率观测。长读耗时仅对应当时的入口。

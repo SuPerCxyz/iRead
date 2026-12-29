@@ -124,19 +124,19 @@ func (s *Store) CreateSession(ctx context.Context, session SessionRecord, revoke
 	return s.createSession(ctx, session, revokeSessionID, preAuthID, false)
 }
 
-// CreateOIDCSession 在签发会话时原子消费仍有效的预认证上下文。
+// CreateOIDCSession 原子消费有效预认证、创建缺失管理员并签发会话。
 func (s *Store) CreateOIDCSession(ctx context.Context, session SessionRecord, preAuthID string) error {
 	return s.createSession(ctx, session, "", preAuthID, true)
 }
 
-func (s *Store) createSession(ctx context.Context, session SessionRecord, revokeSessionID, preAuthID string, requirePreAuth bool) error {
+func (s *Store) createSession(ctx context.Context, session SessionRecord, revokeSessionID, preAuthID string, oidcLogin bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("开始会话事务失败: %w", err)
 	}
 	defer func() { _ = rollbackAuthTx(tx) }()
 
-	if requirePreAuth {
+	if oidcLogin {
 		result, err := tx.ExecContext(ctx, `
 			DELETE FROM auth_contexts WHERE id = ? AND used_at IS NULL AND expires_at > ?`,
 			preAuthID, formatAuthTime(session.CreatedAt))
@@ -149,6 +149,14 @@ func (s *Store) createSession(ctx context.Context, session SessionRecord, revoke
 		}
 		if affected != 1 {
 			return ErrPreAuthExpired
+		}
+		// 空散列只表示尚未设置本地密码，密码登录必须显式拒绝。
+		created := formatAuthTime(session.CreatedAt)
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO users (id, password_hash, password_scheme, password_changed_at, created_at, updated_at)
+			VALUES ('admin', '', 'argon2id', ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+			created, created, created); err != nil {
+			return fmt.Errorf("初始化 OIDC 管理员失败: %w", err)
 		}
 		preAuthID = ""
 	}
@@ -397,4 +405,20 @@ func (s *Store) ActiveSessions(ctx context.Context, userID string, now time.Time
 		sessions = append(sessions, item)
 	}
 	return sessions, rows.Err()
+}
+
+// SetFirstPassword 同一条更新同时检查登录仍有效、密码仍为空，避免并发覆盖。
+func (s *Store) SetFirstPassword(ctx context.Context, sessionID, hash string, now time.Time) (bool, error) {
+	stamp := formatAuthTime(now)
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE users SET password_hash = ?, password_changed_at = ?, updated_at = ?
+		WHERE id = 'admin' AND password_hash = '' AND EXISTS (
+			SELECT 1 FROM sessions WHERE id = ? AND user_id = 'admin'
+			AND revoked_at IS NULL AND idle_expires_at > ? AND absolute_expires_at > ?
+		)`, hash, stamp, stamp, sessionID, stamp, stamp)
+	if err != nil {
+		return false, fmt.Errorf("保存本地密码失败: %w", err)
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }

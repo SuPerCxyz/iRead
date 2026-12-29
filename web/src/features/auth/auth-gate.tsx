@@ -112,11 +112,14 @@ export function AuthGate() {
 
   return (
     <AuthScreen
-      key={phase}
+      key={[phase, status?.oidcEnabled, status?.oidcConfigError, status?.passwordConfigured].join(":")}
       mode={phase === "setup" ? "setup" : "login"}
       notice={notice}
       busy={busy}
       setupTokenRequired={status?.setupTokenRequired === true}
+      passwordConfigured={status?.passwordConfigured ?? status?.initialized === true}
+      oidcConfigError={status?.oidcConfigError === true}
+      onRetry={() => refresh()}
       onSetup={setup}
       onLogin={login}
       oidcCallbackFailed={oidcCallbackFailed}

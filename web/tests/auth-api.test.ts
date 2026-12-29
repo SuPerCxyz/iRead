@@ -5,6 +5,7 @@ import {
   getAuthStatus,
   isSetupTokenInvalidError,
   setupAdmin,
+  setLocalPassword,
 } from "../src/features/auth/api"
 import { validateSetupToken } from "../src/features/auth/model"
 
@@ -129,5 +130,30 @@ describe("setup token validation", () => {
   it("requires a non-empty value", () => {
     expect(validateSetupToken("")).toBe("请输入安装令牌。")
     expect(validateSetupToken("token")).toBeNull()
+  })
+})
+
+describe("OIDC and local password", () => {
+  it("honors explicit password-less status and preserves legacy logins", async () => {
+    const status = { initialized: true, authenticated: false, csrfToken: "csrf-status" }
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ data: { ...status, oidcEnabled: true, passwordConfigured: false } }))
+      .mockResolvedValueOnce(jsonResponse({ data: status })))
+    await expect(getAuthStatus()).resolves.toMatchObject({ oidcEnabled: true, passwordConfigured: false })
+    await expect(getAuthStatus()).resolves.toMatchObject({ oidcEnabled: false, passwordConfigured: true })
+  })
+
+  it("posts with CSRF and requires explicit confirmation", async () => {
+    setCsrfToken("csrf-1")
+    const request = vi.fn().mockResolvedValueOnce(jsonResponse({ data: { passwordConfigured: true } }))
+      .mockResolvedValueOnce(jsonResponse({ data: {} }))
+    vi.stubGlobal("fetch", request)
+    await expect(setLocalPassword("test-password")).resolves.toBeUndefined()
+    const [url, options] = request.mock.calls[0]
+    expect(String(url)).toBe("/api/v1/auth/password")
+    expect(options.method).toEqual("POST")
+    expect(new Headers(options.headers).get("X-CSRF-Token")).toBe("csrf-1")
+    expect(JSON.parse(options.body)).toEqual({ password: "test-password" })
+    await expect(setLocalPassword("test-password")).rejects.toThrow("未能确认密码状态")
   })
 })

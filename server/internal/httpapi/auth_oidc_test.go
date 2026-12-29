@@ -194,19 +194,8 @@ func TestOIDCAvailabilityAndSameOriginCSRF(t *testing.T) {
 		t.Fatalf("默认关闭 callback = %d", response.Code)
 	}
 	enableOIDCTest(t, env, provider.server.URL)
-	if env.fetchStatus().OIDCEnabled {
-		t.Fatal("尚未初始化时不应显示 OIDC 入口")
-	}
-	if response := env.request(http.MethodPost, authOIDCStartPath, "{}", "application/json"); response.Code != http.StatusConflict {
-		t.Fatalf("未初始化 start = %d", response.Code)
-	}
-	env.setupAdmin(t, testAdminPassword)
-	if env.fetchStatus().OIDCEnabled {
-		t.Fatal("已登录时不应显示 OIDC 入口")
-	}
-	env.logout()
-	if !env.fetchStatus().OIDCEnabled {
-		t.Fatal("应显示 OIDC 入口")
+	if status := env.fetchStatus(); !status.OIDCEnabled || status.Initialized || status.PasswordConfigured {
+		t.Fatal("未初始化时应提供 OIDC 入口")
 	}
 	for _, header := range []string{"Origin", csrfHeaderName} {
 		response := env.do(http.MethodPost, authOIDCStartPath, "{}", "application/json", func(request *http.Request) {
@@ -286,13 +275,16 @@ func TestOIDCCallbackSessionAndFailures(t *testing.T) {
 	if err != nil || !found || session.UserID != "admin" {
 		t.Fatalf("OIDC 会话未归唯一管理员: found=%t, err=%v", found, err)
 	}
-	if status := env.fetchStatus(); !status.Authenticated || status.OIDCEnabled {
+	if status := env.fetchStatus(); !status.Authenticated || !status.OIDCEnabled || !status.PasswordConfigured {
 		t.Fatal("OIDC Cookie 未通过标准认证读取")
 	}
 	if response := env.logout(); response.Code != http.StatusNoContent || env.fetchStatus().Authenticated {
 		t.Fatal("本地退出未撤销 OIDC 会话")
 	}
 
+	if env.login(testAdminPassword).Code != http.StatusOK {
+		t.Fatal("已有密码被 OIDC 登录覆盖")
+	}
 	for _, output := range []string{env.logBuffer.String(), response.Body.String(), response.Header().Get("Location")} {
 		for _, private := range []string{oidcClientSecret, "mock-code-", "mock-provider-access-token", "mock-provider-refresh-token", "mock-provider-private-detail"} {
 			if strings.Contains(output, private) {
@@ -353,5 +345,171 @@ func TestOIDCDiscoveryFailureKeepsPasswordLogin(t *testing.T) {
 	}
 	if env.login(testAdminPassword).Code != http.StatusOK || !env.fetchStatus().Authenticated {
 		t.Fatal("提供方不可用不应影响密码登录")
+	}
+}
+
+func TestOIDCFirstLoginAndFirstPassword(t *testing.T) {
+	env := newSetupTokenTestEnv(t, "test-install-token")
+	provider := newMockOIDCProvider(t)
+	enableOIDCTest(t, env, provider.server.URL)
+	env.fetchStatus()
+	setup := func() int {
+		return env.request(http.MethodPost, authSetupPath, authSetupBody(testAdminPassword, env.setupToken), "application/json").Code
+	}
+	password := func(value string) int {
+		return env.request(http.MethodPost, authPasswordPath, authPasswordBody(value), "application/json").Code
+	}
+	if setup() != 409 || password(testAdminPassword) != 401 {
+		t.Fatal("新库不得绕过 OIDC")
+	}
+	for _, invalid := range []map[string]any{{"sub": "different"}, {"aud": "different"}, {"iss": "wrong"}, {"test-invalid-signature": true}} {
+		callback := provider.approve(startOIDCTest(t, env, "/library"), invalid, nil)
+		requireOIDCResult(t, env.request(http.MethodGet, callback, "", ""), true, "/library")
+		if status := env.fetchStatus(); status.Initialized || status.Authenticated || status.PasswordConfigured || status.SetupTokenRequired {
+			t.Fatal("验证失败时不得初始化")
+		}
+	}
+	callback := provider.approve(startOIDCTest(t, env, "/library"), nil, nil)
+	requireOIDCResult(t, env.request(http.MethodGet, callback, "", ""), false, "/library")
+	if status := env.fetchStatus(); !status.Authenticated || !status.Initialized || status.PasswordConfigured || !status.OIDCEnabled {
+		t.Fatal("首次 OIDC 登录未得到无密码管理员会话")
+	}
+	if env.logout().Code != 204 {
+		t.Fatal("退出失败")
+	}
+	env.reopen()
+	if status := env.fetchStatus(); !status.Initialized || status.OIDCEnabled || status.PasswordConfigured {
+		t.Fatal("关闭 OIDC 后状态错误")
+	}
+	if setup() != 409 || env.login("").Code != 401 || env.login(testAdminPassword).Code != 401 {
+		t.Fatal("无密码账号错误接受本地登录或 setup")
+	}
+	enableOIDCTest(t, env, provider.server.URL)
+	requireOIDCResult(t, env.request(http.MethodGet, callback, "", ""), true, "")
+	callback = provider.approve(startOIDCTest(t, env, "/library"), nil, nil)
+	requireOIDCResult(t, env.request(http.MethodGet, callback, "", ""), false, "/library")
+	env.fetchStatus()
+	for _, header := range []string{"Origin", csrfHeaderName} {
+		rec := env.do(http.MethodPost, authPasswordPath, authPasswordBody(testAdminPassword), "application/json", func(r *http.Request) { r.Header.Del(header) })
+		if rec.Code != 403 {
+			t.Fatalf("缺少 %s 的密码写入 = %d", header, rec.Code)
+		}
+	}
+	if password("short") != 400 {
+		t.Fatal("未校验密码强度")
+	}
+	type attempt struct {
+		password string
+		status   int
+	}
+	results := make(chan attempt, 2)
+	for _, value := range []string{testAdminPassword, testAdminPassword + "2"} {
+		go func(v string) { results <- attempt{v, password(v)} }(value)
+	}
+	first, second := <-results, <-results
+	if first.status != 200 {
+		first, second = second, first
+	}
+	if first.status != 200 || second.status != 409 || password(second.password) != 409 || !env.fetchStatus().PasswordConfigured {
+		t.Fatal("并发补设应仅成功一次")
+	}
+	env.logout()
+	env.reopen()
+	env.fetchStatus()
+	if env.login(second.password).Code != 401 || env.login(first.password).Code != 200 {
+		t.Fatal("重开应仅接受首次设置的密码")
+	}
+}
+
+func TestOIDCInvalidConfigAndDevMode(t *testing.T) {
+	env := newTestEnv(t)
+	env.server.oidcConfigError = true
+	if status := env.fetchStatus(); status.OIDCEnabled || !status.OIDCConfigError {
+		t.Fatal("应提示配置错误")
+	}
+	if env.request(http.MethodPost, authSetupPath, authPasswordBody(testAdminPassword), "application/json").Code != 409 {
+		t.Fatal("错误配置未阻止初始化")
+	}
+	env.server.oidcConfigError = false
+	env.setupAdmin(t, testAdminPassword)
+	env.logout()
+	env.server.oidcConfigError = true
+	env.fetchStatus()
+	if env.login(testAdminPassword).Code != 200 {
+		t.Fatal("配置错误阻止已有密码登录")
+	}
+	env.server.devNoAuth = true
+	if env.request(http.MethodPost, authPasswordPath, authPasswordBody(testAdminPassword), "application/json").Code != 401 {
+		t.Fatal("免认证模式不能补设密码")
+	}
+}
+
+// 两个独立浏览器在空库发起授权，同时回调。通过真实 HTTP 监听器验证 Cookie 与重定向。
+func TestOIDCConcurrentBootstrapHTTP(t *testing.T) {
+	env := newTestEnv(t)
+	provider := newMockOIDCProvider(t)
+	enableOIDCTest(t, env, provider.server.URL)
+	api := httptest.NewServer(env.handler)
+	defer api.Close()
+	client := api.Client()
+	client.Timeout = 10 * time.Second
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	requests := make([]*http.Request, 2)
+	for i := range requests {
+		browser := &testEnv{t: t, handler: env.handler, publicOrigin: env.publicOrigin}
+		browser.fetchStatus()
+		link := provider.approve(startOIDCTest(t, browser, "/library"), nil, nil)
+		req, err := http.NewRequest(http.MethodGet, api.URL+link, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(browser.preAuthCookie)
+		requests[i] = req
+	}
+	start := make(chan struct{})
+	results := make(chan *http.Response, 2)
+	for _, req := range requests {
+		go func(request *http.Request) {
+			<-start
+			resp, err := client.Do(request)
+			if err != nil {
+				t.Errorf("回调请求失败: %T", err)
+			}
+			results <- resp
+		}(req)
+	}
+	close(start)
+	for range requests {
+		resp := <-results
+		if resp == nil {
+			continue
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 303 || resp.Header.Get("Location") != "/?returnTo=%2Flibrary" {
+			t.Error("回调未返回书库")
+		}
+		req, err := http.NewRequest(http.MethodGet, api.URL+authStatusPath, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, cookie := range resp.Cookies() {
+			if cookie.Name == sessionCookieName {
+				req.AddCookie(cookie)
+			}
+		}
+		status, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct{ Data authStatusResponse }
+		err = json.NewDecoder(status.Body).Decode(&result)
+		status.Body.Close()
+		if err != nil || !result.Data.Authenticated || result.Data.PasswordConfigured {
+			t.Fatal("会话未生效")
+		}
+	}
+	active, err := env.store.ActiveSessions(context.Background(), "admin", time.Now())
+	if err != nil || len(active) != 2 {
+		t.Fatal("管理员应有两个独立会话")
 	}
 }

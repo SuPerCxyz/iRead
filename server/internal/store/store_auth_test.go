@@ -259,3 +259,36 @@ func TestAuthContextLifecycle(t *testing.T) {
 		t.Fatal("DeleteAuthContext 未删除记录")
 	}
 }
+
+func TestOIDCBootstrapRollbackAndSessionGuard(t *testing.T) {
+	db := openTestStore(t, t.TempDir())
+	ctx := context.Background()
+	now := time.Now().UTC()
+	id := auth.HashToken("preauth")
+	if err := db.CreateAuthContext(ctx, AuthContextRecord{ID: id, CSRFHash: auth.HashToken("csrf"), CreatedAt: now, ExpiresAt: now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	session := SessionRecord{ID: "invalid", UserID: "admin", CSRFHash: auth.HashToken("csrf"), CreatedAt: now, LastSeenAt: now, CSRFExpiresAt: now.Add(time.Minute), IdleExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(2 * time.Hour)}
+	if db.CreateOIDCSession(ctx, session, id) == nil {
+		t.Fatal("预期会话约束失败")
+	}
+	if found, err := db.AdminExists(ctx); err != nil || found {
+		t.Fatal("会话失败未回滚管理员")
+	}
+	session.ID = auth.HashToken("session")
+	if err := db.CreateOIDCSession(ctx, session, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateOIDCSession(ctx, session, id); err != ErrPreAuthExpired {
+		t.Fatal("预认证不可重用")
+	}
+	if ok, err := db.SetFirstPassword(ctx, session.ID, "test", session.IdleExpiresAt); err != nil || ok {
+		t.Fatal("过期会话不可补设")
+	}
+	if err := db.RevokeSession(ctx, session.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.SetFirstPassword(ctx, session.ID, "test", now); err != nil || ok {
+		t.Fatal("已撤销会话不可补设")
+	}
+}

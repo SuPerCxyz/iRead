@@ -24,16 +24,17 @@ const defaultPublicOrigin = "http://127.0.0.1:8080"
 
 // Options 是构造 Server 所需的依赖。
 type Options struct {
-	Store        *store.Store
-	WebDir       string
-	Version      string
-	Logger       *slog.Logger
-	StorageDirs  []string
-	PublicOrigin string
-	BooksDir     string
-	CacheDir     string
-	SetupToken   string
-	OIDC         *auth.OIDC
+	Store           *store.Store
+	WebDir          string
+	Version         string
+	Logger          *slog.Logger
+	StorageDirs     []string
+	PublicOrigin    string
+	BooksDir        string
+	CacheDir        string
+	SetupToken      string
+	OIDC            *auth.OIDC
+	OIDCConfigError bool
 	// DevNoAuth 仅由显式开发配置开启；生产由 config 拒绝。开启后跳过
 	// 会话/CSRF/Origin 校验并注入合成开发上下文，不创建用户或会话。
 	DevNoAuth bool
@@ -61,6 +62,7 @@ type Server struct {
 	secureCookies    bool
 	limiter          *auth.RateLimiter
 	oidc             *auth.OIDC
+	oidcConfigError  bool
 	now              func() time.Time
 	libraryHandlers  *LibraryHandlers
 	taskHandlers     *TaskHandlers
@@ -107,21 +109,22 @@ func New(options Options) (*Server, error) {
 	}
 
 	server := &Server{
-		store:         options.Store,
-		webDir:        options.WebDir,
-		version:       version,
-		logger:        logger,
-		siyuan:        siyuanConfig{options.SiyuanURL, options.SiyuanToken, options.SiyuanNotebook},
-		storageDirs:   append([]string(nil), options.StorageDirs...),
-		publicOrigin:  canonicalOrigin,
-		secureCookies: secureCookies,
-		limiter:       auth.NewRateLimiter(),
-		oidc:          options.OIDC,
-		now:           time.Now,
-		booksDir:      strings.TrimSpace(options.BooksDir),
-		cacheDir:      strings.TrimSpace(options.CacheDir),
-		setupToken:    strings.TrimSpace(options.SetupToken),
-		devNoAuth:     options.DevNoAuth,
+		store:           options.Store,
+		webDir:          options.WebDir,
+		version:         version,
+		logger:          logger,
+		siyuan:          siyuanConfig{options.SiyuanURL, options.SiyuanToken, options.SiyuanNotebook},
+		storageDirs:     append([]string(nil), options.StorageDirs...),
+		publicOrigin:    canonicalOrigin,
+		secureCookies:   secureCookies,
+		limiter:         auth.NewRateLimiter(),
+		oidc:            options.OIDC,
+		oidcConfigError: options.OIDCConfigError,
+		now:             time.Now,
+		booksDir:        strings.TrimSpace(options.BooksDir),
+		cacheDir:        strings.TrimSpace(options.CacheDir),
+		setupToken:      strings.TrimSpace(options.SetupToken),
+		devNoAuth:       options.DevNoAuth,
 	}
 
 	readerHandlers, err := NewReaderDataHandlers(ReaderDataOptions{
@@ -272,6 +275,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc(apiHealthPath, s.handleAPIHealth)
 	mux.HandleFunc(authStatusPath, s.handleAuthStatus)
+	mux.HandleFunc(authPasswordPath, s.handleFirstPassword)
 	mux.HandleFunc(authSetupPath, s.handleAuthSetup)
 	mux.HandleFunc(authLoginPath, s.handleAuthLogin)
 	mux.HandleFunc(authLogoutPath, s.handleAuthLogout)

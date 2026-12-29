@@ -34,15 +34,6 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		s.writeAPIError(w, r, http.StatusConflict, "oidc_not_available", "当前无法开始 OIDC 登录", nil)
 		return
 	}
-	initialized, err := s.store.AdminExists(r.Context())
-	if err != nil {
-		s.internalError(w, r, "读取管理员初始化状态失败", err)
-		return
-	}
-	if !initialized {
-		s.writeAPIError(w, r, http.StatusConflict, "not_initialized", "管理员尚未初始化", nil)
-		return
-	}
 	var request struct {
 		ReturnTo string `json:"returnTo"`
 	}
@@ -51,7 +42,7 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 	}
 	authorizationURL, err := s.oidc.Start(r.Context(), state.preAuth.ID, localOIDCReturnTarget(request.ReturnTo), s.now(), state.preAuth.ExpiresAt)
 	if err != nil {
-		s.writeAPIError(w, r, http.StatusServiceUnavailable, "oidc_unavailable", "暂时无法开始 OIDC 登录，请重试或使用密码登录", nil)
+		s.writeAPIError(w, r, http.StatusServiceUnavailable, "oidc_unavailable", "暂时无法开始 OIDC 登录，请稍后重试", nil)
 		return
 	}
 	s.writeData(w, http.StatusOK, map[string]string{"authorizationUrl": authorizationURL})

@@ -1,3 +1,4 @@
+import { LocalPassword } from "./local-password"
 import { OpdsDevices } from "./opds-devices"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { useState } from "react"
@@ -22,7 +23,7 @@ export function AccountSettings() {
           </Button>
         </div>
       ) : null}
-      {!devNoAuth && status?.authenticated ? <><LoginSessions /><OpdsDevices /></> : null}
+      {!devNoAuth && status?.authenticated ? <><LocalPassword /><LoginSessions /><OpdsDevices /></> : null}
     </section>
   )
 }

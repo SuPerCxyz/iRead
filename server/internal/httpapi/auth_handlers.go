@@ -11,7 +11,11 @@ import (
 	"iread/server/internal/store"
 )
 
+const authPasswordPath = "/api/v1/auth/password"
+
 type authStatusResponse struct {
+	PasswordConfigured bool   `json:"passwordConfigured"`
+	OIDCConfigError    bool   `json:"oidcConfigError,omitempty"`
 	Initialized        bool   `json:"initialized"`
 	Authenticated      bool   `json:"authenticated"`
 	DevNoAuth          bool   `json:"devNoAuth,omitempty"`
@@ -42,6 +46,13 @@ func (s *Server) devAuthStatus() authStatusResponse {
 	}
 }
 
+func (s *Server) writeAuthStatus(w http.ResponseWriter, code int, status authStatusResponse) {
+	status.OIDCEnabled = s.oidc != nil
+	status.OIDCConfigError = s.oidcConfigError
+	status.SetupTokenRequired = s.setupToken != "" && !status.OIDCEnabled && !status.OIDCConfigError
+	s.writeData(w, code, status)
+}
+
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, r, "GET")
@@ -56,18 +67,23 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	admin, initialized, err := s.store.GetAdmin(r.Context())
+	if err != nil {
+		s.internalError(w, r, "读取管理员初始化状态失败", err)
+		return
+	}
 	if state.session != nil {
 		csrfToken, expiresAt, err := s.rotateSessionCSRF(r.Context(), state.session, now)
 		if err != nil {
 			s.internalError(w, r, "刷新会话 CSRF 失败", err)
 			return
 		}
-		s.writeData(w, http.StatusOK, authStatusResponse{
+		s.writeAuthStatus(w, http.StatusOK, authStatusResponse{
 			Initialized:        true,
 			Authenticated:      true,
 			CSRFToken:          csrfToken,
 			CSRFExpiresAt:      expiresAt.UTC().Format(time.RFC3339),
-			SetupTokenRequired: s.setupToken != "",
+			PasswordConfigured: admin.PasswordHash != "",
 		})
 		return
 	}
@@ -102,19 +118,12 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, "刷新预认证 CSRF 失败", err)
 		return
 	}
-	initialized, err := s.store.AdminExists(r.Context())
-	if err != nil {
-		s.internalError(w, r, "读取管理员初始化状态失败", err)
-		return
-	}
-
-	s.writeData(w, http.StatusOK, authStatusResponse{
+	s.writeAuthStatus(w, http.StatusOK, authStatusResponse{
 		Initialized:        initialized,
 		Authenticated:      false,
 		CSRFToken:          csrfToken,
 		CSRFExpiresAt:      expiresAt.UTC().Format(time.RFC3339),
-		SetupTokenRequired: s.setupToken != "",
-		OIDCEnabled:        initialized && s.oidc != nil,
+		PasswordConfigured: admin.PasswordHash != "",
 	})
 }
 
@@ -127,6 +136,10 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	if state.devNoAuth {
 		s.writeAPIError(w, r, http.StatusConflict, "already_initialized",
 			"开发模式已关闭认证，无需初始化管理员", nil)
+		return
+	}
+	if s.oidc != nil || s.oidcConfigError {
+		s.writeAPIError(w, r, http.StatusConflict, "oidc_required", "当前部署仅允许指定 OIDC 身份初始化", nil)
 		return
 	}
 	// 未配置安装令牌时保留原有“仅 RemoteAddr 回环”边界；配置令牌后由令牌
@@ -185,21 +198,8 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	password := *request.Password
-	if err := auth.ValidatePassword(password); err != nil {
-		s.limiter.RecordFailure(ip)
-		message := "密码不符合要求"
-		var validation *auth.PasswordValidationError
-		if errors.As(err, &validation) && validation.Message != "" {
-			message = validation.Message
-		}
-		s.writeAPIError(w, r, http.StatusBadRequest, "invalid_request", message,
-			map[string]string{"field": "password"})
-		return
-	}
-
-	passwordHash, err := auth.HashPassword(password)
-	if err != nil {
-		s.internalError(w, r, "生成密码散列失败", err)
+	passwordHash, ok := s.hashNewPassword(w, r, password, ip)
+	if !ok {
 		return
 	}
 	now := s.now()
@@ -226,12 +226,12 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	s.setSessionCookie(w, sessionCookie, now)
 	s.clearPreAuthCookie(w)
 	s.limiter.Reset(ip)
-	s.writeData(w, http.StatusCreated, authStatusResponse{
+	s.writeAuthStatus(w, http.StatusCreated, authStatusResponse{
 		Initialized:        true,
 		Authenticated:      true,
 		CSRFToken:          csrfToken,
 		CSRFExpiresAt:      session.CSRFExpiresAt.UTC().Format(time.RFC3339),
-		SetupTokenRequired: s.setupToken != "",
+		PasswordConfigured: true,
 	})
 }
 
@@ -256,6 +256,11 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		s.writeAPIError(w, r, http.StatusConflict, "not_initialized", "管理员尚未初始化", nil)
+		return
+	}
+
+	if admin.PasswordHash == "" {
+		s.writeAPIError(w, r, http.StatusUnauthorized, "unauthenticated", "密码不正确", nil)
 		return
 	}
 
@@ -303,12 +308,12 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	s.setSessionCookie(w, sessionCookie, now)
 	s.clearPreAuthCookie(w)
 	s.limiter.Reset(ip)
-	s.writeData(w, http.StatusOK, authStatusResponse{
+	s.writeAuthStatus(w, http.StatusOK, authStatusResponse{
 		Initialized:        true,
 		Authenticated:      true,
 		CSRFToken:          csrfToken,
 		CSRFExpiresAt:      session.CSRFExpiresAt.UTC().Format(time.RFC3339),
-		SetupTokenRequired: s.setupToken != "",
+		PasswordConfigured: true,
 	})
 }
 
@@ -488,4 +493,78 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeLibraryData(w, 200, map[string]any{"items": items})
+}
+
+func (s *Server) hashNewPassword(w http.ResponseWriter, r *http.Request, password, limitKey string) (string, bool) {
+	if err := auth.ValidatePassword(password); err != nil {
+		s.limiter.RecordFailure(limitKey)
+		message := "密码不符合要求"
+		var validation *auth.PasswordValidationError
+		if errors.As(err, &validation) && validation.Message != "" {
+			message = validation.Message
+		}
+		s.writeAPIError(w, r, http.StatusBadRequest, "invalid_request", message,
+			map[string]string{"field": "password"})
+		return "", false
+	}
+
+	passwordHash, err := auth.HashPassword(password)
+	if err != nil {
+		s.internalError(w, r, "生成密码散列失败", err)
+		return "", false
+	}
+
+	return passwordHash, true
+}
+
+func (s *Server) handleFirstPassword(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, r, "POST")
+		return
+	}
+	state := requestAuthFromContext(r.Context())
+	if state.devNoAuth || state.session == nil {
+		s.writeAPIError(w, r, http.StatusUnauthorized, "unauthenticated", "请先登录", nil)
+		return
+	}
+	admin, found, err := s.store.GetAdmin(r.Context())
+	if err != nil {
+		s.internalError(w, r, "读取管理员凭据失败", err)
+		return
+	}
+	if !found || admin.PasswordHash != "" {
+		s.writeAPIError(w, r, http.StatusConflict, "password_already_set", "本地密码已设置", nil)
+		return
+	}
+	limitKey := "first-password:" + state.session.ID
+	if s.limiter.Blocked(limitKey) {
+		s.writeRateLimited(w, r)
+		return
+	}
+	password, ok := s.readAuthPassword(w, r)
+	if !ok {
+		return
+	}
+	hash, ok := s.hashNewPassword(w, r, password, limitKey)
+	if !ok {
+		return
+	}
+	changed, err := s.store.SetFirstPassword(r.Context(), state.session.ID, hash, s.now())
+	if err != nil {
+		s.internalError(w, r, "设置本地密码失败", err)
+		return
+	}
+	if !changed {
+		latest, _, err := s.store.GetAdmin(r.Context())
+		if err != nil {
+			s.internalError(w, r, "读取管理员凭据失败", err)
+		} else if latest.PasswordHash != "" {
+			s.writeAPIError(w, r, http.StatusConflict, "password_already_set", "本地密码已设置", nil)
+		} else {
+			s.writeAPIError(w, r, http.StatusUnauthorized, "unauthenticated", "请重新登录", nil)
+		}
+		return
+	}
+	s.limiter.Reset(limitKey)
+	s.writeData(w, http.StatusOK, map[string]bool{"passwordConfigured": true})
 }

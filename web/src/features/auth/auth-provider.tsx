@@ -223,8 +223,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setNotice(null)
       } catch (caught) {
         const apiError = asApiError(caught)
-        if (apiError.code === "already_initialized") {
-          setNotice("管理员已初始化，请使用密码登录。")
+        if (apiError.code === "already_initialized" || apiError.code === "oidc_required") {
+          setNotice(apiError.code === "already_initialized" ? "管理员已初始化，请登录。" : null)
           await refresh()
         }
         throw apiError
@@ -251,7 +251,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch (caught) {
         const apiError = asApiError(caught)
         if (apiError.code === "not_initialized") {
-          setNotice("尚未设置管理员密码，请先完成初始化。")
+          setNotice("尚未初始化，请先完成首次登录。")
           await refresh()
         }
         throw apiError

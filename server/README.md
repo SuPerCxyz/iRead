@@ -66,13 +66,15 @@ Go 服务同源提供 Web 静态资源、图书原件、阅读数据和 `/api/v1
 
 - `GET /api/v1/auth/status`：返回
   ```json
-  {"data":{"initialized":false,"authenticated":false,"csrfToken":"...","csrfExpiresAt":"2026-11-10T12:15:00Z","setupTokenRequired":false}}
+  {"data":{"initialized":false,"authenticated":false,"csrfToken":"...","csrfExpiresAt":"2026-11-10T12:15:00Z","passwordConfigured":false,"setupTokenRequired":false}}
   ```
-  无有效会话时创建 15 分钟预认证上下文并设置 HttpOnly `iread_preauth` Cookie；已登录时基于会话轮换 CSRF。响应 `no-store`，不返回原始会话 ID。`setupTokenRequired` 表示服务端是否配置了 `IREAD_SETUP_TOKEN`，前端据此显示安装令牌输入框；响应不包含令牌本身。
-- `POST /api/v1/auth/setup`：仅未初始化时允许，请求体 `{"password":"..."}`。未配置 `IREAD_SETUP_TOKEN` 时仅允许 `RemoteAddr` 为回环地址；配置后必须通过请求体 `setupToken` 或请求头 `X-Setup-Token` 提供令牌，使用常量时间比较，缺失或错误返回 `403 forbidden`、`details.reason=setup_token_invalid`，此时不再要求回环地址。成功 `201` 并创建管理员、会话，销毁预认证上下文；已初始化或并发 setup 失败返回 `409 already_initialized`；未配置令牌且非回环返回 `403 forbidden`、`details.reason=local_only`。令牌不写入 URL、日志或响应。
+  无有效会话时创建 15 分钟预认证上下文并设置 HttpOnly `iread_preauth` Cookie；已登录时基于会话轮换 CSRF。响应 `no-store`，不返回原始会话 ID。`passwordConfigured` 表示当前是否有本地密码，`oidcEnabled` 表示已配置 OIDC（空库也可用），`oidcConfigError` 表示配置错误。`setupTokenRequired` 表示本地初始化需要安装令牌，前端据此显示安装令牌输入框；响应不包含令牌本身。
+- `POST /api/v1/auth/setup`：仅在未初始化且 OIDC 关闭时允许，OIDC 已启用或配置错误时返回 `409 oidc_required`。请求体 `{"password":"..."}`。未配置 `IREAD_SETUP_TOKEN` 时仅允许 `RemoteAddr` 为回环地址；配置后必须通过请求体 `setupToken` 或请求头 `X-Setup-Token` 提供令牌，使用常量时间比较，缺失或错误返回 `403 forbidden`、`details.reason=setup_token_invalid`，此时不再要求回环地址。成功 `201` 并创建管理员、会话，销毁预认证上下文；已初始化或并发 setup 失败返回 `409 already_initialized`；未配置令牌且非回环返回 `403 forbidden`、`details.reason=local_only`。令牌不写入 URL、日志或响应。
 - `POST /api/v1/auth/login`：请求体 `{"password":"..."}`；成功 `200` 并建立新会话、轮换会话与 CSRF；未初始化 `409 not_initialized`；密码错误 `401 unauthenticated`。
-- `POST /api/v1/auth/oidc/start` 接受 `{returnTo}`，使用预认证 Cookie 和 CSRF，返回授权地址。`GET /api/v1/auth/oidc/callback` 验证同一浏览器的回调，成功签发会话并 `303` 返回应用。提供方的错误只显示固定提示。
+- `POST /api/v1/auth/oidc/start` 接受 `{returnTo}`，使用预认证 Cookie 和 CSRF，返回授权地址。`GET /api/v1/auth/oidc/callback` 验证同一浏览器的回调，成功后在同一事务内消费预认证、创建缺失的管理员并签发会话，随后 `303` 返回应用。提供方的错误只显示固定提示。
 - `POST /api/v1/auth/logout`：成功 `204`，撤销当前会话并清理 Cookie；无会话但持有有效预认证 CSRF 上下文时仍返回 `204`。
+
+受保护的 `POST /api/v1/auth/password` 接受 `{"password":"..."}`，仅允许有效会话为无密码管理员一次性补设本地密码。使用与初始化相同的校验规则，失败按会话独立限流。写入同时检查会话有效性和密码仍未设置，成功返回 `200` 和 `data.passwordConfigured=true`，重复或并发失败返回 `409 password_already_set`。开发免认证模式不可使用此接口。未设密码以空散列标识，密码登录直接返回 `401`。
 
 setup/login 与所有写操作一样必须带 `X-CSRF-Token`。服务端按当前会话或预认证上下文校验 Cookie 绑定、SHA-256 hash、有效期和来源：
 
@@ -95,11 +97,11 @@ Cookie 与有效期：
 
 ### 配置可选的 OIDC 管理员登录
 
-1. 通过现有密码流程初始化管理员。为正式实例配置 HTTPS 和正确的 `IREAD_PUBLIC_ORIGIN`，使用正常认证模式。
+1. 新库可直接使用指定身份首次登录。为正式实例配置 HTTPS 和正确的 `IREAD_PUBLIC_ORIGIN`，使用正常认证模式。
 2. 在身份提供方注册服务端应用，启用授权码及 PKCE S256。登记 `<公开来源>/api/v1/auth/oidc/callback` 为回调地址，省略默认的 `443` 端口。发行方地址使用提供方公布的 Issuer，允许的 Subject 使用该客户端 ID Token 中的 `sub`。
 3. 在服务端环境填写 `IREAD_OIDC_ISSUER`、`IREAD_OIDC_CLIENT_ID`、`IREAD_OIDC_CLIENT_SECRET` 和 `IREAD_OIDC_SUBJECT`，将 `IREAD_OIDC_ENABLED` 设为 `on` 后重新启动服务。使用 Compose 时填写 `.env`，再用 `docker compose up -d --force-recreate iread` 让新配置进入容器。[配置示例](../.env.example)
 
-OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iRead 会话。密码入口可用于日常登录和恢复。关闭 OIDC 或配置不完整时，密码登录仍可用。开发测试可使用环回 HTTP，现有免密码预览不显示 OIDC 按钮。
+OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iRead 会话。已有密码可继续使用。纯 OIDC 管理员关闭 OIDC 前应先[补设本地密码并验证恢复能力](../docs/deployment.md#避免失去登录权限)。开发测试可使用环回 HTTP，现有免密码预览不显示 OIDC 按钮。
 
 ### 开发免认证模式（仅开发）
 
@@ -107,7 +109,7 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 
 - `GET /api/v1/auth/status` 返回固定状态：
   ```json
-  {"data":{"initialized":true,"authenticated":true,"devNoAuth":true,"setupTokenRequired":false,"csrfToken":"dev-no-auth","csrfExpiresAt":"2099-12-31T23:59:59Z"}}
+  {"data":{"initialized":true,"authenticated":true,"devNoAuth":true,"passwordConfigured":false,"setupTokenRequired":false,"csrfToken":"dev-no-auth","csrfExpiresAt":"2099-12-31T23:59:59Z"}}
   ```
   前端应以 `devNoAuth:true` 判断免登录模式，无需保存 CSRF 或跳转登录页。
 - `POST /api/v1/auth/setup` 返回 `409 already_initialized`；`POST /api/v1/auth/login` 返回同一开发状态且不校验密码、不签发会话；`POST /api/v1/auth/logout` 返回 `204` 并清理残留 Cookie。

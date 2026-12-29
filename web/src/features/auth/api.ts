@@ -17,6 +17,8 @@ export interface AuthStatus extends BaseAuthStatus {
    */
   devNoAuth?: boolean
   oidcEnabled?: boolean
+  oidcConfigError?: boolean
+  passwordConfigured?: boolean
 }
 
 export const AUTH_STATUS_ENDPOINT = "/api/v1/auth/status"
@@ -39,6 +41,10 @@ function remember(status: BaseAuthStatus, data: unknown): AuthStatus {
     setupTokenRequired: readSetupTokenRequired(data),
     devNoAuth: readDevNoAuth(data),
     oidcEnabled: isRecord(data) && data.oidcEnabled === true,
+    oidcConfigError: isRecord(data) && data.oidcConfigError === true,
+    // 旧版必须先设置本地密码才能完成初始化。
+    passwordConfigured: isRecord(data) && typeof data.passwordConfigured === "boolean"
+      ? data.passwordConfigured : status.initialized,
   }
 }
 
@@ -99,6 +105,11 @@ export async function startOIDCLogin(returnTo: string): Promise<string> {
     throw new Error("OIDC 授权地址无效")
   }
   return url.href
+}
+
+export async function setLocalPassword(password: string): Promise<void> {
+  const data = await apiRequest<unknown>("/api/v1/auth/password", { method: "POST", body: { password } })
+  if (!isRecord(data) || data.passwordConfigured !== true) throw new Error("未能确认密码状态。")
 }
 
 export async function logoutAdmin(): Promise<void> {
