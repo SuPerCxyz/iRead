@@ -3,8 +3,12 @@ import { evaluateCustomAccent } from "./color"
 export const THEME_MODES = ["system", "light", "dark"] as const
 export type ThemeMode = (typeof THEME_MODES)[number]
 
-export const THEME_PALETTES = ["rice", "sage", "ink"] as const
-export const THEME_PALETTE_LABELS = { rice: "米纸", sage: "雾绿", ink: "夜蓝" } as const
+export const THEME_PALETTES = ["pearl", "mist", "rice", "sage", "ink", "wisteria", "rose", "oat", "celadon"] as const
+export const THEME_PALETTE_LABELS = {
+  pearl: "珠光白", mist: "云雾灰", rice: "暖米纸",
+  sage: "鼠尾草", ink: "远山蓝", wisteria: "淡藤紫",
+  rose: "烟霞粉", oat: "燕麦棕", celadon: "青瓷",
+} as const
 
 export const LIGHT_PRESETS = ["template", "paper", "white", ...THEME_PALETTES] as const
 export type LightPreset = (typeof LIGHT_PRESETS)[number]
@@ -44,8 +48,8 @@ export type AppearanceValidationResult =
 
 export const DEFAULT_APPEARANCE: AppearanceValue = {
   themeMode: "system",
-  lightPreset: "template",
-  darkPreset: "template",
+  lightPreset: "pearl",
+  darkPreset: "pearl",
   accent: "default",
   density: "standard",
   contentWidth: "auto",

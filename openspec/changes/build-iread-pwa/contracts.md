@@ -176,7 +176,7 @@ ETag/Last-Modified及条件判断以[RFC9110 §13–14](https://httpwg.org/specs
 
 | 实体 | 必须承载的业务字段（具体视觉值来自最终模板/格式能力） |
 |---|---|
-| AppAppearanceSettings | themeMode、lightPreset、darkPreset、强调色、密度、页面宽度、导航紧凑度；明暗联动及受控范围取ui-design第10节 |
+| AppAppearanceSettings | themeMode、lightPreset、darkPreset、强调色、密度、页面宽度、导航紧凑度；浅深两侧支持 pearl、mist、rice、sage、ink、wisteria、rose、oat、celadon；旧单侧预设保留，未写入默认 system + pearl/pearl，已存 template 保留中性外观，详见 ui-design 第 10 节 |
 | LibraryViewSettings | 网格/列表、封面密度、作者/百分比/格式/副标题显隐、封面比例/圆角、卡片间距 |
 | ReaderGlobalSettings | 按reflow/pdf/comic分组的阅读默认值；只对支持格式启用字段，不含设备预加载档位 |
 | BookReaderOverrides | 按同结构存稀疏覆盖字段，缺字段=继承；null不被悄悄解释为恢复默认 |

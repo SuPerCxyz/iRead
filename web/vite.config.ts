@@ -58,10 +58,9 @@ export default defineConfig({
         start_url: "/",
         scope: "/",
         display: "standalone",
-        // 固定 neutral token：dark oklch(0.145 0 0) -> #0a0a0a，
-        // light oklch(1 0 0) -> #ffffff。
-        theme_color: "#0a0a0a",
-        background_color: "#ffffff",
+        // 启动画布使用默认珠光白，实际页面按本机镜像和系统配色同步。
+        theme_color: "#f8f7f4",
+        background_color: "#f8f7f4",
         icons: [
           {
             src: "/pwa-192x192.png",

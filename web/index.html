@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#0a0a0a" />
+    <meta name="theme-color" content="#f8f7f4" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="iRead" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -16,16 +16,17 @@
       ;(function () {
         try {
           var modes = ["system", "light", "dark"]
-          var lightPresets = ["template", "paper", "white", "rice", "sage", "ink"]
-          var darkPresets = ["template", "gray", "midnight", "rice", "sage", "ink"]
+          var palettes = ["pearl", "mist", "rice", "sage", "ink", "wisteria", "rose", "oat", "celadon"]
+          var lightPresets = ["template", "paper", "white"].concat(palettes)
+          var darkPresets = ["template", "gray", "midnight"].concat(palettes)
           var densities = ["compact", "standard", "relaxed"]
           var accents = ["default", "blue", "green"]
           var colorPattern = /^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/
           var widthPattern = /^(?:[5-9][0-9]|100)%$/
           var value = {
             themeMode: "system",
-            lightPreset: "template",
-            darkPreset: "template",
+            lightPreset: "pearl",
+            darkPreset: "pearl",
             accent: "default",
             density: "standard",
             contentWidth: "auto",
@@ -58,7 +59,12 @@
                       candidate.contentWidth <= 100)) &&
                   typeof candidate.navCompact === "boolean"
                 ) {
-                  value = candidate
+                  var oldDefault = !mirror.pending && mirror.record.revision === "0" &&
+                    mirror.record.updatedAt === null && candidate.lightPreset === "template" &&
+                    candidate.darkPreset === "template" && candidate.themeMode === "system" &&
+                    candidate.density === "standard" && candidate.accent === "default" &&
+                    candidate.contentWidth === "auto" && !candidate.navCompact
+                  if (!oldDefault) value = candidate
                 }
                 if (
                   mirror.appliedCss &&
@@ -87,10 +93,14 @@
           }
           root.setAttribute("data-light-preset", value.lightPreset)
           root.setAttribute("data-dark-preset", value.darkPreset)
+          var preset = dark ? value.darkPreset : value.lightPreset
+          if (palettes.indexOf(preset) >= 0) root.setAttribute("data-palette", preset)
           root.setAttribute("data-density", value.density)
           root.setAttribute("data-nav-compact", String(value.navCompact))
           if (accents.indexOf(value.accent) >= 0) {
             root.setAttribute("data-accent", value.accent)
+            // 上次应用残留的自定义色不得覆盖新选择。
+            appliedCss = { "--iread-content-width": appliedCss["--iread-content-width"] }
           } else {
             root.removeAttribute("data-accent")
           }
@@ -140,6 +150,10 @@
     </script>
   </head>
   <body>
+    <script>
+      // 生产样式已在 head 中阻塞加载，在应用模块与首屏绘制前同步系统栏。
+      document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).backgroundColor
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

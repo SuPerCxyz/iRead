@@ -25,8 +25,8 @@ let adminApi = null
 
 const DEFAULT_VALUE = {
   themeMode: "system",
-  lightPreset: "template",
-  darkPreset: "template",
+  lightPreset: "pearl",
+  darkPreset: "pearl",
   accent: "default",
   density: "standard",
   contentWidth: "auto",
@@ -638,7 +638,7 @@ async function main() {
 
     const saved = await waitForApiValue({
       themeMode: "dark",
-      lightPreset: "template",
+      lightPreset: "pearl",
       darkPreset: "gray",
       accent: "blue",
       density: "compact",
@@ -656,7 +656,7 @@ async function main() {
     await desktopPage.reload({ waitUntil: "domcontentloaded" })
     await expectDataAttributes(desktopPage, {
       dark: true,
-      lightPreset: "template",
+      lightPreset: "pearl",
       darkPreset: "gray",
       accent: "blue",
       density: "compact",
@@ -1303,11 +1303,10 @@ async function main() {
     await trigger.click()
     const sheet = mobilePage.getByRole("dialog")
     await sheet.waitFor({ timeout: 5000 })
-    assert.match(await themeColor.getAttribute("content") ?? "", /^#(?:fff|ffffff)$/i, "打开侧栏时同步顶部主题色")
-    assert.deepEqual(await mobilePage.evaluate(() => {
-      const strip = getComputedStyle(document.body, "::before")
-      return [strip.backgroundColor, strip.position, strip.pointerEvents]
-    }), ["rgb(255, 255, 255)", "fixed", "none"], "白色安全区覆盖层应独立于侧栏宽度且保留遮罩点击")
+    assert.equal(await themeColor.getAttribute("content"), await sheet.evaluate(el =>
+      getComputedStyle(el).backgroundColor), "打开侧栏时同步顶部主题色")
+    assert.ok(await mobilePage.evaluate(() => document.documentElement.hasAttribute("data-mobile-sidebar-open")),
+      "移动端打开侧栏后切换安全区画布")
     const closeButton = mobilePage.getByRole("button", { name: "关闭导航" })
     await closeButton.waitFor({ timeout: 5000 })
     assert.ok(await closeButton.isVisible(), "手机 Sheet 应显示关闭按钮")
@@ -1579,7 +1578,7 @@ async function main() {
     await expectDataAttributes(offlinePage, {
       dark: false,
       lightPreset: "paper",
-      darkPreset: "template",
+      darkPreset: "pearl",
       accent: "default",
       density: "standard",
       navCompact: "false",

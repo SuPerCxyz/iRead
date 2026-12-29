@@ -130,7 +130,7 @@ func TestDefaultAppearanceRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const expected = `{"schemaVersion":1,"revision":"0","updatedAt":null,"value":{"themeMode":"system","lightPreset":"template","darkPreset":"template","accent":"default","density":"standard","contentWidth":"auto","navCompact":false}}`
+	const expected = `{"schemaVersion":1,"revision":"0","updatedAt":null,"value":{"themeMode":"system","lightPreset":"pearl","darkPreset":"pearl","accent":"default","density":"standard","contentWidth":"auto","navCompact":false}}`
 	if string(marshaled) != expected {
 		t.Fatalf("默认记录 JSON = %s", marshaled)
 	}

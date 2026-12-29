@@ -1,4 +1,4 @@
-import { Info } from "lucide-react"
+import { Check, Info } from "lucide-react"
 import {
   useEffect,
   useRef,
@@ -68,14 +68,14 @@ const THEME_MODE_LABELS: Record<ThemeMode, string> = {
 }
 
 const LIGHT_PRESET_LABELS: Record<LightPreset, string> = {
-  template: "模板默认",
+  template: "经典中性",
   paper: "暖纸",
   white: "纯白",
   ...THEME_PALETTE_LABELS,
 }
 
 const DARK_PRESET_LABELS: Record<DarkPreset, string> = {
-  template: "模板默认",
+  template: "经典中性",
   gray: "深灰",
   midnight: "深蓝黑",
   ...THEME_PALETTE_LABELS,
@@ -207,7 +207,7 @@ export function AppearanceSettings() {
     const lightPreset = preset as LightPreset
     update({
       lightPreset,
-      themeMode: lightPreset === "template" ? value.themeMode : "light",
+      themeMode: "light",
     })
   }
 
@@ -215,7 +215,7 @@ export function AppearanceSettings() {
     const darkPreset = preset as DarkPreset
     update({
       darkPreset,
-      themeMode: darkPreset === "template" ? value.themeMode : "dark",
+      themeMode: "dark",
     })
   }
 
@@ -289,11 +289,18 @@ export function AppearanceSettings() {
                 aria-pressed={value.lightPreset === palette && value.darkPreset === palette}
                 onClick={() => update({ lightPreset: palette, darkPreset: palette })}
               >
-                <span className="iread-theme-preview" data-theme-preview={palette} aria-hidden="true">
-                  <span className="iread-theme-preview__sidebar"><span /></span>
-                  <span className="iread-theme-preview__page"><span /><span /><span /></span>
+                <span className="iread-theme-pair" aria-hidden="true">
+                  {(["light", "dark"] as const).map(tone => (
+                    <span key={tone} className="iread-theme-preview" data-theme-preview={palette} data-tone={tone}>
+                      <span className="iread-theme-preview__sidebar"><span /></span>
+                      <span className="iread-theme-preview__page"><span /><span /><span /></span>
+                    </span>
+                  ))}
                 </span>
-                {THEME_PALETTE_LABELS[palette]}
+                <span className="iread-theme-name">
+                  {THEME_PALETTE_LABELS[palette]}
+                  {value.lightPreset === palette && value.darkPreset === palette && <Check aria-hidden="true" />}
+                </span>
               </Button>
             ))}
           </div>

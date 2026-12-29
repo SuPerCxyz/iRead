@@ -112,12 +112,12 @@ func (e *ValidationError) Error() string {
 	return "设置值无效"
 }
 
-// DefaultAppearanceValue 返回阶段1默认外观。
+// DefaultAppearanceValue 返回尚未保存偏好时的默认外观。
 func DefaultAppearanceValue() AppearanceValue {
 	return AppearanceValue{
 		ThemeMode:    "system",
-		LightPreset:  "template",
-		DarkPreset:   "template",
+		LightPreset:  "pearl",
+		DarkPreset:   "pearl",
 		Accent:       "default",
 		Density:      "standard",
 		ContentWidth: ContentWidth{Auto: true},
@@ -209,10 +209,10 @@ func (v AppearanceValue) Validate() error {
 	if !oneOf(v.ThemeMode, "system", "light", "dark") {
 		return &ValidationError{Field: "themeMode", Message: "themeMode 仅支持 system/light/dark"}
 	}
-	if !oneOf(v.LightPreset, "template", "paper", "white", "rice", "sage", "ink") {
+	if !pairedPreset(v.LightPreset) && !oneOf(v.LightPreset, "paper", "white") {
 		return &ValidationError{Field: "lightPreset", Message: "浅色主题预设无效"}
 	}
-	if !oneOf(v.DarkPreset, "template", "gray", "midnight", "rice", "sage", "ink") {
+	if !pairedPreset(v.DarkPreset) && !oneOf(v.DarkPreset, "gray", "midnight") {
 		return &ValidationError{Field: "darkPreset", Message: "深色主题预设无效"}
 	}
 	switch {
@@ -233,6 +233,11 @@ func (v AppearanceValue) Validate() error {
 	return nil
 }
 
+// pairedPreset 只约束全站外观。保留旧 template 的标识，避免重写已保存记录。
+func pairedPreset(value string) bool {
+	return oneOf(value, "pearl", "mist", "rice", "sage", "ink", "wisteria", "rose", "oat", "celadon", "template")
+}
+
 func oneOf(value string, allowed ...string) bool {
 	for _, candidate := range allowed {
 		if value == candidate {
@@ -242,7 +247,7 @@ func oneOf(value string, allowed ...string) bool {
 	return false
 }
 
-// accentHasContrast 要求强调色与所有固定主题背景的 WCAG 对比度均不低于 3.0。
+// accentHasContrast 要求强调色与兼容性基准背景的 WCAG 对比度均不低于 3.0。
 func accentHasContrast(color string) bool {
 	luminance := relativeLuminance(color)
 	for _, background := range accentBackgrounds {
@@ -253,7 +258,7 @@ func accentHasContrast(color string) bool {
 	return true
 }
 
-// accentBackgrounds 是阶段1模板浅色/深色分支的实际背景色。
+// accentBackgrounds 与前端的强调色校验保持一致，避免旧偏好在读取时被拒绝。
 var accentBackgrounds = []string{
 	"#ffffff", // neutral light
 	"#f5f5f4", // stone light（暖纸）

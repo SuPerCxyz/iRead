@@ -222,7 +222,7 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 - `GET /api/v1/settings/appearance`
   - 无持久化行时返回默认记录，不返回 404：
     ```json
-    {"schemaVersion":1,"revision":"0","updatedAt":null,"value":{"themeMode":"system","lightPreset":"template","darkPreset":"template","accent":"default","density":"standard","contentWidth":"auto","navCompact":false}}
+    {"schemaVersion":1,"revision":"0","updatedAt":null,"value":{"themeMode":"system","lightPreset":"pearl","darkPreset":"pearl","accent":"default","density":"standard","contentWidth":"auto","navCompact":false}}
     ```
 - `PUT /api/v1/settings/appearance`
   - 请求体：
@@ -231,9 +231,9 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
     ```
   - 所有字段必填；未知字段、非法枚举、非整数/越界 `contentWidth`、错误文件类型均拒绝。
   - `themeMode`: `system|light|dark`
-  - `lightPreset`: `template|paper|white`
-  - `darkPreset`: `template|gray|midnight`
-  - `accent`: `default|blue|green` 或小写 `#rrggbb`；自定义色与固定主题背景 `#ffffff`、`#f5f5f4`、`#0a0a0a`、`#18181b`、`#0f172a` 的 WCAG 对比度均需 ≥3.0
+  - `lightPreset` 和 `darkPreset` 均支持 `pearl|mist|rice|sage|ink|wisteria|rose|oat|celadon`。两侧可分别选择，默认均为 `pearl`（珠光白）。
+  - 兼容浅色 `template|paper|white` 和深色 `template|gray|midnight`。已存 `template` 保留经典中性外观，读取时不改写记录或递增修订号。全站预设与阅读器正文的独立枚举分开。
+  - `accent`: `default|blue|green` 或小写 `#rrggbb`；自定义色与兼容性校验基准背景 `#ffffff`、`#f5f5f4`、`#0a0a0a`、`#18181b`、`#0f172a` 的 WCAG 对比度均需 ≥3.0
   - `density`: `compact|standard|relaxed`
   - `contentWidth`: `"auto"` 或 50–100 的整数 JSON number
   - `navCompact`: boolean

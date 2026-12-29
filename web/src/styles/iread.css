@@ -253,7 +253,7 @@ html:not(.dark)[data-light-preset="white"] {
   --sidebar-ring: oklch(0.551 0.027 264.364);
 }
 
-/* 用户可选主题，正文、全站和预览共用色值。 */
+/* 阅读器显式正文预设独立于全站主题。 */
 :root {
   --iread-epub-selection: #a9cdf7;
   --reader-rice-background: #f5f1e8;
@@ -292,38 +292,188 @@ html:not(.dark)[data-light-preset="white"] {
   --reader-ink-selection: #3c567e;
 }
 
-html:not(.dark)[data-light-preset="rice"],
-.dark[data-dark-preset="rice"],
-[data-theme-preview="rice"] {
-  --iread-theme-page: var(--reader-rice-background);
-  --iread-theme-panel: var(--reader-rice-surface);
-  --iread-theme-text: var(--reader-rice-text);
-  --iread-theme-accent: var(--reader-rice-link);
-  --iread-theme-selection: var(--reader-rice-selection);
+/* 显式选择全站主题时，应用与设置预览读取同一套浅深色值。 */
+html:not(.dark)[data-palette="pearl"],
+[data-theme-preview="pearl"][data-tone="light"] {
+  --iread-theme-page: #f8f7f4;
+  --iread-theme-panel: #fcfdff;
+  --iread-theme-sidebar: #eeefef;
+  --iread-theme-text: #262a32;
+  --iread-theme-accent: #515e72;
+  --iread-theme-selection: #cdd9e9;
 }
 
-html:not(.dark)[data-light-preset="sage"],
-.dark[data-dark-preset="sage"],
-[data-theme-preview="sage"] {
-  --iread-theme-page: var(--reader-sage-background);
-  --iread-theme-panel: var(--reader-sage-surface);
-  --iread-theme-text: var(--reader-sage-text);
-  --iread-theme-accent: var(--reader-sage-link);
-  --iread-theme-selection: var(--reader-sage-selection);
+html.dark[data-palette="pearl"],
+[data-theme-preview="pearl"][data-tone="dark"] {
+  --iread-theme-page: #1b1d21;
+  --iread-theme-panel: #25282e;
+  --iread-theme-sidebar: #16181c;
+  --iread-theme-text: #e9ebee;
+  --iread-theme-accent: #c2cadd;
+  --iread-theme-selection: #41506b;
 }
 
-html:not(.dark)[data-light-preset="ink"],
-.dark[data-dark-preset="ink"],
-[data-theme-preview="ink"] {
-  --iread-theme-page: var(--reader-ink-background);
-  --iread-theme-panel: var(--reader-ink-surface);
-  --iread-theme-text: var(--reader-ink-text);
-  --iread-theme-accent: var(--reader-ink-link);
-  --iread-theme-selection: var(--reader-ink-selection);
+html:not(.dark)[data-palette="mist"],
+[data-theme-preview="mist"][data-tone="light"] {
+  --iread-theme-page: #f5f6f8;
+  --iread-theme-panel: #fdfdfe;
+  --iread-theme-sidebar: #ebedf1;
+  --iread-theme-text: #252b34;
+  --iread-theme-accent: #515c6c;
+  --iread-theme-selection: #c7d3e1;
 }
 
-html:not(.dark):is([data-light-preset="rice"], [data-light-preset="sage"], [data-light-preset="ink"]),
-.dark:is([data-dark-preset="rice"], [data-dark-preset="sage"], [data-dark-preset="ink"]) {
+html.dark[data-palette="mist"],
+[data-theme-preview="mist"][data-tone="dark"] {
+  --iread-theme-page: #191c21;
+  --iread-theme-panel: #22262d;
+  --iread-theme-sidebar: #14161b;
+  --iread-theme-text: #e4e8ef;
+  --iread-theme-accent: #bdc7d3;
+  --iread-theme-selection: #3b495d;
+}
+
+html:not(.dark)[data-palette="rice"],
+[data-theme-preview="rice"][data-tone="light"] {
+  --iread-theme-page: #f6f3ec;
+  --iread-theme-panel: #fffdf8;
+  --iread-theme-sidebar: #eee9df;
+  --iread-theme-text: #302b23;
+  --iread-theme-accent: #795836;
+  --iread-theme-selection: #e7cda5;
+}
+
+html.dark[data-palette="rice"],
+[data-theme-preview="rice"][data-tone="dark"] {
+  --iread-theme-page: #201d19;
+  --iread-theme-panel: #2c2823;
+  --iread-theme-sidebar: #191714;
+  --iread-theme-text: #eee7d8;
+  --iread-theme-accent: #dcbf98;
+  --iread-theme-selection: #5e4a31;
+}
+
+html:not(.dark)[data-palette="sage"],
+[data-theme-preview="sage"][data-tone="light"] {
+  --iread-theme-page: #eff4f0;
+  --iread-theme-panel: #fafcf9;
+  --iread-theme-sidebar: #e4ede6;
+  --iread-theme-text: #22362d;
+  --iread-theme-accent: #416653;
+  --iread-theme-selection: #b9d8c5;
+}
+
+html.dark[data-palette="sage"],
+[data-theme-preview="sage"][data-tone="dark"] {
+  --iread-theme-page: #171f1c;
+  --iread-theme-panel: #222d28;
+  --iread-theme-sidebar: #111915;
+  --iread-theme-text: #e5eee7;
+  --iread-theme-accent: #a0cfb2;
+  --iread-theme-selection: #365849;
+}
+
+html:not(.dark)[data-palette="ink"],
+[data-theme-preview="ink"][data-tone="light"] {
+  --iread-theme-page: #eff4f9;
+  --iread-theme-panel: #fbfdff;
+  --iread-theme-sidebar: #e3ebf3;
+  --iread-theme-text: #233348;
+  --iread-theme-accent: #385e81;
+  --iread-theme-selection: #b9d4ee;
+}
+
+html.dark[data-palette="ink"],
+[data-theme-preview="ink"][data-tone="dark"] {
+  --iread-theme-page: #171e2a;
+  --iread-theme-panel: #212c3b;
+  --iread-theme-sidebar: #121823;
+  --iread-theme-text: #e6ecf4;
+  --iread-theme-accent: #a9c9eb;
+  --iread-theme-selection: #344e70;
+}
+
+html:not(.dark)[data-palette="wisteria"],
+[data-theme-preview="wisteria"][data-tone="light"] {
+  --iread-theme-page: #f4f2f8;
+  --iread-theme-panel: #fdfcff;
+  --iread-theme-sidebar: #ece8f4;
+  --iread-theme-text: #322c42;
+  --iread-theme-accent: #675781;
+  --iread-theme-selection: #d4c9ec;
+}
+
+html.dark[data-palette="wisteria"],
+[data-theme-preview="wisteria"][data-tone="dark"] {
+  --iread-theme-page: #1e1b26;
+  --iread-theme-panel: #2a2634;
+  --iread-theme-sidebar: #17151f;
+  --iread-theme-text: #ece8f6;
+  --iread-theme-accent: #c9bbe5;
+  --iread-theme-selection: #53446e;
+}
+
+html:not(.dark)[data-palette="rose"],
+[data-theme-preview="rose"][data-tone="light"] {
+  --iread-theme-page: #f8f1f2;
+  --iread-theme-panel: #fffbfc;
+  --iread-theme-sidebar: #f2e6e9;
+  --iread-theme-text: #3b2a30;
+  --iread-theme-accent: #865265;
+  --iread-theme-selection: #ecc6d3;
+}
+
+html.dark[data-palette="rose"],
+[data-theme-preview="rose"][data-tone="dark"] {
+  --iread-theme-page: #231b20;
+  --iread-theme-panel: #31262c;
+  --iread-theme-sidebar: #1c1519;
+  --iread-theme-text: #f0e4e8;
+  --iread-theme-accent: #e4b3c3;
+  --iread-theme-selection: #684354;
+}
+
+html:not(.dark)[data-palette="oat"],
+[data-theme-preview="oat"][data-tone="light"] {
+  --iread-theme-page: #f5f1ec;
+  --iread-theme-panel: #fdfbf9;
+  --iread-theme-sidebar: #ece5dc;
+  --iread-theme-text: #372c24;
+  --iread-theme-accent: #78553f;
+  --iread-theme-selection: #e4c8af;
+}
+
+html.dark[data-palette="oat"],
+[data-theme-preview="oat"][data-tone="dark"] {
+  --iread-theme-page: #221e1b;
+  --iread-theme-panel: #2f2924;
+  --iread-theme-sidebar: #1a1715;
+  --iread-theme-text: #efe7dc;
+  --iread-theme-accent: #ddbb9f;
+  --iread-theme-selection: #654936;
+}
+
+html:not(.dark)[data-palette="celadon"],
+[data-theme-preview="celadon"][data-tone="light"] {
+  --iread-theme-page: #edf5f5;
+  --iread-theme-panel: #f9fdfd;
+  --iread-theme-sidebar: #dfeded;
+  --iread-theme-text: #1e3437;
+  --iread-theme-accent: #34666a;
+  --iread-theme-selection: #b1d9d7;
+}
+
+html.dark[data-palette="celadon"],
+[data-theme-preview="celadon"][data-tone="dark"] {
+  --iread-theme-page: #152021;
+  --iread-theme-panel: #202d2e;
+  --iread-theme-sidebar: #11191a;
+  --iread-theme-text: #e0eeed;
+  --iread-theme-accent: #9ed2cf;
+  --iread-theme-selection: #315a5a;
+}
+
+html[data-palette] {
   --background: var(--iread-theme-page);
   --foreground: var(--iread-theme-text);
   --card: var(--iread-theme-panel);
@@ -331,24 +481,58 @@ html:not(.dark):is([data-light-preset="rice"], [data-light-preset="sage"], [data
   --popover: var(--card);
   --popover-foreground: var(--foreground);
   --primary: var(--iread-theme-accent);
-  --primary-foreground: var(--background);
-  --secondary: var(--iread-theme-selection);
+  --primary-foreground: var(--card);
+  --secondary: color-mix(in srgb, var(--primary) 10%, var(--card));
   --secondary-foreground: var(--foreground);
-  --muted: var(--iread-theme-selection);
-  --muted-foreground: color-mix(in srgb, var(--foreground) 74%, var(--background));
-  --accent: var(--iread-theme-selection);
+  --muted: color-mix(in srgb, var(--foreground) 6%, var(--background));
+  --muted-foreground: color-mix(in srgb, var(--foreground) 77%, var(--background));
+  --accent: color-mix(in srgb, var(--primary) 13%, var(--card));
   --accent-foreground: var(--foreground);
-  --border: color-mix(in srgb, var(--foreground) 19%, var(--background));
-  --input: color-mix(in srgb, var(--foreground) 26%, var(--background));
+  --destructive: #ad3645;
+  --border: color-mix(in srgb, var(--foreground) 13%, var(--background));
+  --input: color-mix(in srgb, var(--foreground) 24%, var(--card));
   --ring: var(--primary);
-  --sidebar: color-mix(in srgb, var(--background) 92%, var(--foreground));
+  --sidebar: var(--iread-theme-sidebar);
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: var(--accent);
+  --sidebar-accent: color-mix(in srgb, var(--primary) 14%, var(--sidebar));
   --sidebar-accent-foreground: var(--foreground);
   --sidebar-border: var(--border);
   --sidebar-ring: var(--ring);
+  --iread-active-text: color-mix(in srgb, var(--primary) 42%, var(--foreground));
+  --iread-panel-shadow: 0 1px 3px rgb(36 42 56 / 5%), 0 5px 14px rgb(36 42 56 / 3%);
+  --iread-cover-shadow: 0 1px 2px rgb(28 30 36 / 14%), 0 4px 10px rgb(28 30 36 / 9%);
+}
+
+html.dark[data-palette] {
+  --destructive: #ffa3ac;
+  --iread-panel-shadow: 0 2px 8px rgb(0 0 0 / 14%);
+  --iread-cover-shadow: 0 2px 4px rgb(0 0 0 / 20%), 0 5px 13px rgb(0 0 0 / 24%);
+}
+
+html:not(.dark)[data-palette="pearl"] {
+  --iread-panel-shadow: inset 0 1px #fff, 0 1px 2px rgb(59 69 88 / 6%), 0 4px 14px rgb(116 96 71 / 4%);
+}
+
+html[data-palette][data-accent="blue"],
+html[data-accent="blue"] .iread-theme-preview[data-tone="light"] {
+  --primary: #315f99;
+}
+
+html[data-palette][data-accent="green"],
+html[data-accent="green"] .iread-theme-preview[data-tone="light"] {
+  --primary: #366949;
+}
+
+html.dark[data-palette][data-accent="blue"],
+html[data-accent="blue"] .iread-theme-preview[data-tone="dark"] {
+  --primary: #a4c9f6;
+}
+
+html.dark[data-palette][data-accent="green"],
+html[data-accent="green"] .iread-theme-preview[data-tone="dark"] {
+  --primary: #9dd8af;
 }
 
 .iread-theme-previews {
@@ -371,10 +555,22 @@ html:not(.dark):is([data-light-preset="rice"], [data-light-preset="sage"], [data
   background: var(--accent);
 }
 
-.iread-theme-preview {
+.iread-theme-name {
+  display: inline-flex;
+  gap: var(--spacing);
+  align-items: center;
+}
+
+.iread-theme-pair {
   display: grid;
   width: 100%;
-  aspect-ratio: 5 / 3;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--spacing);
+}
+
+.iread-theme-preview {
+  display: grid;
+  height: clamp(2.25rem, 6vw, 3.25rem);
   grid-template-columns: 1fr 2fr;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -388,11 +584,11 @@ html:not(.dark):is([data-light-preset="rice"], [data-light-preset="sage"], [data
   min-width: 0;
   flex-direction: column;
   gap: calc(var(--spacing) * 0.75);
-  padding: calc(var(--spacing) * 1.5);
+  padding: var(--spacing);
 }
 
 .iread-theme-preview__sidebar {
-  background: color-mix(in srgb, var(--iread-theme-page) 92%, var(--iread-theme-text));
+  background: var(--iread-theme-sidebar);
 }
 
 .iread-theme-preview__page {
@@ -408,6 +604,10 @@ html:not(.dark):is([data-light-preset="rice"], [data-light-preset="sage"], [data
   background: var(--iread-theme-accent);
 }
 
+html:not([data-accent="default"]) .iread-theme-preview :is(.iread-theme-preview__sidebar, .iread-theme-preview__page) > span:first-child {
+  background: var(--primary);
+}
+
 .iread-theme-preview__page > span:first-child {
   width: 50%;
 }
@@ -418,7 +618,7 @@ html:not(.dark):is([data-light-preset="rice"], [data-light-preset="sage"], [data
 
 /* Accent presets: fixed source apps/v4/registry/_legacy-base-colors.ts -> baseColorsOKLCH.blue */
 
-html:not(.dark)[data-accent="blue"] {
+html:not(.dark):not([data-palette])[data-accent="blue"] {
   --primary: oklch(0.488 0.243 264.376);
   --primary-foreground: oklch(0.97 0.014 254.604);
   --ring: oklch(0.708 0 0);
@@ -427,7 +627,7 @@ html:not(.dark)[data-accent="blue"] {
   --sidebar-ring: oklch(0.708 0 0);
 }
 
-.dark[data-accent="blue"] {
+.dark:not([data-palette])[data-accent="blue"] {
   --primary: oklch(0.488 0.243 264.376);
   --primary-foreground: oklch(0.97 0.014 254.604);
   --ring: oklch(0.556 0 0);
@@ -438,7 +638,7 @@ html:not(.dark)[data-accent="blue"] {
 
 /* Accent presets: fixed source apps/v4/registry/_legacy-base-colors.ts -> baseColorsOKLCH.green */
 
-html:not(.dark)[data-accent="green"] {
+html:not(.dark):not([data-palette])[data-accent="green"] {
   --primary: oklch(0.648 0.2 131.684);
   --primary-foreground: oklch(0.986 0.031 120.757);
   --ring: oklch(0.841 0.238 128.85);
@@ -447,7 +647,7 @@ html:not(.dark)[data-accent="green"] {
   --sidebar-ring: oklch(0.841 0.238 128.85);
 }
 
-.dark[data-accent="green"] {
+.dark:not([data-palette])[data-accent="green"] {
   --primary: oklch(0.648 0.2 131.684);
   --primary-foreground: oklch(0.986 0.031 120.757);
   --ring: oklch(0.405 0.101 131.063);
@@ -1639,7 +1839,7 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
   width: calc(var(--spacing) * 3.5);
   height: calc(var(--spacing) * 3.5);
   fill: currentColor;
-  color: var(--primary);
+  color: var(--iread-active-text, var(--primary));
 }
 
 .iread-book-card__progress {
@@ -2358,7 +2558,7 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
 }
 
 .iread-home-shelves__item:hover .iread-home-shelves__value {
-  color: var(--primary);
+  color: var(--iread-active-text, var(--primary));
 }
 
 .iread-home-shelves__item:focus-visible {
@@ -3035,7 +3235,7 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
   height: calc(var(--spacing) * 4);
   align-items: center;
   justify-content: center;
-  color: var(--primary);
+  color: var(--iread-active-text, var(--primary));
 }
 
 .iread-shelf-picker__empty {
@@ -6342,7 +6542,7 @@ html[data-installed-pwa] :is(
   color: var(--foreground);
 
   &:is([aria-pressed="true"], [aria-current="page"], [aria-expanded="true"], [data-active="true"]) {
-    color: var(--primary);
+    color: var(--iread-active-text, var(--primary));
   }
 
   &:not(:disabled):not([aria-disabled="true"]):active {
@@ -7941,4 +8141,108 @@ html[data-installed-pwa] :is(
 
 .iread-device-secret {
   overflow-wrap: anywhere;
+}
+
+/* 只为九组全站预设添加层次；阅读器正文和旧版单侧预设保持原样。 */
+html[data-palette] .iread-topbar {
+  background: color-mix(in srgb, var(--card) 70%, var(--background));
+  box-shadow: inset 0 -1px var(--border);
+}
+
+html[data-palette] [data-slot="sidebar-container"] {
+  border-color: var(--sidebar-border);
+}
+
+html[data-palette] [data-sidebar="sidebar"] :is([data-sidebar="menu-button"], .iread-shelf-nav__item)[data-active="true"] {
+  background: var(--sidebar-accent);
+  color: var(--iread-active-text);
+  font-weight: var(--font-weight-semibold);
+}
+
+html[data-palette] [data-sidebar="sidebar"] [data-sidebar="menu-button"][data-active="true"] {
+  box-shadow: inset 3px 0 var(--iread-active-text);
+}
+
+html[data-palette] :is(.iread-home-widget, .iread-home__continue, .iread-excerpts__content .iread-annotation-list > li,
+  .iread-settings__navigation a[aria-current="page"]) {
+  background: var(--card);
+  box-shadow: var(--iread-panel-shadow);
+}
+
+html[data-palette] .iread-home-widget__icon {
+  color: var(--iread-active-text);
+}
+
+html[data-palette] :is(.iread-shell, .iread-auth) :is([data-slot="input"], [data-slot="select-trigger"],
+  [data-slot="textarea"], [data-slot="button"][data-variant="outline"]):not(:hover, [aria-pressed="true"]) {
+  background: var(--card);
+}
+
+html[data-palette] :is(.iread-shell, .iread-navigation-drawer, .iread-auth) :focus-visible {
+  outline: 2px solid var(--iread-active-text);
+  outline-offset: 2px;
+}
+
+html.dark[data-palette] button[data-variant="destructive"] {
+  background: var(--destructive);
+  color: var(--card);
+}
+
+html.dark[data-palette] button[data-variant="destructive"]:hover {
+  background: color-mix(in srgb, var(--destructive) 88%, white);
+}
+
+html[data-palette] .iread-book-cover {
+  border-color: color-mix(in srgb, var(--foreground) 8%, transparent);
+  box-shadow: var(--iread-cover-shadow);
+}
+
+html[data-palette] :is(.iread-book-actions__menu, .iread-search-control__popover, .iread-auth__card) {
+  box-shadow: var(--iread-panel-shadow), 0 9px 24px rgb(18 20 32 / 10%);
+}
+
+html[data-palette] .iread-book__sidebar {
+  padding: calc(var(--spacing) * 4);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: var(--iread-panel-shadow);
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  html[data-palette] .iread-book-card__cover-link .iread-book-cover {
+    transition: transform 150ms ease-out, box-shadow 150ms ease-out;
+  }
+
+  html[data-palette] .iread-book-card__cover-link:hover .iread-book-cover {
+    transform: translateY(-2px);
+    box-shadow: var(--iread-cover-shadow), 0 8px 16px rgb(18 20 32 / 10%);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-palette] :is(.iread-topbar, .iread-home-widget, [data-slot="sidebar-inner"],
+    .iread-settings__navigation, .iread-theme-preview-button, .iread-book__sidebar) {
+    transition: background-color 140ms ease-out, border-color 140ms ease-out;
+  }
+}
+
+@media (width < 420px) {
+  .iread-theme-preview-button {
+    gap: var(--spacing);
+    padding: calc(var(--spacing) * 1.5) var(--spacing);
+    font-size: var(--text-xs);
+  }
+
+  .iread-theme-preview__sidebar {
+    display: none;
+  }
+
+  .iread-theme-preview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .iread-theme-preview__page {
+    gap: calc(var(--spacing) * .5);
+    padding: calc(var(--spacing) * .75);
+  }
 }

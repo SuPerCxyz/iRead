@@ -55,14 +55,15 @@
 
 - 导入 `tailwindcss` 与 `tw-animate-css`（官方依赖）。
 - `@theme inline` 将官方 token 映射为 Tailwind 颜色与圆角变量。
-- 四组主题数值全部来自同 commit 的 `apps/v4/registry/_legacy-base-colors.ts`：
-  - `baseColorsV4.neutral.light` → light `template`
+- 旧版单侧预设取自同 commit 的 `apps/v4/registry/_legacy-base-colors.ts`：
+  - `baseColorsV4.neutral.light` → light `template`（已保存的经典中性外观）
   - `baseColorsV4.stone.light` → `paper`
   - `baseColorsV4.neutral.light` → `white`
   - `baseColorsV4.neutral.dark` → dark `template`
   - `baseColorsV4.zinc.dark` → `gray`
   - `baseColorsV4.slate.dark` → `midnight`
   - `baseColorsOKLCH.blue` / `green` 的 light/dark 成对值 → 强调色预设
+- 九套浅深配色由 iRead 的语义变量提供，默认珠光白。主题样式和预览集中在 `iread.css`，未改动上游组件、哈希或阅读器的独立预设。
 - 页面间距使用 Tailwind 的 `--spacing` 变量派生；页面样式断点在 `iread.css` 维护。全局导航使用 `web/src/app/use-app-drawer.ts` 统一判断 1024px 以下的抽屉模式，其他业务组件复用该 hook。
 - 官方上游 `hooks/use-mobile.ts` 与 `sidebar.tsx` 使用 `768` 作为移动分界；唯一 CSS 中的移动媒体条件与该值一致。业务代码不得再复制断点数字。
 - 自定义强调色由 `web/src/features/appearance/color.ts` 验证对比度，`apply.ts` 只写入白名单变量：`--primary`、`--primary-foreground`、`--ring`、`--sidebar-primary`、`--sidebar-primary-foreground`、`--sidebar-ring`、`--iread-content-width`。

@@ -5,6 +5,7 @@ import {
 } from "@/lib/api"
 
 import {
+  DEFAULT_APPEARANCE,
   validateAppearanceValue,
   type AppearanceValue,
 } from "./model"
@@ -53,11 +54,16 @@ export function parseAppearanceRecord(input: unknown): AppearanceRecord | null {
   if (!value.ok) {
     return null
   }
+  // 旧版无记录时也会缓存一份默认值。保留所有已保存和未同步的显式选择。
+  const oldDefault = input.revision === "0" && input.updatedAt === null &&
+    value.value.lightPreset === "template" && value.value.darkPreset === "template" &&
+    value.value.themeMode === "system" && value.value.accent === "default" &&
+    value.value.density === "standard" && value.value.contentWidth === "auto" && !value.value.navCompact
   return {
     schemaVersion: 1,
     revision: input.revision,
     updatedAt: input.updatedAt,
-    value: value.value,
+    value: oldDefault ? { ...DEFAULT_APPEARANCE } : value.value,
   }
 }
 

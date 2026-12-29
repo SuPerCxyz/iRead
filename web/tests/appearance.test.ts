@@ -4,10 +4,12 @@ import { evaluateCustomAccent } from "../src/features/appearance/color"
 import {
   AppearanceProtocolError,
   fetchAppearance,
+  parseAppearanceRecord,
 } from "../src/features/appearance/api"
 import { syncThemeColor } from "../src/features/appearance/apply"
 import {
   DEFAULT_APPEARANCE,
+  THEME_PALETTES,
   buttonSizeForDensity,
   resolveThemeMode,
   validateAppearanceValue,
@@ -61,6 +63,24 @@ it("updates theme metadata from the computed page canvas", () => {
 })
 
 describe("appearance model", () => {
+  it("uses pearl for new installations and untouched old defaults only", () => {
+    expect(DEFAULT_APPEARANCE).toMatchObject({ lightPreset: "pearl", darkPreset: "pearl", themeMode: "system" })
+    const legacy = { ...DEFAULT_APPEARANCE, lightPreset: "template", darkPreset: "template" }
+    expect(parseAppearanceRecord({ ...record("0"), value: legacy })?.value).toEqual(DEFAULT_APPEARANCE)
+    expect(parseAppearanceRecord({ ...record("1"), value: legacy })?.value).toEqual(legacy)
+    const mixed = { ...legacy, darkPreset: "midnight", accent: "#2563eb" }
+    expect(parseAppearanceRecord({ ...record("0"), value: mixed })?.value).toEqual(mixed)
+    expect(validateAppearanceValue(legacy)).toEqual({ ok: true, value: legacy })
+  })
+
+  it("accepts every pairing without changing an existing custom accent", () => {
+    expect(THEME_PALETTES).toHaveLength(9)
+    for (const lightPreset of THEME_PALETTES) for (const darkPreset of THEME_PALETTES) {
+      const value = { ...DEFAULT_APPEARANCE, lightPreset, darkPreset, accent: "#2563eb" }
+      expect(validateAppearanceValue(value)).toEqual({ ok: true, value })
+    }
+  })
+
   it("accepts the contract default value", () => {
     const result = validateAppearanceValue(DEFAULT_APPEARANCE)
     expect(result.ok).toBe(true)

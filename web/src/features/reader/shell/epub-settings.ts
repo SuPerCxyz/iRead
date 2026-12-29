@@ -8,7 +8,7 @@ import {
   type EpubReaderSettings,
 } from "../epub/types"
 import { contrastRatio, type RgbColor } from "@/features/appearance/color"
-import { THEME_PALETTES } from "@/features/appearance/model"
+import { THEME_PALETTES } from "./reader-palettes"
 import { customReaderFontId } from "../reader-fonts"
 import type { ReaderLocation } from "../types"
 import { readSettingValue } from "./settings-model"

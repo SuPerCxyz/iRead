@@ -1,5 +1,5 @@
 import { isRecord } from "@/lib/api"
-import { THEME_PALETTES, THEME_PALETTE_LABELS } from "@/features/appearance/model"
+import { THEME_PALETTES, THEME_PALETTE_LABELS } from "./reader-palettes"
 
 import type { ReaderSettingSource } from "../types"
 

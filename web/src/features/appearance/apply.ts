@@ -1,6 +1,7 @@
 import { evaluateCustomAccent } from "./color"
 import {
   isAccentPreset,
+  THEME_PALETTES,
   resolveThemeMode,
   type AppearanceValue,
 } from "./model"
@@ -77,6 +78,9 @@ export function applyAppearance(
   root.classList.toggle("dark", resolvedMode === "dark")
   root.dataset.lightPreset = value.lightPreset
   root.dataset.darkPreset = value.darkPreset
+  const preset = resolvedMode === "dark" ? value.darkPreset : value.lightPreset
+  if (THEME_PALETTES.some(palette => palette === preset)) root.dataset.palette = preset
+  else delete root.dataset.palette
   root.dataset.density = value.density
   root.dataset.navCompact = String(value.navCompact)
 

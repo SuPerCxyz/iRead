@@ -262,3 +262,51 @@ func TestPutAppearanceRejectsWrongContentType(t *testing.T) {
 		}
 	}
 }
+
+func TestAppearancePresetsAndLegacyPreferences(t *testing.T) {
+	env := newAuthenticatedTestEnv(t)
+	const path = "/api/v1/settings/appearance"
+	read := func() settings.AppearanceRecord {
+		response := env.request(http.MethodGet, path, "", "")
+		if response.Code != 200 {
+			t.Fatalf("读取外观 = %d", response.Code)
+		}
+		return decodeData[settings.AppearanceRecord](t, response)
+	}
+	current := read()
+	if current.Revision != "0" || current.Value.LightPreset != "pearl" || current.Value.DarkPreset != "pearl" || current.Value.ThemeMode != "system" {
+		t.Fatal("默认应跟随系统并使用珠光白")
+	}
+	save := func(light, dark, revision string, expected int) {
+		body := strings.NewReplacer(`"paper"`, `"`+light+`"`, `"midnight"`, `"`+dark+`"`).Replace(validPutBody(revision, "#2563eb"))
+		response := env.request(http.MethodPut, path, body, "application/json")
+		if response.Code != expected {
+			t.Fatalf("%s + %s 返回 %d，应为 %d", light, dark, response.Code, expected)
+		}
+		if expected == 200 {
+			current = decodeData[settings.AppearanceRecord](t, response)
+		}
+	}
+	for _, pair := range [][2]string{{"template", "template"}, {"white", "gray"}, {"paper", "midnight"}, {"template", "ink"}, {"rice", "sage"}, {"pearl", "celadon"}} {
+		save(pair[0], pair[1], current.Revision, 200)
+		env.reopen()
+		got := read()
+		if got.Revision != current.Revision || got.Value != current.Value || got.Value.LightPreset != pair[0] || got.Value.DarkPreset != pair[1] || got.Value.Accent != "#2563eb" || !got.Value.NavCompact || got.Value.ContentWidth.Percent != 80 {
+			t.Fatalf("重开未保留旧偏好 %+v", got)
+		}
+	}
+	for _, id := range []string{"pearl", "mist", "rice", "sage", "ink", "wisteria", "rose", "oat", "celadon"} {
+		save(id, id, current.Revision, 200)
+		got := read()
+		if got.Value.LightPreset != id || got.Value.DarkPreset != id || got.Revision != current.Revision {
+			t.Fatalf("未保存 %s", id)
+		}
+	}
+	save("ink", "ink", "0", 409)
+	save("gray", "pearl", current.Revision, 400)
+	save("pearl", "white", current.Revision, 400)
+	save("unlisted", "unlisted", current.Revision, 400)
+	if got := read(); got.Revision != current.Revision || got.Value != current.Value {
+		t.Fatal("拒绝写入后偏好被改动")
+	}
+}

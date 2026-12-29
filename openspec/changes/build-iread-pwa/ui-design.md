@@ -151,7 +151,7 @@ PWA 更新使用现有通知提示。阅读时可延后更新，退出且待保�
 
 | 字段/格式 | 控件、单位与允许范围 | 默认/恢复 |
 |---|---|---|
-| themeMode/lightPreset/darkPreset | themeMode=system/light/dark；浅色保留template/paper/white，深色保留template/gray/midnight；两侧均可取rice/sage/ink | 初始system+两个template，解析为官方neutral.light/dark |
+| themeMode/lightPreset/darkPreset | themeMode=system/light/dark；浅色保留template/paper/white，深色保留template/gray/midnight；两侧均可取 pearl/mist/rice/sage/ink/wisteria/rose/oat/celadon | 初始 system 与两个 pearl，旧 revision 0 未修改缓存按珠光白显示，已保存 template 保留中性外观 |
 | accent | 官方preset id或通过对比度验证的用户sRGB颜色；文本/操作对比度不合格不应用，字段显示错误 | 官方primary/ring等对应token；恢复移除用户覆盖 |
 | density/contentWidth | compact/standard/relaxed映射现有官方sm/default/lg与间距token；宽度auto或用户百分比50–100%且不超视口 | standard使用原模板；不重新定义一套spacing值 |
 | library | grid/list；列数auto或2–8，手机限制2–3；作者/百分比/格式/副标题为布尔 | auto按视口/容器；不改底层官方组件 |
@@ -164,7 +164,7 @@ PWA 更新使用现有通知提示。阅读时可延后更新，退出且待保�
 | comic | LTR/RTL、single/double/continuous、fit-screen/fit-width/original；页距引用官方spacing档位 | 继承全局或单书；Webtoon/自动裁边P1 |
 | preload/device | data-saver/ balanced/fast对应节省1/1、均衡2/4、极速3/6候选窗口，版本化本机保存 | 初始balanced；不写全局reader/单书override，具体作用域见表后 |
 
-主题联动：用户选“暖纸/纯白”时设置对应lightPreset并显式切themeMode=light；选“深灰/深蓝黑”设置对应darkPreset并切dark，界面反馈模式变化。再选择system时按OS明暗解析各自已保存的preset，另一侧保留但不生效；比如先选深蓝黑再选system，OS浅色时使用lightPreset，OS深色时使用midnight，不存在同时套两组token。OS变化只更新计算态，不写用户revision；“模板默认”恢复当前明暗分支的template，恢复全部外观则两个preset均回template。ReaderGlobalSettings的阅读主题另可inherit-app或固定paper/white/gray/midnight；固定阅读主题只作用于正文，单书字段缺省继续三级继承。选择阅读预设会批量恢复该颜色组自定义覆盖，字段说明须提前说清，不能只改背景残留不匹配前景。
+主题联动：用户选“暖纸/纯白”时设置对应lightPreset并显式切themeMode=light；选“深灰/深蓝黑”设置对应darkPreset并切dark，界面反馈模式变化。再选择system时按OS明暗解析各自已保存的preset，另一侧保留但不生效；比如先选深蓝黑再选system，OS浅色时使用lightPreset，OS深色时使用midnight，不存在同时套两组token。OS变化只更新计算态，不写用户revision；恢复全部外观则两个 preset 均回 pearl，旧 template 无需写回。ReaderGlobalSettings的阅读主题另可inherit-app或固定paper/white/gray/midnight；固定阅读主题只作用于正文，单书字段缺省继续三级继承。选择阅读预设会批量恢复该颜色组自定义覆盖，字段说明须提前说清，不能只改背景残留不匹配前景。
 
 PDF布局/缩放互相独立，可single+fit-width、continuous+manual或horizontal+fit-page；切layout保留页/页内锚点，fit模式按新视口重算，不能把manualScale当fit结果。手动缩放/双指缩放切zoomMode=manual并保存手动比例；fit时保留上次手动比例以便切回，但effectiveScale只由测量得到。手动输入边界不用于假截断fit布局，渲染分辨率另受预算控制；这两个字段和locator恢复一起对账。单书视图偏好按web（视口≥768px）/mobile（<768px）profile隔离保存，两profile共享同一本书revision；新书默认manual 100%，旧进度locator自动写入的fit-width忽略，当前profile显式fit-width仍保留。视口变化只把尺寸通知引擎，不重新调用进度restore。
 
@@ -292,3 +292,7 @@ Dialog/Sheet/Drawer有标题/说明、初始焦点、焦点约束、Esc/关闭�
 手机联网书库的顶栏沿用其他页面的导航按钮与当前页标题，当前数量和搜索、筛选、更多、上传在同一行。书架与智能书架作为下方两个直接入口，沿用真实图书数、当前选择和返回全库行为。向键盘用户提供可读展开状态、可达列表、重试及关闭回焦。
 
 安装 PWA 的手机阅读设置使用居中标题和既有握柄。可从设置顶部下滑关闭、点遮罩或按 Esc，关闭后回到触发按钮，内容仍可滚动和自动保存。
+
+## 全站主题预设
+
+阶段 66 以珠光白为默认。全站预设依次为珠光白 pearl、云雾灰 mist、暖米纸 rice、鼠尾草 sage、远山蓝 ink、淡藤紫 wisteria、烟霞粉 rose、燕麦棕 oat、青瓷 celadon。成对选择保留当前的系统、浅色或深色模式。沿用页面、卡片、侧栏、浮层、边线、正文、焦点和选中态语义变量，保持交互控件清晰。旧单侧预设及阅读器正文的独立米纸、雾绿、夜蓝继续有效。
