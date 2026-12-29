@@ -12,6 +12,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { chromium } from "playwright"
+import { accountMenuButton } from "./auth-helpers.mjs"
 
 const WEB_DIR = fileURLToPath(new URL("..", import.meta.url))
 const DIST_DIR = path.join(WEB_DIR, "dist")
@@ -291,16 +292,19 @@ async function assertNoAuthUi(page) {
     0,
     "开发模式不得显示安装令牌输入",
   )
+  await accountMenuButton(page).click()
+  await page.getByRole("menu").getByText(DEV_MARKER, { exact: true }).waitFor()
   assert.equal(
     await page.getByText("管理员", { exact: true }).count(),
     0,
     "开发模式不得伪装成已登录管理员",
   )
   assert.equal(
-    await page.getByRole("button", { name: "退出登录" }).count(),
+    await page.getByRole("menuitem", { name: "退出登录" }).count(),
     0,
     "开发模式不得提供假的退出登录",
   )
+  await page.keyboard.press("Escape")
 }
 
 async function main() {
@@ -353,19 +357,6 @@ async function main() {
       .getByRole("heading", { level: 1, name: "首页" })
       .waitFor({ timeout: 15000 })
     await assertNoAuthUi(dev.page)
-    await dev.page
-      .locator(".iread-sidebar-admin")
-      .getByText(DEV_MARKER, { exact: true })
-      .waitFor()
-    assert.equal(
-      await dev.page
-        .locator(".iread-topbar")
-        .getByText(DEV_MARKER, { exact: true })
-        .count(),
-      0,
-      "顶栏不得显示开发模式标识",
-    )
-
     // 开发模式仍允许打开上传入口，不因缺少登录会话被拦截。
     await dev.page.locator(".iread-topbar__upload").click()
     await dev.page
@@ -383,10 +374,6 @@ async function main() {
       .getByRole("heading", { level: 1, name: "书库" })
       .waitFor({ timeout: 15000 })
     await assertNoAuthUi(dev.page)
-    await dev.page
-      .getByText(DEV_MARKER, { exact: true })
-      .first()
-      .waitFor()
 
     await dev.page.goto(`${baseUrl}/settings`, {
       waitUntil: "domcontentloaded",
@@ -395,10 +382,6 @@ async function main() {
       .getByRole("heading", { level: 1, name: "设置" })
       .waitFor({ timeout: 15000 })
     await assertNoAuthUi(dev.page)
-    await dev.page
-      .getByText(DEV_MARKER, { exact: true })
-      .first()
-      .waitFor()
 
     assert.equal(devState.loginRequests, 0, "开发模式不得调用登录接口")
     assert.equal(devState.logoutRequests, 0, "开发模式不得调用退出接口")
@@ -455,9 +438,10 @@ async function main() {
     await auth.page
       .getByRole("heading", { level: 1, name: "首页" })
       .waitFor({ timeout: 15000 })
+    await accountMenuButton(auth.page).click()
     await auth.page.getByText("管理员", { exact: true }).waitFor()
     assert.equal(
-      await auth.page.getByRole("button", { name: "退出登录" }).count(),
+      await auth.page.getByRole("menuitem", { name: "退出登录" }).count(),
       1,
       "正常模式必须保留退出登录按钮",
     )
@@ -468,7 +452,7 @@ async function main() {
     )
 
     await auth.page
-      .getByRole("button", { name: "退出登录", exact: true })
+      .getByRole("menuitem", { name: "退出登录", exact: true })
       .click()
     await auth.page
       .getByRole("heading", { level: 1, name: "登录 iRead" })

@@ -160,7 +160,7 @@ func (a *OIDC) Start(ctx context.Context, preAuthID, returnTo string, now, preAu
 		ReturnTo: returnTo, stateHash: stateHash, nonceHash: nonceHash, pkce: oauth2.GenerateVerifier(), expiresAt: expires,
 		oauth: oauth2.Config{
 			ClientID: a.config.ClientID, ClientSecret: a.config.ClientSecret,
-			RedirectURL: a.redirectURL, Endpoint: endpoint, Scopes: []string{oidc.ScopeOpenID},
+			RedirectURL: a.redirectURL, Endpoint: endpoint, Scopes: []string{oidc.ScopeOpenID, "profile"},
 		},
 		verifier: provider.Verifier(&oidc.Config{ClientID: a.config.ClientID}),
 	}
@@ -198,29 +198,29 @@ func (attempt *OIDCAttempt) Expired(now time.Time) bool {
 }
 
 // Verify 由 OIDC 库校验签名、期限、Issuer 和 audience，再校验应用绑定的独立条件。
-func (a *OIDC) Verify(ctx context.Context, attempt *OIDCAttempt, code string) error {
+func (a *OIDC) Verify(ctx context.Context, attempt *OIDCAttempt, code string) (OIDCProfile, error) {
 	ctx = oidc.ClientContext(ctx, a.client)
 	token, err := attempt.oauth.Exchange(ctx, code, oauth2.VerifierOption(attempt.pkce))
 	if err != nil {
-		return ErrOIDCInvalid
+		return OIDCProfile{}, ErrOIDCInvalid
 	}
 	rawIDToken, _ := token.Extra("id_token").(string)
 	if rawIDToken == "" {
-		return ErrOIDCInvalid
+		return OIDCProfile{}, ErrOIDCInvalid
 	}
 	idToken, err := attempt.verifier.Verify(ctx, rawIDToken)
 	if err != nil || idToken.Issuer != a.config.Issuer || idToken.Subject != a.config.Subject ||
 		len(idToken.Audience) != 1 || !TokenMatches(idToken.Nonce, attempt.nonceHash) {
-		return ErrOIDCInvalid
+		return OIDCProfile{}, ErrOIDCInvalid
 	}
 	var claims struct {
 		AuthorizedParty string `json:"azp"`
 	}
 	if err := idToken.Claims(&claims); err != nil {
-		return ErrOIDCInvalid
+		return OIDCProfile{}, ErrOIDCInvalid
 	}
 	if claims.AuthorizedParty != "" && claims.AuthorizedParty != a.config.ClientID {
-		return ErrOIDCInvalid
+		return OIDCProfile{}, ErrOIDCInvalid
 	}
-	return nil
+	return a.profile(ctx, idToken), nil
 }

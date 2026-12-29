@@ -39,11 +39,11 @@
 | 内容/浮层 | `--card*`、`--popover*` | 真正需要Card的继续阅读/详情、Dialog/Select/Sheet |
 | 操作/弱反馈 | `--primary*`、`--secondary*`、`--muted*`、`--accent*`、`--destructive` | 官方Button/Badge/Alert、选中/错误状态；不把accent任意理解为自选蓝 |
 | 边界/焦点 | `--border`、`--input`、`--ring` | 输入/分隔/键盘焦点，不能移除focus样式 |
-| 侧栏 | `--sidebar*`及官方宽度/折叠规则 | 桌面/移动导航与保留状态 |
+| 侧栏 | `--sidebar*`及固定桌面宽度 | 桌面固定导航、窄屏抽屉与书架子组折叠 |
 | 圆角/字号/间距/阴影 | `baseColorsV4[theme].light.radius`及该theme的dark继承规则、固定组件class/Tailwind默认依赖；不存在可直接读的根属性baseColorsV4.radius | 从源导出，不建立另一张自选尺寸表 |
 | 正文桥接 | `--reader-bg/text/link/selection`等语义别名 | 默认引用已选官方theme，用户调整后引用受控偏好；不复制颜色常量 |
 
-主题切换只选固定源主题映射；用户动态偏好通过一个受控适配器验证枚举、单位、范围、颜色对比度后更新白名单CSS自定义属性/data状态。测量几何只来自视口/内容Rect/分页结果，不作为塞入任意设计常量的后门。JS读取CSS表达的移动状态，不再复制断点。原生media条件不能直接读CSS变量，条件值在唯一文件按基线一次维护。
+主题切换只选固定源主题映射；用户动态偏好通过一个受控适配器验证枚举、单位、范围、颜色对比度后更新白名单CSS自定义属性/data状态。测量几何只来自视口/内容Rect/分页结果，不作为塞入任意设计常量的后门。导航开合统一通过 useAppDrawer 判断，其余业务复用既有移动状态，不再复制断点。原生media条件不能直接读CSS变量，条件值在唯一文件按基线一次维护。
 
 EPUB出版方CSS在隔离内容环境使用，PDF.js必要文字/注释层样式按官方锁定依赖引入；这两类第三方内容样式在唯一入口声明来源并限定边界，不作为应用自定义皮肤的豁免。字体/图片/资源必须通过contracts的索引、安全与会话边界。
 
@@ -51,14 +51,14 @@ EPUB出版方CSS在隔离内容环境使用，PDF.js必要文字/注释层样式
 
 | 区域 | 官方组件与iRead内容 | 行为 |
 |---|---|---|
-| SidebarHeader | SidebarMenuButton、品牌图标与 `iRead` 文字 | 回首页。展开时图标为 32px，侧栏收起时使用图标入口。 |
-| SidebarContent | SidebarGroup/Menu/Button | 主页`/`、书库`/library`、书摘`/excerpts`、设置`/settings`；当前项aria-current；最近阅读只显示真实记录；收起时图标可点击 |
-| SidebarFooter | 官方DropdownMenu/SidebarMenuButton | 单管理员状态、设置、退出登录；无演示邮箱/头像/订阅 |
-| 主区顶栏 | SidebarTrigger、Separator、Breadcrumb | 首页/书库/书名/书摘/设置层级；搜索Input跳书库q参数，上传Button打开真实上传Dialog/Drawer |
+| SidebarHeader | SidebarMenuButton、品牌图标与 `iRead` 文字 | 回首页。品牌图标为 32px，窄屏抽屉提供关闭按钮。 |
+| SidebarContent | SidebarGroup/Menu/Button | 主页`/`、书库`/library`、书摘`/excerpts`、设置`/settings`；当前项aria-current；最近阅读只显示真实记录；书架、智能书架、系列可折叠 |
+| 顶栏账号菜单 | Button、DropdownMenu | 上传右侧的 32px 圆形头像，缺图用首字符。展示用户名、登录方式、账号设置和退出登录。开发免认证不提供退出。 |
+| 主区顶栏 | 窄屏菜单按钮、Breadcrumb | 首页/书库/书名/书摘/设置层级；搜索Input跳书库q参数，上传Button打开真实上传Dialog/Drawer |
 | 手机底栏 | nav语义+同源SidebarMenuButton/asChild路由链接 | 主页/书库/书摘/设置；选中态复用官方样式，不假用Tabs角色代替页面导航 |
 | 主区 | SidebarInset中的业务内容区域 | 仅用官方组件组合；首页、书库、书摘、详情和设置共享页面边距、内容外缘、移动底栏留白；阅读路由另见第8节，不留常驻外层栏 |
 
-桌面沿用 sidebar07 的可折叠图标侧栏。手机使用 Sidebar Sheet 和底栏，上传与阅读设置优先使用底部 Drawer。书库的搜索与筛选在窄屏共用一个入口，次要操作可从菜单展开。长标题截断或换行时提供可访问全名，书架列数按第 10 节的密度规则自适应。
+桌面导航固定显示，1280px 起宽 240px，1024 至 1279px 宽 216px。全局导航的模式切换统一由 useAppDrawer 判定，1024px 以下使用 Sheet 抽屉，iPhone 安装版保留底栏，上传与阅读设置优先使用底部 Drawer。书库的搜索与筛选在窄屏共用一个入口，次要操作可从菜单展开。长标题截断或换行时提供可访问全名，书架列数按第 10 节的密度规则自适应。
 
 所有页面使用动态视口和safe-area-inset；普通业务底栏不盖住内容或焦点，桌面阅读工具栏占布局，手机阅读工具栏按第8节悬浮在正文上方并保留安全区。保留浏览器缩放，尊重prefers-reduced-motion。图标统一Lucide，纯装饰隐藏于辅助技术；图标按钮有中文aria-label，触控有效区继承官方组件/可访问变体，不缩成无法点击的小图标。
 

@@ -78,7 +78,8 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), oidcCallbackTimeout)
 	defer cancel()
-	if err := s.oidc.Verify(ctx, attempt, query.Get("code")); err != nil {
+	profile, err := s.oidc.Verify(ctx, attempt, query.Get("code"))
+	if err != nil {
 		redirectOIDCResult(w, r, attempt.ReturnTo, true)
 		return
 	}
@@ -99,6 +100,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		redirectOIDCResult(w, r, attempt.ReturnTo, true)
 		return
 	}
+	s.profiles.remember(session, "oidc", profile)
 	s.setSessionCookie(w, cookie, now)
 	s.clearPreAuthCookie(w)
 	redirectOIDCResult(w, r, attempt.ReturnTo, false)

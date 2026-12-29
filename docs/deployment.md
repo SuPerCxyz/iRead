@@ -80,7 +80,7 @@ curl -fsS https://read.example.com/api/v1/health
 
 **新实例先配置再开放访问。** 在首次对外服务前设定 HTTPS 来源和下列变量。独立镜像示例仍要求生成并保管安装令牌，以防手动关闭 OIDC 后开放本地初始化。OIDC 登录本身无需提供令牌或本地密码。
 
-1. 在身份提供方注册服务端客户端，使用授权码模式及 PKCE S256。回调地址必须与当前来源一致，例如 `https://read.example.com/api/v1/auth/oidc/callback`。
+1. 在身份提供方注册服务端客户端，使用授权码模式及 PKCE S256，允许 `openid profile`。回调地址必须与当前来源一致，例如 `https://read.example.com/api/v1/auth/oidc/callback`。
 2. 将以下字段合并到本地 `.env`，填好三个空值后才将开关改为 `on`。Issuer 使用提供方公布的地址。Subject 是该客户端 ID Token 中的 `sub`，不要用邮箱替代。
 
 ```dotenv
@@ -94,6 +94,14 @@ IREAD_OIDC_SUBJECT=''
 3. 保留单引号，避免 Compose 将密钥中的美元符号当成变量。内容中的单引号写作 `\'`。在私有终端执行 `docker compose config --quiet`，再执行 `docker compose up -d --force-recreate --wait iread`。仅重启旧容器不能更新环境。
 4. 选择「使用 OIDC 登录」。首次成功验证签名、Issuer、唯一受众、指定 Subject 和登录请求后，服务自动创建唯一管理员和会话。身份不符或授权中断不会创建账号。启用或配置错误时，安装令牌也无法绕过 OIDC 初始化。
 5. 建议在「设置 → 账号与登录 → 设置本地密码」输入两次密码并选择「保存本地密码」。密码至少 10 个字符、最多 128 字节。仅可补设一次，已有密码不会被覆盖。保留当前窗口，在隐私窗口分别验证本地密码和 OIDC 登录。退出 iRead 只撤销本站会话。
+
+### 账号资料与头像
+
+身份验证通过后，iRead 从签名 ID Token 读取 `preferred_username`、`name` 和 `picture`。提供方如需单独批准 `profile` 权限，请为该客户端授权。资料只用于显示，姓名和头像都不能代替指定的 `sub`。
+
+[Pocket ID 的资料声明](https://github.com/pocket-id/pocket-id/blob/c0abd9322d0a67e200434baacc662e9c7cde1389/backend/internal/oidc/claims_service.go#L154-L172)直接包含这些字段。服务只读取发行方对应身份的[公开 PNG 路径](https://github.com/pocket-id/pocket-id/blob/c0abd9322d0a67e200434baacc662e9c7cde1389/backend/internal/controller/user_controller.go#L44)，不跟随重定向，不转发 Cookie 或访问令牌。其他地址和仅由 UserInfo 提供的头像不显示。缺图或图片下载失败会显示首字符，仍可正常登录。
+
+资料只保存在当前服务进程内，同一会话刷新页面或打开新标签可继续显示。升级前已登录、服务重启或缓存淘汰后，账号菜单仍可用，资料可能暂时显示为「管理员」和首字符。无法确定原登录方式时显示「登录方式未知」。要刷新资料，先同步离线修改，再从头像菜单退出并使用 OIDC 重新登录。仅刷新页面不会重新获取令牌。
 
 ### 避免失去登录权限
 

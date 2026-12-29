@@ -63,6 +63,7 @@ type Server struct {
 	limiter          *auth.RateLimiter
 	oidc             *auth.OIDC
 	oidcConfigError  bool
+	profiles         profileCache
 	now              func() time.Time
 	libraryHandlers  *LibraryHandlers
 	taskHandlers     *TaskHandlers
@@ -275,6 +276,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc(apiHealthPath, s.handleAPIHealth)
 	mux.HandleFunc(authStatusPath, s.handleAuthStatus)
+	mux.HandleFunc(authAvatarPath, s.handleAuthAvatar)
 	mux.HandleFunc(authPasswordPath, s.handleFirstPassword)
 	mux.HandleFunc(authSetupPath, s.handleAuthSetup)
 	mux.HandleFunc(authLoginPath, s.handleAuthLogin)

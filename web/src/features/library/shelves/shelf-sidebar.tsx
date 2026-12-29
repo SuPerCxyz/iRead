@@ -1,5 +1,4 @@
 import {
-  ChevronDown,
   ChevronRight,
   FolderPlus,
   Heart,
@@ -47,17 +46,19 @@ function ShelfGroupHeader({
         aria-controls={id}
         onClick={onToggle}
       >
-        {open ? (
-          <ChevronDown aria-hidden="true" />
-        ) : (
-          <ChevronRight aria-hidden="true" />
-        )}
+        <ChevronRight aria-hidden="true" />
         <span>{title}</span>
         <span className="iread-shelf-group__count">{count}</span>
       </button>
       {action}
     </div>
   )
+}
+
+function ShelfPanel({ id, open, children }: { id: string; open: boolean; children: ReactNode }) {
+  return <div className="iread-shelf-panel" id={id} inert={!open}>
+    <div className="iread-shelf-group__body">{children}</div>
+  </div>
 }
 
 function CollectionRow({
@@ -162,11 +163,7 @@ function ShelvesBody({
               </Button>
             }
           />
-          <div
-            className="iread-shelf-group__body"
-            id={`${idPrefix}-collections`}
-            hidden={!groups.state.collections}
-          >
+          <ShelfPanel id={`${idPrefix}-collections`} open={groups.state.collections}>
             {activeCollectionMissing ? (
               <p className="iread-shelf-nav__note" role="status">
                 当前书架已不存在，已回到全部图书。
@@ -190,7 +187,7 @@ function ShelvesBody({
                 ))}
               </ul>
             )}
-          </div>
+          </ShelfPanel>
         </section>
 
         <section className="iread-shelf-group" data-group="system">
@@ -203,13 +200,11 @@ function ShelvesBody({
             }}
             count={shelves.system.length}
           />
-          <ul
-            className="iread-shelf-nav__list"
-            id={`${idPrefix}-system`}
-            hidden={!groups.state.system}
-          >
-            <SystemShelfLinks items={shelves.system} current={shelf} onSelect={onSelectShelf} />
-          </ul>
+          <ShelfPanel id={`${idPrefix}-system`} open={groups.state.system}>
+            <ul className="iread-shelf-nav__list">
+              <SystemShelfLinks items={shelves.system} current={shelf} onSelect={onSelectShelf} />
+            </ul>
+          </ShelfPanel>
         </section>
 
         <section className="iread-shelf-group" data-group="series">
@@ -222,11 +217,7 @@ function ShelvesBody({
             }}
             count={shelves.series.length}
           />
-          <div
-            className="iread-shelf-group__body"
-            id={`${idPrefix}-series`}
-            hidden={!groups.state.series}
-          >
+          <ShelfPanel id={`${idPrefix}-series`} open={groups.state.series}>
             {shelves.series.length === 0 ? (
               <p className="iread-shelf-nav__note">
                 整理出系列后会显示在这里。
@@ -270,7 +261,7 @@ function ShelvesBody({
                 ) : null}
               </>
             )}
-          </div>
+          </ShelfPanel>
         </section>
 
         <section className="iread-shelf-group" data-group="favorites" aria-label="收藏">

@@ -2,7 +2,6 @@ import { Link, useLocation, useMatch } from "react-router-dom"
 
 import {
   SidebarGroup,
-  SidebarGroupLabel,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -16,21 +15,19 @@ import { APP_NAV_ITEMS } from "./nav-items"
 export function AppNav() {
   const location = useLocation()
   const libraryRoute = useMatch("/library")
-  const { isMobile, setOpenMobile, state } = useSidebar()
+  const { setOpenMobile } = useSidebar()
   const shelf = libraryRoute === null
     ? null
     : parseLibraryFilters(new URLSearchParams(location.search)).shelf
-  const showShelves = isMobile || state === "expanded"
   const closeMobile = () => {
-    if (isMobile) setOpenMobile(false)
+    setOpenMobile(false)
   }
 
   return (
     <SidebarGroup>
-      <SidebarGroupLabel>导航</SidebarGroupLabel>
       <SidebarMenu>
         {APP_NAV_ITEMS.map((item) => {
-          const hasShelves = item.url === "/library" && showShelves
+          const hasShelves = item.url === "/library"
           const isActive = item.isActive(location.pathname) && (!hasShelves || shelf === null)
           return (
             <SidebarMenuItem key={item.url}>

@@ -3,7 +3,7 @@ import { DropdownMenu } from "radix-ui"
 import { useState, type RefObject } from "react"
 import { Link } from "react-router-dom"
 
-import { AppTopbar, AppTopbarUpload } from "@/app/app-topbar"
+import { AppTopbar } from "@/app/app-topbar"
 import { SearchControl } from "@/components/app/search-control"
 import { Button } from "@/components/ui/button"
 import { DOWNLOADED_BOOKS_PATH } from "@/features/offline/routes"
@@ -130,11 +130,10 @@ export function LibraryToolbar({ shelfTitle, count, filtering, searchText, searc
 
   if (compact) {
     return (
-      <AppTopbar className="iread-library-topbar">
+      <AppTopbar compact>
         {summary}
         {search}
         {overflow}
-        <AppTopbarUpload compact />
       </AppTopbar>
     )
   }

@@ -25,13 +25,16 @@ JSON端点统一错误表：400 `invalid_request`，401 `unauthenticated`，403 
 
 | 方法与路径 | 输入 | 成功/失败与规则 |
 |---|---|---|
-| GET `/auth/status` | 无 | 200 `{initialized,authenticated,csrfToken,csrfExpiresAt,setupTokenRequired,passwordConfigured,oidcEnabled?,oidcConfigError?}`，为预认证或认证状态提供绑定上下文的 CSRF 令牌。有效配置即返回 `oidcEnabled:true`，空库也可登录。配置错误返回 `oidcConfigError:true`。密码可用性由 passwordConfigured 标识。 |
+| GET `/auth/status` | 无 | 200 `{initialized,authenticated,csrfToken,csrfExpiresAt,setupTokenRequired,passwordConfigured,oidcEnabled?,oidcConfigError?,profile?}`，为预认证或认证状态提供绑定上下文的 CSRF 令牌。有效配置即返回 `oidcEnabled:true`，空库也可登录。配置错误返回 `oidcConfigError:true`。密码可用性由 passwordConfigured 标识。 |
+| GET `/auth/avatar` | 当前有效会话 | 仅返回本次会话对应的 PNG，禁止缓存。无会话 401，缺图 404。 |
 | POST `/auth/setup` | `{password}`及CSRF头；配置安装令牌时另需 `{setupToken}` 或 `X-Setup-Token` | OIDC 启用或配置错误时拒绝初始化。201完成唯一管理员初始化并返回认证状态/新csrfToken；未配置令牌时仅回环地址，配置后必须提供正确令牌（错误403 `setup_token_invalid`）；并发仅一个成功，其余409 |
 | POST `/auth/password` | `{password}`、有效管理员会话和 CSRF | 仅限首次补设，200 `{passwordConfigured:true}`，已有密码 409 `password_already_set`，校验与 setup 相同。 |
 | POST `/auth/login` | `{password}`及CSRF头 | 200认证状态/新csrfToken并建立Cookie；凭据错误401、限流429；不增加用户名体系 |
 | POST `/auth/oidc/start` | `{returnTo}`、同源、预认证 Cookie 和 CSRF 头 | 发起与浏览器绑定的短时授权，返回 `data.authorizationUrl`。已设本地密码时可改用密码登录。 |
 | GET `/auth/oidc/callback` | 授权码及 state，携带原预认证 Cookie | 仅当一次性授权和配置的管理员身份验证通过才原子创建缺失的管理员并签发 `iread_session`，并以 303 返回安全的同源应用入口。失败提供固定提示。 |
 | POST `/auth/logout` | CSRF头 | 204；撤销会话并过期Cookie；无会话但具备有效预认证CSRF上下文时仍204 |
+
+已认证响应的 `profile` 为 `{method:"oidc"|"password"|"development"|"unknown",name?,preferredUsername?,avatarUrl?}`。展示优先使用 preferredUsername，其次 name，缺失时使用管理员等身份回退。avatarUrl 只允许同源固定路径 `/api/v1/auth/avatar`。不把资料写入浏览器持久存储，注销后清除。
 
 密码采用成熟库的安全散列及独立随机salt，不在前端源码、URL、日志或本地存储中保存密码/会话Token。生产仅HTTPS，Cookie为Secure、HttpOnly、SameSite，限制Path/Domain范围；登录刷新会话标识，设置绝对/空闲到期。开发本机例外不能自动延伸成公网部署授权。初始化保护必须在首次公网暴露前完成，不能让任意访客抢先设管理员密码。
 

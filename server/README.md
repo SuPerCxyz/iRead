@@ -74,6 +74,10 @@ Go 服务同源提供 Web 静态资源、图书原件、阅读数据和 `/api/v1
 - `POST /api/v1/auth/oidc/start` 接受 `{returnTo}`，使用预认证 Cookie 和 CSRF，返回授权地址。`GET /api/v1/auth/oidc/callback` 验证同一浏览器的回调，成功后在同一事务内消费预认证、创建缺失的管理员并签发会话，随后 `303` 返回应用。提供方的错误只显示固定提示。
 - `POST /api/v1/auth/logout`：成功 `204`，撤销当前会话并清理 Cookie；无会话但持有有效预认证 CSRF 上下文时仍返回 `204`。
 
+登录后 `GET /api/v1/auth/status` 包含 `profile`，其中 `method` 为 `oidc`、`password`、`development` 或 `unknown`，可选字段为 `preferredUsername`、`name`、`avatarUrl`。服务进程仅按会话保留最多 128 条展示资料，退出或撤销后清除对应记录。重启后不要求会话重新认证，重新使用 OIDC 登录可补取资料。
+
+`GET /api/v1/auth/avatar` 只返回当前有效会话的 PNG，设置 `no-store` 和同源资源策略。未认证返回 401，无图片返回 404。上游仅支持 [Pocket ID 的公开头像](../docs/deployment.md#账号资料与头像)，限 1.5 秒、1 MiB、单边 2048 像素。服务居中裁切并重新编码为最大 128 像素的正方形 PNG，浏览器无需访问上游图片服务器。
+
 受保护的 `POST /api/v1/auth/password` 接受 `{"password":"..."}`，仅允许有效会话为无密码管理员一次性补设本地密码。使用与初始化相同的校验规则，失败按会话独立限流。写入同时检查会话有效性和密码仍未设置，成功返回 `200` 和 `data.passwordConfigured=true`，重复或并发失败返回 `409 password_already_set`。开发免认证模式不可使用此接口。未设密码以空散列标识，密码登录直接返回 `401`。
 
 setup/login 与所有写操作一样必须带 `X-CSRF-Token`。服务端按当前会话或预认证上下文校验 Cookie 绑定、SHA-256 hash、有效期和来源：
@@ -98,7 +102,7 @@ Cookie 与有效期：
 ### 配置可选的 OIDC 管理员登录
 
 1. 新库可直接使用指定身份首次登录。为正式实例配置 HTTPS 和正确的 `IREAD_PUBLIC_ORIGIN`，使用正常认证模式。
-2. 在身份提供方注册服务端应用，启用授权码及 PKCE S256。登记 `<公开来源>/api/v1/auth/oidc/callback` 为回调地址，省略默认的 `443` 端口。发行方地址使用提供方公布的 Issuer，允许的 Subject 使用该客户端 ID Token 中的 `sub`。
+2. 在身份提供方注册服务端应用，启用授权码及 PKCE S256，允许 `openid profile`。登记 `<公开来源>/api/v1/auth/oidc/callback` 为回调地址，省略默认的 `443` 端口。发行方地址使用提供方公布的 Issuer，允许的 Subject 使用该客户端 ID Token 中的 `sub`。
 3. 在服务端环境填写 `IREAD_OIDC_ISSUER`、`IREAD_OIDC_CLIENT_ID`、`IREAD_OIDC_CLIENT_SECRET` 和 `IREAD_OIDC_SUBJECT`，将 `IREAD_OIDC_ENABLED` 设为 `on` 后重新启动服务。使用 Compose 时填写 `.env`，再用 `docker compose up -d --force-recreate iread` 让新配置进入容器。[配置示例](../.env.example)
 
 OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iRead 会话。已有密码可继续使用。纯 OIDC 管理员关闭 OIDC 前应先[补设本地密码并验证恢复能力](../docs/deployment.md#避免失去登录权限)。开发测试可使用环回 HTTP，现有免密码预览不显示 OIDC 按钮。
@@ -109,7 +113,7 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 
 - `GET /api/v1/auth/status` 返回固定状态：
   ```json
-  {"data":{"initialized":true,"authenticated":true,"devNoAuth":true,"passwordConfigured":false,"setupTokenRequired":false,"csrfToken":"dev-no-auth","csrfExpiresAt":"2099-12-31T23:59:59Z"}}
+  {"data":{"initialized":true,"authenticated":true,"devNoAuth":true,"profile":{"method":"development"},"passwordConfigured":false,"setupTokenRequired":false,"csrfToken":"dev-no-auth","csrfExpiresAt":"2099-12-31T23:59:59Z"}}
   ```
   前端应以 `devNoAuth:true` 判断免登录模式，无需保存 CSRF 或跳转登录页。
 - `POST /api/v1/auth/setup` 返回 `409 already_initialized`；`POST /api/v1/auth/login` 返回同一开发状态且不校验密码、不签发会话；`POST /api/v1/auth/logout` 返回 `204` 并清理残留 Cookie。

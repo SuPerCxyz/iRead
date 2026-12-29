@@ -199,7 +199,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setStatus((current) =>
         current === null
           ? current
-          : { ...current, authenticated: false, csrfToken: "" },
+          : { ...current, authenticated: false, csrfToken: "", profile: undefined },
       )
       setPhase("login")
       setNotice("登录状态已失效，请重新登录。")
@@ -303,7 +303,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setStatus((current) =>
       current === null
         ? current
-        : { ...current, authenticated: false, csrfToken: "" },
+        : { ...current, authenticated: false, csrfToken: "", profile: undefined },
     )
     setPhase("login")
     setNotice(

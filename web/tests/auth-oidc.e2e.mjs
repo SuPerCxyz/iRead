@@ -4,13 +4,15 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto"
 import { once } from "node:events"
-import { access, mkdtemp, rm } from "node:fs/promises"
+import { access, mkdtemp, readFile, rm } from "node:fs/promises"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 
 import { chromium } from "playwright"
+import { accountMenuButton, logoutFromMenu } from "./auth-helpers.mjs"
+import { verifyInstalledNavigation, verifyNavigation } from "./app-navigation.mjs"
 
 const binary = process.env.IREAD_OIDC_TEST_BINARY
 const webDir = process.env.IREAD_OIDC_TEST_WEB_DIR
@@ -23,6 +25,10 @@ const mockSecret = randomUUID()
 const subject = "synthetic-administrator"
 const accessToken = "synthetic-provider-access-token"
 const password = randomUUID()
+const username = "松岛读者"
+const picturePath = "/api/users/" + subject + "/profile-picture.png"
+const image = await readFile(join(webDir, "pwa-64x64.png"))
+let brokenImage = false
 const callbackPath = "/api/v1/auth/oidc/callback"
 const target = "/library?format=epub#oidc-test"
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
@@ -43,6 +49,7 @@ function signIdentity(grant) {
   const encoded = [
     encode({ alg: "RS256", kid: jwk.kid }),
     encode({
+      preferred_username: username, name: "松岛", picture: issuer + picturePath,
       iss: issuer, aud: mockClientId, sub: grant.subject, nonce: grant.query.get("nonce"),
       iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 60,
     }),
@@ -63,6 +70,10 @@ async function simulateIdentityProvider(request, response) {
         jwks_uri: issuer + "/keys", id_token_signing_alg_values_supported: ["RS256"],
       })
       return
+    case picturePath:
+      assert.ok(!request.headers.authorization && !request.headers.cookie)
+      response.writeHead(200, { "Content-Type": "image/png" }).end(brokenImage ? "invalid" : image)
+      return
     case "/keys":
       writeJson(response, { keys: [jwk] })
       return
@@ -70,6 +81,7 @@ async function simulateIdentityProvider(request, response) {
       assert.equal(query.get("redirect_uri"), base + callbackPath)
       assert.equal(query.get("client_id"), mockClientId)
       assert.equal(query.get("response_type"), "code")
+      assert.ok(query.get("scope").split(" ").includes("profile"))
       assert.equal(query.get("code_challenge_method"), "S256")
       assert.ok(query.get("state") && query.get("nonce") && query.get("code_challenge"))
       const id = randomUUID()
@@ -196,7 +208,7 @@ try {
   const oidcButton = page.getByRole("button", { name: "使用 OIDC 登录", exact: true })
   const loginHeading = page.getByRole("heading", { name: "登录 iRead", exact: true })
   const localPassword = page.getByLabel("密码", { exact: true })
-  const logoutButton = page.getByRole("button", { name: "退出登录", exact: true })
+  const accountButton = accountMenuButton(page)
   const callbackError = page.getByText("OIDC 登录未完成。请重试。", { exact: true })
   const isAtTarget = url => url.pathname === "/library" && url.searchParams.get("format") === "epub" && url.hash === "#oidc-test"
 
@@ -232,43 +244,54 @@ try {
   await oidcButton.click()
   await page.getByRole("link", { name: "允许授权" }).click()
   await page.waitForURL(isAtTarget)
-  await logoutButton.waitFor()
+  await accountButton.waitFor()
   assert.equal((await context.request.get("/api/v1/settings/appearance")).status(), 200)
   const sessionCookie = (await context.cookies(base)).find(cookie => cookie.name === "iread_session")
   assert.ok(sessionCookie?.httpOnly && sessionCookie.sameSite === "Lax")
   const storage = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))
-  assert.ok(!storage.includes(mockSecret) && !storage.includes(accessToken))
+  assert.ok(!storage.includes(mockSecret) && !storage.includes(accessToken) && !storage.includes(username))
   assert.equal((await status()).initialized, true)
   assert.equal((await status()).passwordConfigured, false)
   await page.reload()
-  await logoutButton.waitFor()
+  await accountButton.waitFor()
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
+  const pdfId = await verifyNavigation(page, username)
+  await verifyInstalledNavigation(browser, context, base, username, pdfId)
+  await page.goto(target)
+  await accountButton.waitFor()
   await context.setOffline(true)
   await page.goto("/library?downloaded=1")
   await page.getByRole("heading", { name: "已下载", exact: true }).waitFor()
   await context.setOffline(false)
   await page.goto(target)
-  await logoutButton.click()
+  await logoutFromMenu(page)
   await loginHeading.waitFor()
   assert.equal((await context.request.get("/api/v1/settings/appearance")).status(), 401)
   assert.equal(await localPassword.count(), 0)
 
+  assert.equal((await context.request.get("/api/v1/auth/avatar")).status(), 401)
   await startApp("main", "off")
   await oidcButton.click()
   await page.getByText(/请恢复服务端 OIDC 配置/).waitFor()
   assert.equal(await oidcButton.count() + await localPassword.count() + await token.count(), 0)
   await startApp()
+  brokenImage = true
   await retry.click()
   await oidcButton.click()
   await page.getByRole("link", { name: "允许授权" }).click()
-  await logoutButton.waitFor()
+  await accountButton.waitFor()
 
   const account = "/settings?group=account"
   const openForm = tab => tab.getByRole("button", { name: "设置本地密码", exact: true })
   const save = tab => tab.getByRole("button", { name: "保存本地密码", exact: true })
   const field = tab => tab.locator("input#local-password")
   const confirmation = tab => tab.getByLabel("确认本地密码", { exact: true })
-  await page.goto(account)
+  await accountButton.getByText("松", { exact: true }).waitFor()
+  brokenImage = false
+  await accountButton.press("Enter")
+  await page.getByRole("menuitem", { name: "账号设置" }).press("Enter")
+  await page.waitForURL(account)
+  await page.waitForFunction(() => document.activeElement?.hasAttribute("data-route-heading"))
   await openForm(page).click()
   await field(page).fill("short")
   await save(page).click()
@@ -300,7 +323,7 @@ try {
   await page.getByRole("heading", { name: "账号与登录" }).first().waitFor()
   assert.equal(await openForm(page).count(), 0)
   await page.goto(target)
-  await logoutButton.click()
+  await logoutFromMenu(page)
   await loginHeading.waitFor()
 
   discoveryAvailable = false
@@ -308,9 +331,9 @@ try {
   await page.getByText("暂时无法开始 OIDC 登录。请重试或使用密码登录。", { exact: true }).waitFor()
   await localPassword.fill(password)
   await page.getByRole("button", { name: "登录", exact: true }).click()
-  await logoutButton.waitFor()
+  await accountButton.waitFor()
   assert.equal((await context.request.get("/api/v1/settings/appearance")).status(), 200)
-  await logoutButton.click()
+  await logoutFromMenu(page)
   await loginHeading.waitFor()
   discoveryAvailable = true
 
@@ -338,7 +361,7 @@ try {
   await page.getByText("安装令牌不正确", { exact: true }).waitFor()
   assert.equal((await status()).initialized, false)
   await setup(setupToken)
-  await logoutButton.click()
+  await logoutFromMenu(page)
   await loginHeading.waitFor()
   assert.equal(await oidcButton.count(), 0)
   await startApp("legacy")
@@ -346,13 +369,25 @@ try {
   await localPassword.waitFor()
   await oidcButton.click()
   await page.getByRole("link", { name: "允许授权" }).click()
-  await logoutButton.waitFor()
+  await accountButton.waitFor()
   assert.equal((await status()).passwordConfigured, true)
-  await logoutButton.click()
+  // 重启后登录会话仍有效。混合认证方式不可推断，临时资料不应跨进程保留。
+  await startApp("legacy")
+  await page.reload()
+  await accountButton.click()
+  await page.getByText("登录方式未知").waitFor()
+  await page.getByText("重新使用 OIDC 登录可刷新账号资料。").waitFor()
+  assert.equal(await accountButton.locator("img").count(), 0)
+  await page.keyboard.press("Escape")
+  await logoutFromMenu(page)
   await loginHeading.waitFor()
   await localPassword.fill(password)
   await page.getByRole("button", { name: "登录", exact: true }).click()
-  await logoutButton.waitFor()
+  await accountButton.waitFor()
+  await accountButton.click()
+  await page.getByText("本地密码登录").waitFor()
+  await page.getByRole("menu").getByText("管理员", { exact: true }).waitFor()
+  assert.equal(await accountButton.locator("img").count(), 0)
   assert.equal(mockError, undefined)
   console.log("OIDC 定向浏览器通过：首次授权、拒绝、错误身份、重放、原页与离线、退出、配置切换、补设与并发、密码回退、安装令牌、已有管理员")
 } finally {

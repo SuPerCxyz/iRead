@@ -14,15 +14,16 @@ import (
 const authPasswordPath = "/api/v1/auth/password"
 
 type authStatusResponse struct {
-	PasswordConfigured bool   `json:"passwordConfigured"`
-	OIDCConfigError    bool   `json:"oidcConfigError,omitempty"`
-	Initialized        bool   `json:"initialized"`
-	Authenticated      bool   `json:"authenticated"`
-	DevNoAuth          bool   `json:"devNoAuth,omitempty"`
-	CSRFToken          string `json:"csrfToken"`
-	CSRFExpiresAt      string `json:"csrfExpiresAt"`
-	SetupTokenRequired bool   `json:"setupTokenRequired"`
-	OIDCEnabled        bool   `json:"oidcEnabled,omitempty"`
+	Profile            *authProfile `json:"profile,omitempty"`
+	PasswordConfigured bool         `json:"passwordConfigured"`
+	OIDCConfigError    bool         `json:"oidcConfigError,omitempty"`
+	Initialized        bool         `json:"initialized"`
+	Authenticated      bool         `json:"authenticated"`
+	DevNoAuth          bool         `json:"devNoAuth,omitempty"`
+	CSRFToken          string       `json:"csrfToken"`
+	CSRFExpiresAt      string       `json:"csrfExpiresAt"`
+	SetupTokenRequired bool         `json:"setupTokenRequired"`
+	OIDCEnabled        bool         `json:"oidcEnabled,omitempty"`
 }
 
 type authPasswordRequest struct {
@@ -40,6 +41,7 @@ func (s *Server) devAuthStatus() authStatusResponse {
 		Initialized:        true,
 		Authenticated:      true,
 		DevNoAuth:          true,
+		Profile:            &authProfile{Method: "development"},
 		CSRFToken:          devNoAuthCSRFToken,
 		CSRFExpiresAt:      devNoAuthCSRFExpiresAt,
 		SetupTokenRequired: false,
@@ -84,6 +86,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 			CSRFToken:          csrfToken,
 			CSRFExpiresAt:      expiresAt.UTC().Format(time.RFC3339),
 			PasswordConfigured: admin.PasswordHash != "",
+			Profile:            s.sessionProfile(state.session.ID, admin.PasswordHash != ""),
 		})
 		return
 	}
@@ -232,6 +235,7 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		CSRFToken:          csrfToken,
 		CSRFExpiresAt:      session.CSRFExpiresAt.UTC().Format(time.RFC3339),
 		PasswordConfigured: true,
+		Profile:            s.profiles.remember(session, "password", auth.OIDCProfile{}),
 	})
 }
 
@@ -305,6 +309,9 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if oldSessionID != "" {
+		s.profiles.forget(oldSessionID)
+	}
 	s.setSessionCookie(w, sessionCookie, now)
 	s.clearPreAuthCookie(w)
 	s.limiter.Reset(ip)
@@ -314,6 +321,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		CSRFToken:          csrfToken,
 		CSRFExpiresAt:      session.CSRFExpiresAt.UTC().Format(time.RFC3339),
 		PasswordConfigured: true,
+		Profile:            s.profiles.remember(session, "password", auth.OIDCProfile{}),
 	})
 }
 
@@ -337,6 +345,7 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 			s.internalError(w, r, "撤销会话失败", err)
 			return
 		}
+		s.profiles.forget(state.session.ID)
 	}
 	if state.preAuth != nil {
 		if err := s.store.DeleteAuthContext(r.Context(), state.preAuth.ID); err != nil {
@@ -484,6 +493,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 				s.internalError(w, r, "撤销会话失败", err)
 				return
 			}
+			s.profiles.forget(session.ID)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

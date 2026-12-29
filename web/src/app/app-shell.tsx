@@ -16,15 +16,21 @@ import { isShellPath, SHELL_PATHS } from "@/lib/path"
 import { useInstalledPwa } from "@/pwa/install-mode"
 
 import { AppSidebar } from "./app-sidebar"
-import { AppTopbar, AppTopbarUpload } from "./app-topbar"
+import { useAppDrawer } from "./use-app-drawer"
+import { AppTopbar } from "./app-topbar"
 import { MobileNav } from "./mobile-nav"
 import { useIPhoneBottomNavigation } from "./use-iphone-bottom-navigation"
 
-function MobileSidebarThemeColor() {
-  const { isMobile, openMobile } = useSidebar()
+function MobileSidebarThemeColor({ disabled }: { disabled: boolean }) {
+  const { openMobile, setOpenMobile } = useSidebar()
+  const drawer = useAppDrawer()
 
   useLayoutEffect(() => {
-    if (!isMobile || !openMobile) return
+    if (!openMobile) return
+    if (disabled || !drawer) {
+      setOpenMobile(false)
+      return
+    }
     const root = document.documentElement
     root.setAttribute("data-mobile-sidebar-open", "")
     syncThemeColor(root)
@@ -32,7 +38,7 @@ function MobileSidebarThemeColor() {
       root.removeAttribute("data-mobile-sidebar-open")
       syncThemeColor(root)
     }
-  }, [isMobile, openMobile])
+  }, [disabled, drawer, openMobile, setOpenMobile])
 
   return null
 }
@@ -48,21 +54,18 @@ function AppShellFrame() {
     isShellPath(pathname) && !isDownloadedLibrary(pathname, search)
 
   useLayoutEffect(() => {
-    if (!bottomNavigationOnly) return
-    // 保留定版 SidebarProvider，拦截它对已经隐藏的侧栏开关的处理。
+    // 在定版 Provider 注册的冒泡监听前跳过快捷键，保留输入框默认行为。
     const skipSidebarShortcut = (event: KeyboardEvent) => {
       if (event.key === "b" && (event.metaKey || event.ctrlKey)) event.stopImmediatePropagation()
     }
-    window.addEventListener("keydown", skipSidebarShortcut, true)
-    return () => window.removeEventListener("keydown", skipSidebarShortcut, true)
-  }, [bottomNavigationOnly])
+    window.addEventListener("keydown", skipSidebarShortcut)
+    return () => window.removeEventListener("keydown", skipSidebarShortcut)
+  }, [])
 
   return (
     <>
-      {bottomNavigationOnly ? null : <>
-        <MobileSidebarThemeColor />
-        <AppSidebar />
-      </>}
+      <MobileSidebarThemeColor disabled={bottomNavigationOnly} />
+      {bottomNavigationOnly ? null : <AppSidebar />}
       <SidebarInset className="iread-inset" data-iphone-bottom-navigation={bottomNavigationOnly || undefined}>
         {!hasLibraryHeader ? <AppTopbar>
           {homeRoute !== null ? (
@@ -73,7 +76,6 @@ function AppShellFrame() {
               </Link>
             </Button>
           ) : null}
-          <AppTopbarUpload />
         </AppTopbar> : null}
         <div className="iread-main">
           <Outlet />
@@ -88,7 +90,7 @@ function AppShellFrame() {
 export function AppShell() {
   return (
     <UploadProvider>
-      <SidebarProvider className="iread-shell">
+      <SidebarProvider open className="iread-shell">
         <AppShellFrame />
       </SidebarProvider>
     </UploadProvider>

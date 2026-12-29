@@ -297,18 +297,17 @@ async function main() {
     await gotoRoute(desktopPage, "/no-such-route", "页面不存在", 404)
     console.log("[E2E] 六路由通过")
 
-    logStep("桌面侧栏折叠控件与页面标题去重")
+    logStep("桌面固定侧栏与页面标题去重")
     await gotoRoute(desktopPage, "/", "首页")
     assert.equal(
       await desktopPage.getByRole("button", { name: "切换导航" }).isVisible(),
       false,
       "桌面顶栏不应再显示侧栏触发器",
     )
-    const desktopToggle = desktopPage
-      .locator('[data-slot="sidebar"]')
-      .getByRole("button", { name: "收起导航" })
-    await desktopToggle.waitFor()
-    assert.ok(await desktopToggle.isVisible(), "桌面折叠控件应位于侧栏内")
+    const sidebar = desktopPage.locator('[data-slot="sidebar"]')
+    await sidebar.waitFor()
+    assert.equal(await sidebar.getByRole("button", { name: /上传图书|展开导航|收起导航|退出登录/ }).count(), 0)
+    assert.equal(await sidebar.locator('[data-slot="sidebar-rail"]').count(), 0)
     const headingBox = await desktopPage
       .getByRole("heading", { level: 1, name: "首页" })
       .boundingBox()
@@ -321,28 +320,10 @@ async function main() {
         .isVisible(),
       "顶部面包屑应继续显示当前页面名称",
     )
-    await desktopToggle.click()
-    await desktopPage
-      .getByRole("button", { name: "展开导航" })
-      .waitFor()
-    assert.equal(
-      await desktopPage
-        .locator('[data-slot="sidebar"]')
-        .getAttribute("data-state"),
-      "collapsed",
-      "点击侧栏折叠控件后应进入图标模式",
-    )
-    await desktopPage.getByRole("button", { name: "展开导航" }).click()
-    await desktopPage
-      .getByRole("button", { name: "收起导航" })
-      .waitFor()
-    assert.equal(
-      await desktopPage
-        .locator('[data-slot="sidebar"]')
-        .getAttribute("data-state"),
-      "expanded",
-      "再次点击侧栏控件应恢复展开",
-    )
+    await desktopPage.keyboard.press("Control+b")
+    assert.equal(await sidebar.getAttribute("data-state"), "expanded")
+    assert.equal((await sidebar.locator('[data-slot="sidebar-container"]').boundingBox()).width,
+      desktopPage.viewportSize().width >= 1280 ? 240 : 216)
     await gotoRoute(desktopPage, "/library", "书库")
     const librarySummary = desktopPage.locator(".iread-library__summary")
     await librarySummary.waitFor()

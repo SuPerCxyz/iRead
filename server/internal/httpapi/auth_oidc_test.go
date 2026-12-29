@@ -36,6 +36,7 @@ type mockOIDCGrant struct {
 }
 
 type mockOIDCProvider struct {
+	mux       *http.ServeMux
 	server    *httptest.Server
 	grants    sync.Map
 	nextCode  atomic.Int32
@@ -52,6 +53,7 @@ func newMockOIDCProvider(t *testing.T) *mockOIDCProvider {
 	base64URL := base64.RawURLEncoding
 	issuer := func() string { return provider.server.URL }
 	mux := http.NewServeMux()
+	provider.mux = mux
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		jsonOIDCFixture(w, map[string]any{
 			"issuer": issuer(), "authorization_endpoint": issuer() + "/authorize",
@@ -153,7 +155,7 @@ func startOIDCTest(t *testing.T, env *testEnv, returnTo string) url.Values {
 	}
 	query := destination.Query()
 	if query.Get("state") == "" || query.Get("nonce") == "" || query.Get("code_challenge_method") != "S256" ||
-		query.Get("code_challenge") == "" || query.Get("scope") != "openid" ||
+		query.Get("code_challenge") == "" || query.Get("scope") != "openid profile" ||
 		query.Get("response_type") != "code" || query.Get("redirect_uri") != env.publicOrigin+authOIDCCallbackPath {
 		t.Fatal("授权请求缺少预期参数")
 	}

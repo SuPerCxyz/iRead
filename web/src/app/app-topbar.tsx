@@ -1,28 +1,35 @@
-import { ArrowLeft, Upload } from "lucide-react"
+import { ArrowLeft, PanelLeft, Upload } from "lucide-react"
 import type { ReactNode } from "react"
 import { useMatch } from "react-router-dom"
 
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
-import { SidebarTrigger } from "@/components/ui/sidebar"
+import { useSidebar } from "@/components/ui/sidebar"
 import { useUploads } from "@/features/uploads/context"
 import { SHELL_PATHS } from "@/lib/path"
 
+import { AccountMenu } from "./account-menu"
+import { useAppDrawer } from "./use-app-drawer"
 import { AppBreadcrumbs } from "./breadcrumbs"
 import { useIPhoneBottomNavigation } from "./use-iphone-bottom-navigation"
 import { useReturnNavigation } from "./use-return-navigation"
 
-export function AppTopbar({ children, className }: { children: ReactNode; className?: string }) {
+export function AppTopbar({ children, compact = false }: { children: ReactNode; compact?: boolean }) {
   const detailRoute = useMatch({ path: SHELL_PATHS.book, caseSensitive: true })
   const bookReturn = useReturnNavigation()
   const bottomNavigationOnly = useIPhoneBottomNavigation()
-  const showSidebar = detailRoute === null && !bottomNavigationOnly
+  const { isMobile, openMobile, setOpenMobile } = useSidebar()
+  const drawer = useAppDrawer()
+  const showSidebar = drawer && detailRoute === null && !bottomNavigationOnly
 
   return (
-    <header className={className ? `iread-topbar ${className}` : "iread-topbar"}>
+    <header className={compact ? "iread-topbar iread-library-topbar" : "iread-topbar"}>
       <div className="iread-topbar__start">
         {showSidebar ? (
-          <SidebarTrigger aria-label="切换导航" className="iread-sidebar-trigger" />
+          <Button type="button" variant="ghost" size="icon" data-slot="sidebar-trigger" className="iread-sidebar-trigger"
+            aria-label="切换导航" aria-haspopup="dialog" aria-expanded={openMobile} onClick={() => setOpenMobile(true)}>
+            <PanelLeft aria-hidden="true" />
+          </Button>
         ) : detailRoute !== null ? (
           <Button type="button" variant="ghost" size="icon" className="iread-topbar__detail-back"
             aria-label={bookReturn.label} title={bookReturn.label} onClick={bookReturn.goBack}>
@@ -32,12 +39,16 @@ export function AppTopbar({ children, className }: { children: ReactNode; classN
         {showSidebar || detailRoute !== null ? <Separator orientation="vertical" className="iread-topbar__separator" /> : null}
         <AppBreadcrumbs />
       </div>
-      <div className="iread-topbar__end">{children}</div>
+      <div className="iread-topbar__end">
+        {children}
+        <AppTopbarUpload compact={isMobile || compact} />
+        <AccountMenu />
+      </div>
     </header>
   )
 }
 
-export function AppTopbarUpload({ compact = false }: { compact?: boolean }) {
+function AppTopbarUpload({ compact = false }: { compact?: boolean }) {
   const { openUpload } = useUploads()
   return (
     <Button type="button" size={compact ? "icon" : "sm"} variant={compact ? "ghost" : "outline"}

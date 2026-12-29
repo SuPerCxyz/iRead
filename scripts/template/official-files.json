@@ -211,7 +211,7 @@
       "blob": "165e79eb23450f8b00f5fbbdec04f31ade3d0fe2",
       "localPath": "web/src/app/app-sidebar.tsx",
       "mode": "adapted",
-      "sha256": "ae78339bee19993f554818ef48bff963d7305e37ace002d85443236ca9d68ebb",
+      "sha256": "3dbaa70f0841f323a79f1d50d369b6d13efc755808e4306708812e866bdc1226",
       "upstreamSha256": "5e13132f2be761929f84fb8b128f87791945555e846505ee5e95f7048434272d",
       "approvedAt": "2026-11-10"
     },
@@ -222,7 +222,7 @@
       "blob": "25b99a8a0c30609e583159bc5a5047568bc675eb",
       "localPath": "web/src/app/app-nav.tsx",
       "mode": "adapted",
-      "sha256": "df1f9f0e90d12fb1a939c2665f61b7b83184f098e64addb4f4bc870c08f1e9a0",
+      "sha256": "672baf7097c77ceb5d9c48a3f7aa05ef3098cda76df534a377cfd39168f0eaf5",
       "upstreamSha256": "0ef916dc1342b184341e5af5513e0d0d7ed17b19552e33bd715def4eefb74538",
       "approvedAt": "2026-11-09"
     },

@@ -8,7 +8,28 @@ import {
   type AuthStatus as BaseAuthStatus,
 } from "@/lib/api"
 
+export interface SessionProfile {
+  method: "oidc" | "password" | "development" | "unknown"
+  username?: string
+  avatarUrl?: string
+}
+
+function readProfile(data: unknown): SessionProfile | undefined {
+  if (!isRecord(data) || data.authenticated !== true || !isRecord(data.profile)) return
+  const { method, preferredUsername, name, avatarUrl } = data.profile
+  if (method !== "oidc") {
+    return { method: method === "password" || method === "development" ? method : "unknown" }
+  }
+  const username = [preferredUsername, name].find(value => typeof value === "string" && value.trim())
+  return {
+    method,
+    username: typeof username === "string" ? username.trim() : undefined,
+    avatarUrl: avatarUrl === "/api/v1/auth/avatar" ? avatarUrl : undefined,
+  }
+}
+
 export interface AuthStatus extends BaseAuthStatus {
+  profile?: SessionProfile
   /** 旧后端不返回该字段时按 false 处理。 */
   setupTokenRequired: boolean
   /**
@@ -38,6 +59,7 @@ function remember(status: BaseAuthStatus, data: unknown): AuthStatus {
   setCsrfToken(status.csrfToken, status.csrfExpiresAt)
   return {
     ...status,
+    profile: readProfile(data),
     setupTokenRequired: readSetupTokenRequired(data),
     devNoAuth: readDevNoAuth(data),
     oidcEnabled: isRecord(data) && data.oidcEnabled === true,

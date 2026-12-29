@@ -157,3 +157,31 @@ describe("OIDC and local password", () => {
     await expect(setLocalPassword("test-password")).rejects.toThrow("未能确认密码状态")
   })
 })
+
+describe("session profile", () => {
+  const profile = { method: "oidc", name: "用户", preferredUsername: "  昵称  ", avatarUrl: "/api/v1/auth/avatar" }
+
+  it("uses the authenticated preferred username and accepts only the fixed same-origin avatar path", async () => {
+    const data = { initialized: true, authenticated: true, csrfToken: "csrf-status" }
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ data: { ...data, profile } }))
+      .mockResolvedValueOnce(jsonResponse({ data: { ...data,
+        profile: { ...profile, preferredUsername: "", avatarUrl: "https://example.invalid/avatar" },
+      } })))
+    await expect(getAuthStatus()).resolves.toMatchObject({
+      profile: { method: "oidc", username: "昵称", avatarUrl: "/api/v1/auth/avatar" },
+    })
+    await expect(getAuthStatus()).resolves.toMatchObject({
+      profile: { method: "oidc", username: "用户", avatarUrl: undefined },
+    })
+  })
+
+  it("discards OIDC fields on anonymous and password sessions", async () => {
+    const data = { initialized: true, authenticated: false, csrfToken: "csrf-status" }
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ data: { ...data, profile } }))
+      .mockResolvedValueOnce(jsonResponse({ data: { ...data, authenticated: true, profile: { ...profile, method: "password" } } })))
+    expect((await getAuthStatus()).profile).toBeUndefined()
+    expect((await getAuthStatus()).profile).toEqual({ method: "password" })
+  })
+})

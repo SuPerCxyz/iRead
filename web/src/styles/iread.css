@@ -460,7 +460,6 @@ html:not(.dark)[data-accent="green"] {
 :root {
   --iread-content-width: 100%;
   --iread-topbar-height: calc(var(--spacing) * 16);
-  --iread-topbar-height-collapsed: calc(var(--spacing) * 12);
   --iread-page-padding: calc(var(--spacing) * 6);
   --iread-page-gap: calc(var(--spacing) * 6);
   --iread-mobile-nav-height: calc(var(--spacing) * 16);
@@ -529,11 +528,6 @@ html[data-density="relaxed"] {
   height: calc(var(--iread-topbar-height) + env(safe-area-inset-top));
   padding-top: env(safe-area-inset-top);
   padding-inline: calc(var(--spacing) * 4);
-  transition: height 200ms ease-linear;
-}
-
-.iread-shell:has([data-collapsible="icon"]) .iread-topbar {
-  height: calc(var(--iread-topbar-height-collapsed) + env(safe-area-inset-top));
 }
 
 .iread-topbar__start {
@@ -748,8 +742,68 @@ html[data-density="relaxed"] {
   height: 2.25rem;
 }
 
-.iread-sidebar-admin {
-  color: inherit;
+.iread-account-trigger {
+  padding: 0;
+  border-radius: 50%;
+}
+
+.iread-account-avatar {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--muted);
+  color: var(--foreground);
+  font-weight: var(--font-weight-medium);
+}
+
+.iread-account-avatar img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.iread-account-menu {
+  inline-size: min(calc(var(--spacing) * 60), 100vw - 2rem);
+}
+
+.iread-account-summary {
+  display: flex;
+  gap: calc(var(--spacing) * 2);
+  align-items: center;
+  padding: calc(var(--spacing) * 2);
+}
+
+.iread-account-summary > span:last-child {
+  display: grid;
+  min-inline-size: 0;
+  gap: calc(var(--spacing) * .5);
+}
+
+.iread-account-summary bdi {
+  overflow: hidden;
+  font-weight: var(--font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.iread-account-summary small,
+.iread-account-menu p {
+  font-size: var(--text-xs);
+  color: var(--muted-foreground);
+}
+
+.iread-account-menu p {
+  padding-inline: calc(var(--spacing) * 2);
+}
+
+.iread-account-divider {
+  height: 1px;
+  margin: var(--spacing) calc(-1 * var(--spacing));
+  background: var(--border);
 }
 
 h1[data-route-heading]:focus {
@@ -796,22 +850,44 @@ html[data-mobile-sidebar-open] [data-slot="sheet-overlay"]:has(+ [data-slot="sid
   background-size: 100% env(safe-area-inset-top);
 }
 
+.iread-shell > [data-slot="sidebar"] {
+  --sidebar-width: 216px;
+}
+
+@media (width >= 1280px) {
+  .iread-shell > [data-slot="sidebar"] {
+    --sidebar-width: 240px;
+  }
+}
+
+.iread-shell :is([data-slot="sidebar-gap"], [data-slot="sidebar-container"]) {
+  transition: none;
+}
+
+.iread-navigation-drawer {
+  inline-size: min(18rem, 90vw);
+  gap: 0;
+  color: var(--sidebar-foreground);
+  animation-duration: 180ms;
+  transition: none;
+}
+
+.iread-navigation-drawer[data-state="closed"] {
+  animation-duration: 140ms;
+}
+
 .iread-sidebar-header {
-  position: relative;
+  flex-direction: row;
+  align-items: center;
 }
 
 .iread-sidebar-close {
-  display: none;
+  flex: none;
 }
 
 .iread-sidebar-trigger {
-  display: none;
   min-width: var(--iread-control-height);
   min-height: var(--iread-control-height);
-}
-
-.iread-sidebar-toggle-item {
-  display: block;
 }
 
 html[data-nav-compact="true"] [data-slot="sidebar-content"] {
@@ -831,34 +907,6 @@ html[data-nav-compact="true"] [data-slot="sidebar-group"] {
 .iread-sidebar-brand-label {
   font-size: var(--text-lg);
   font-weight: var(--font-weight-semibold);
-}
-
-.iread-shell [data-slot="sidebar"][data-collapsible="icon"] .iread-sidebar-brand-icon {
-  inline-size: calc(var(--spacing) * 4);
-  block-size: calc(var(--spacing) * 4);
-}
-
-.iread-shell
-  [data-slot="sidebar"][data-collapsible="icon"]
-  .iread-sidebar-brand-label {
-  display: none;
-}
-
-@layer utilities {
-  /* 覆盖品牌按钮收起时的 p-0!，保持图标横向位置。 */
-  .iread-shell
-    [data-slot="sidebar"][data-collapsible="icon"]
-    .iread-sidebar-header
-    [data-slot="sidebar-menu-button"] {
-    padding-inline: calc(var(--spacing) * 2) !important;
-  }
-}
-
-.iread-shell
-  [data-slot="sidebar"][data-collapsible="icon"]
-  [data-slot="sidebar-content"]
-  [data-slot="sidebar-group-label"] {
-  pointer-events: none;
 }
 
 .iread-reader {
@@ -1169,16 +1217,8 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
     padding-inline: calc(var(--spacing) * 3);
   }
 
-  .iread-topbar .iread-sidebar-trigger {
-    display: inline-flex;
-  }
-
   .iread-topbar__separator {
     display: block;
-  }
-
-  .iread-sidebar-toggle-item {
-    display: none;
   }
 
   .iread-topbar
@@ -1280,11 +1320,6 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
 
   .iread-reader-defaults__header {
     flex-direction: column;
-  }
-
-  .iread-sidebar-close {
-    display: inline-flex;
-    align-self: flex-end;
   }
 
   .iread-reader__toolbar {
@@ -2525,14 +2560,42 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
   gap: calc(var(--spacing) * 1);
 }
 
+.iread-shelf-panel {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 160ms ease-out, visibility 160ms;
+}
+
+.iread-shelf-panel[inert] {
+  grid-template-rows: 0fr;
+  visibility: hidden;
+}
+
 .iread-shelf-group__body {
   display: flex;
   flex-direction: column;
   gap: calc(var(--spacing) * 1);
+  min-height: 0;
+  overflow: clip;
 }
 
-.iread-shelf-group__body[hidden] {
-  display: none;
+.iread-shelf-group__toggle[aria-expanded="true"] > svg {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .iread-shelf-group__toggle > svg {
+    transition: transform 160ms ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iread-shelf-panel,
+  .iread-navigation-drawer,
+  [data-slot="sheet-overlay"]:has(+ .iread-navigation-drawer) {
+    transition: none;
+    animation: none;
+  }
 }
 
 .iread-shelf-group__header {
@@ -6199,6 +6262,20 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
 
 .iread-library-topbar .iread-library__toolbar-overflow {
   display: block;
+}
+
+@media (width < 390px) {
+  .iread-library-topbar {
+    padding-inline: calc(var(--spacing) * 2);
+  }
+
+  .iread-library-topbar .iread-topbar__start {
+    gap: var(--spacing);
+  }
+
+  .iread-library-topbar .iread-topbar__separator {
+    display: none;
+  }
 }
 
 @media (width < 360px) {

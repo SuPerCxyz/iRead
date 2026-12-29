@@ -21,6 +21,7 @@ import {
   E2EBlocked,
   createAuthenticatedStorageState,
   ensureAdmin,
+  logoutFromMenu,
 } from "./auth-helpers.mjs"
 
 const BASE_URL = (process.env.BASE_URL ?? "http://127.0.0.1:8080").replace(
@@ -773,7 +774,7 @@ async function main() {
 
     logStep("退出后受保护书库不可读")
     await page.goto(url("/library"), { waitUntil: "domcontentloaded" })
-    await page.getByRole("button", { name: "退出登录" }).click()
+    await logoutFromMenu(page)
     await page
       .getByRole("heading", { level: 1, name: "登录 iRead" })
       .waitFor({ timeout: 10000 })

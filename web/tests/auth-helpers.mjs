@@ -244,3 +244,12 @@ export async function createAuthenticatedStorageState(
     await context.close()
   }
 }
+
+export function accountMenuButton(page) {
+  return page.getByRole("button", { name: /^账号菜单，/ })
+}
+
+export async function logoutFromMenu(page) {
+  await accountMenuButton(page).click()
+  await page.getByRole("menuitem", { name: "退出登录", exact: true }).click()
+}

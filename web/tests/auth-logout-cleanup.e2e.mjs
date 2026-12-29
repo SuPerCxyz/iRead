@@ -11,6 +11,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { chromium } from "playwright"
+import { logoutFromMenu } from "./auth-helpers.mjs"
 
 const WEB_DIR = fileURLToPath(new URL("..", import.meta.url))
 const DIST_DIR = path.join(WEB_DIR, "dist")
@@ -454,9 +455,7 @@ async function main() {
     contexts.push(explicit.context)
     await seedLocalData(explicit.page)
 
-    await explicit.page
-      .getByRole("button", { name: "退出登录", exact: true })
-      .click()
+    await logoutFromMenu(explicit.page)
     await explicit.page
       .getByRole("heading", { level: 1, name: "登录 iRead" })
       .waitFor({ timeout: 15000 })
@@ -639,9 +638,7 @@ async function main() {
     contexts.push(failure.context)
     await seedLocalData(failure.page)
 
-    await failure.page
-      .getByRole("button", { name: "退出登录", exact: true })
-      .click()
+    await logoutFromMenu(failure.page)
     await failure.page
       .getByRole("heading", { level: 1, name: "登录 iRead" })
       .waitFor({ timeout: 15000 })

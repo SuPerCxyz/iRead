@@ -11,6 +11,7 @@ import {
   E2EBlocked,
   createAuthenticatedStorageState,
   ensureAdmin,
+  logoutFromMenu,
 } from "./auth-helpers.mjs"
 
 const BASE_URL = (process.env.BASE_URL ?? "http://127.0.0.1:8080").replace(
@@ -140,7 +141,7 @@ async function main() {
       await setupPage
         .getByRole("heading", { level: 1, name: "首页" })
         .waitFor({ timeout: 15000 })
-      await setupPage.getByText("管理员", { exact: true }).waitFor()
+      await setupPage.getByRole("button", { name: "账号菜单，管理员" }).waitFor()
       console.log("[E2E] setup UI 通过")
     } else {
       console.log("[E2E] setup UI 跳过：管理员已初始化")
@@ -280,7 +281,7 @@ async function main() {
     await loginPage
       .getByRole("heading", { level: 1, name: "首页" })
       .waitFor({ timeout: 15000 })
-    await loginPage.getByText("管理员", { exact: true }).waitFor()
+    await loginPage.getByRole("button", { name: "账号菜单，管理员" }).waitFor()
 
     const sessionState = await loginContext.storageState()
     const revokedRequest = await playwrightRequest.newContext({
@@ -307,7 +308,7 @@ async function main() {
       "CSRF 令牌不得写入 localStorage/sessionStorage",
     )
 
-    await loginPage.getByRole("button", { name: "退出登录" }).click()
+    await logoutFromMenu(loginPage)
     await loginPage
       .getByRole("heading", { level: 1, name: "登录 iRead" })
       .waitFor({ timeout: 10000 })
