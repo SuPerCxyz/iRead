@@ -34,11 +34,8 @@ export function AccountMenu() {
     <DropdownMenu.Portal>
       <DropdownMenu.Content className="iread-book-actions__menu iread-account-menu" align="end" sideOffset={6} collisionPadding={12}>
         <DropdownMenu.Label className="iread-account-summary">
-          {avatar}
-          <span>
-            <bdi title={username}>{username}</bdi>
-            <small>{label}</small>
-          </span>
+          <bdi>{username}</bdi>
+          <small>{label}</small>
         </DropdownMenu.Label>
         {canRefresh && <p>重新使用 OIDC 登录可刷新账号资料。</p>}
         <DropdownMenu.Separator className="iread-account-divider" />

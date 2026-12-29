@@ -2,7 +2,7 @@ import { reflowableFormat } from "@/features/library/formats"
 import { BookOpen } from "lucide-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
-import { Link, useParams } from "react-router-dom"
+import { Link, useLocation, useParams, useSearchParams } from "react-router-dom"
 
 import { PageEmpty } from "@/components/app/page-empty"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -15,6 +15,7 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { Progress } from "@/components/ui/progress"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   Tooltip,
@@ -188,6 +189,26 @@ function BookDetails({ bookId }: { bookId: string | undefined }) {
   const buttonSize = buttonSizeForDensity(value.density)
   const queryClient = useQueryClient()
   const feedback = useBookActionFeedback()
+  const [params, setParams] = useSearchParams()
+  const location = useLocation()
+  const selected = params.get("tab")
+  const tab = selected === "log" || selected === "entries" ? selected : "detail"
+  const offlineFocus = useRef(false)
+  function switchTab(next: string) {
+    const search = new URLSearchParams(params)
+    if (next === "detail") search.delete("tab")
+    else search.set("tab", next)
+    setParams(search, { replace: true, state: location.state })
+  }
+  function focusOffline() {
+    offlineFocus.current = false
+    document.querySelector<HTMLElement>("[data-book-offline-heading]")?.focus()
+  }
+  useEffect(() => {
+    if (tab !== "detail" || !offlineFocus.current) return
+    const frame = requestAnimationFrame(focusOffline)
+    return () => cancelAnimationFrame(frame)
+  }, [tab])
   const [actionBusy, setActionBusy] = useState(false)
   const [shelfOpen, setShelfOpen] = useState(false)
   const shelfFocus = useRef<((event: Event) => void) | null>(null)
@@ -484,76 +505,99 @@ function BookDetails({ bookId }: { bookId: string | undefined }) {
   const subtitle = bookSubtitleFor(book)
   const authors = bookAuthorsFor(book).filter((author) => author.trim()).join("、")
 
+  const header = (
+    <header className="iread-book__header">
+      <h1
+        className="iread-book__title"
+        data-route-heading
+        tabIndex={-1}
+      >
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="iread-book__title-text">{book.title}</span>
+            </TooltipTrigger>
+            <TooltipContent className="iread-book__title-tooltip" sideOffset={6}>
+              {book.title}
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      </h1>
+      {subtitle ? <p className="iread-book__subtitle">{subtitle}</p> : null}
+      {authors ? <p className="iread-book__authors">{authors}</p> : null}
+      <div className="iread-book__badges">
+        <Badge variant="outline">{FORMAT_LABELS[book.format]}</Badge>
+        {indexStatus?.cancelling || taskState === "cancelled" ? null : <Badge variant={BOOK_STATUS_VARIANTS[book.status]}>
+          {BOOK_STATUS_LABELS[book.status]}
+        </Badge>}
+        {book.favorite ? <Badge variant="secondary">已收藏</Badge> : null}
+        {book.finished ? <Badge variant="secondary">已读完</Badge> : null}
+      </div>
+    </header>
+  )
+
   return (
     <div className="iread-page iread-book">
       <AddToShelfDialog bookId={book.bookId} title={book.title} open={shelfOpen} onOpenChange={setShelfOpen}
         restoreFocus={(event) => shelfFocus.current?.(event)}
         onSaved={(message) => feedback.report(book, { action: "shelf", message })} />
-      <div className="iread-book__layout">
-        <div className="iread-book__cover">
-          <BookCover book={book} variant="detail" />
-          <BookCoverActions book={book} buttonSize={buttonSize}
-            documentReady={isDocumentBook && documentPreview.isSuccess}
-            onManageOffline={() => {
-              window.requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-book-offline-heading]")?.focus())
-            }}
-            onManageShelves={(restoreFocus) => { shelfFocus.current = restoreFocus; setShelfOpen(true) }}
-            indexAction={indexAction} onFeedback={(result) => feedback.report(book, result)} />
-        </div>
-        <div className="iread-book__info">
-          <header className="iread-book__header">
-            <h1
-              className="iread-book__title"
-              data-route-heading
-              tabIndex={-1}
-            >
-              <TooltipProvider>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span className="iread-book__title-text">{book.title}</span>
-                  </TooltipTrigger>
-                  <TooltipContent className="iread-book__title-tooltip" sideOffset={6}>
-                    {book.title}
-                  </TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
-            </h1>
-            {subtitle ? <p className="iread-book__subtitle">{subtitle}</p> : null}
-            {authors ? <p className="iread-book__authors">{authors}</p> : null}
-            <div className="iread-book__badges">
-              <Badge variant="outline">{FORMAT_LABELS[book.format]}</Badge>
-              {indexStatus?.cancelling || taskState === "cancelled" ? null : <Badge variant={BOOK_STATUS_VARIANTS[book.status]}>
-                {BOOK_STATUS_LABELS[book.status]}
-              </Badge>}
-              {book.favorite ? <Badge variant="secondary">已收藏</Badge> : null}
-              {book.finished ? <Badge variant="secondary">已读完</Badge> : null}
-            </div>
-          </header>
+      <Tabs className="iread-book__tabs" value={tab} onValueChange={switchTab}>
+        <TabsList variant="line" aria-label="图书内容">
+          <TabsTrigger value="detail">详情</TabsTrigger>
+          <TabsTrigger value="log">阅读日志</TabsTrigger>
+          <TabsTrigger value="entries">划线与收藏</TabsTrigger>
+        </TabsList>
+        <div className="iread-book__layout">
+          <div className="iread-book__cover">
+            <BookCover book={book} variant="detail" />
+            <BookCoverActions book={book} buttonSize={buttonSize}
+              documentReady={isDocumentBook && documentPreview.isSuccess}
+              onManageOffline={() => {
+                if (tab === "detail") requestAnimationFrame(focusOffline)
+                else {
+                  offlineFocus.current = true
+                  switchTab("detail")
+                }
+              }}
+              onManageShelves={(restoreFocus) => { shelfFocus.current = restoreFocus; setShelfOpen(true) }}
+              indexAction={indexAction} onFeedback={(result) => feedback.report(book, result)} />
+          </div>
+          <TabsContent className="iread-book__info" value="detail" forceMount>
+            {tab === "detail" && header}
 
-          <div className="iread-book__overview">
-            <section className="iread-book__section" aria-labelledby="book-details-description">
-              <h2 id="book-details-description">简介</h2>
-              {book.metadata?.description ? <p className="iread-book__prose">{book.metadata.description}</p> : (
-                <p className="iread-book__muted">暂无简介。可在「更多」中手动编辑。</p>
-              )}
-            </section>
-            <BookReview book={book} onSaved={() => feedback.report(book, { action: "review", message: "已保存个人评价。" })} />
-            <BookActivity book={book} />
-            {book.status === "ready" ? <ReadingCoverageBar key={book.bookId} bookId={book.bookId} epub={reflowableFormat(book.format)} /> : null}
-            <BookCollections bookId={book.bookId} />
-            {renderStatus()}
-          </div>
-          <aside className="iread-book__sidebar" aria-label="图书资料">
-            <BookFilePanel book={book} />
-            <DetailFacts book={book} />
-          </aside>
-          <div className="iread-book__sections">
+            <div className="iread-book__overview">
+              <div className="iread-book__summary">
+                <section className="iread-book__section" aria-labelledby="book-details-description">
+                  <h2 id="book-details-description">简介</h2>
+                  {book.metadata?.description ? <p className="iread-book__prose">{book.metadata.description}</p> : (
+                    <p className="iread-book__muted">暂无简介。可在「更多」中手动编辑。</p>
+                  )}
+                </section>
+                <BookReview book={book} onSaved={() => feedback.report(book, { action: "review", message: "已保存个人评价。" })} />
+              </div>
+              <div className="iread-book__activity">
+                <BookActivity book={book} />
+                {book.status === "ready" ? <ReadingCoverageBar key={book.bookId} bookId={book.bookId} epub={reflowableFormat(book.format)} /> : null}
+              </div>
+              <BookCollections bookId={book.bookId} />
+              {renderStatus()}
+            </div>
+            <aside className="iread-book__sidebar" aria-label="图书资料">
+              <DetailFacts book={book} />
+              <BookFilePanel book={book} />
+            </aside>
+          </TabsContent>
+          <TabsContent className="iread-book__sections" value="log">
+            {header}
             <BookReadingLogPanel bookId={book.bookId} />
+          </TabsContent>
+          <TabsContent className="iread-book__sections" value="entries">
+            {header}
             <BookReadingEntries bookId={book.bookId} bookTitle={book.title} canRead={readingEntry?.kind === "readable"} />
-            <BookRelatedPanel bookId={book.bookId} />
-          </div>
+          </TabsContent>
         </div>
-      </div>
+        {tab === "detail" && <BookRelatedPanel bookId={book.bookId} />}
+      </Tabs>
       <BookActionNotices notices={feedback.notices} dismiss={feedback.dismiss} updateError={bookQuery.isRefetchError ? {
         title: "刷新书籍详情失败",
         error: bookQuery.error,

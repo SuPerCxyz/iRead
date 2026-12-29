@@ -59,8 +59,8 @@ export default defineConfig({
         scope: "/",
         display: "standalone",
         // 启动画布使用默认珠光白，实际页面按本机镜像和系统配色同步。
-        theme_color: "#f8f7f4",
-        background_color: "#f8f7f4",
+        theme_color: "#fcfcfd",
+        background_color: "#fcfcfd",
         icons: [
           {
             src: "/pwa-192x192.png",

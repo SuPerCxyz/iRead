@@ -1,4 +1,4 @@
-import { AlertCircle, BookOpen, CheckCircle2, Link2, Loader2, Upload, XCircle } from "lucide-react"
+import { AlertCircle, BookOpen, CheckCircle2, ChevronDown, Link2, Loader2, Upload, XCircle } from "lucide-react"
 import {
   useRef,
   useState,
@@ -130,7 +130,14 @@ function UploadRow({
             className="iread-upload__item-title"
             title={item.fileName}
           >
-            {item.fileName}
+            {item.fileName.length > 24 ? (
+              <details>
+                <summary aria-label={`完整文件名，${item.fileName}`}>
+                  <span>{item.fileName}</span>
+                  <ChevronDown aria-hidden="true" />
+                </summary>
+              </details>
+            ) : item.fileName}
           </ItemTitle>
         </div>
         <div className="iread-upload__item-info">

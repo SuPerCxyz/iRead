@@ -166,7 +166,7 @@ function cssVariable(name: string): string | null {
  */
 export function readerSurfaceColors(): ReaderSurfaceColors {
   return {
-    background: cssVariable("--background"),
+    background: cssVariable("--iread-reader-page") ?? cssVariable("--background"),
     textColor: cssVariable("--foreground"),
     linkColor: cssVariable("--primary"),
     selectionColor: cssVariable("--iread-theme-selection") ?? cssVariable("--iread-epub-selection"),

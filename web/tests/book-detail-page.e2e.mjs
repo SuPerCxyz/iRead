@@ -35,6 +35,10 @@ try {
   const api = new AuthedApi(setup.request, base)
   const book = await addBook(api, setup.request, "深入理解网络协议与实践 从底层数据包到高性能服务的详细文件名验收")
   const empty = await addBook(api, setup.request, "空状态验收")
+  const shelf = await api.post("/api/v1/collections", { name: "详情关联书架" })
+  assert.equal(shelf.status, 201)
+  const shared = await api.put("/api/v1/collections/" + shelf.payload.data.collectionId + "/books", { add: [book.bookId, empty.bookId] })
+  assert.equal(shared.status, 200)
   const detail = "/books/" + book.bookId
   const path = "/api/v1" + detail
   const log = await api.post("/api/v1/reading/sessions", {
@@ -45,6 +49,16 @@ try {
   assert.equal(log.status, 201)
   const manifest = await api.get(path + "/manifest")
   assert.equal(manifest.status, 200)
+  const spine = manifest.payload.data.formatData.spine[1]
+  const progress = await api.put(path + "/progress", {
+    schemaVersion: 1, fileVersion: manifest.payload.data.fileVersion, baseRevision: "0", clientMutationId: randomUUID(),
+    format: "epub", locatorType: "epub-anchor", progressPercent: 40,
+    locatorPayload: {
+      locatorVersion: 1, spineIndex: 1, resourceId: spine.resourceId, href: spine.href, anchorId: "start",
+      chapterProgress: 0.6, textQuote: null,
+    },
+  })
+  assert.equal(progress.status, 200)
   const findChapter = (items, prefix = []) => {
     for (const [index, item] of items.entries()) {
       const target = [...prefix, index]
@@ -78,10 +92,28 @@ try {
       if (!mobile) await page.route(logPath, failLog)
       await page.goto(detail)
       await page.getByRole("heading", { level: 1, name: book.title, exact: true }).waitFor()
-      assert.equal(await page.getByRole("tablist").count(), 0)
-      for (const title of ["简介", "文件", "离线下载", "阅读日志", "划线与收藏", "相关图书"]) {
+      const tab = name => page.getByRole("tab", { name, exact: true })
+      const verifyTab = async name => {
+        await page.getByRole("tab", { name, selected: true, exact: true }).waitFor()
+        await page.getByRole("tabpanel", { name, exact: true }).waitFor()
+        assert.equal(await page.getByRole("tabpanel").count(), 1)
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+      }
+      assert.deepEqual(await page.getByRole("tab").allInnerTexts(), ["详情", "阅读日志", "划线与收藏"])
+      await verifyTab("详情")
+      for (const title of ["简介", "文件", "离线下载", "相关图书"]) {
         await page.getByRole("heading", { name: title, exact: true }).waitFor()
       }
+      const progressLabel = page.locator(".iread-book__progress > span")
+      if (!mobile) assert.equal(await progressLabel.innerText(), "40%")
+      assert.ok(await progressLabel.evaluate(el => {
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        const bar = el.parentElement.querySelector("[data-slot=progress]").getBoundingClientRect()
+        const bounds = el.getBoundingClientRect()
+        return range.getClientRects().length === 1 && bar.width > 0 && bar.right < bounds.left &&
+          bounds.right <= el.parentElement.getBoundingClientRect().right + 1
+      }), "进度值应显示为一行，且进度条不与文本重叠")
       const files = page.getByRole("region", { name: "文件", exact: true })
       await files.getByText(book.originalFileName, { exact: true }).waitFor()
       await files.getByText("EPUB", { exact: true }).waitFor()
@@ -102,8 +134,26 @@ try {
       assert.ok(geometry.overflow <= 1 && geometry.nameOverflow <= 1)
       assert.ok(mobile ? geometry.fileBelow : geometry.fileOnRight, JSON.stringify(geometry))
 
+      await tab("详情").press("End")
+      await verifyTab("划线与收藏")
+      await page.waitForFunction(() => document.activeElement?.textContent === "划线与收藏")
       const notes = page.getByRole("region", { name: "划线与收藏" })
       await notes.getByText(note, { exact: true }).waitFor()
+      const checkNotes = async () => assert.ok(await notes.evaluate(el => {
+        const card = el.getBoundingClientRect()
+        const heading = document.querySelector(".iread-book__sections[data-state=active] h1").getBoundingClientRect()
+        return card.top > heading.bottom && el.scrollWidth <= el.clientWidth + 1 &&
+          [...el.querySelectorAll("button, a")].every(action => {
+            const rect = action.getBoundingClientRect()
+            return !rect.width || (rect.left >= card.left - 1 && rect.right <= card.right + 1)
+          })
+      }), "划线与收藏应占满标题下方的一列，操作须在卡片内")
+      await checkNotes()
+      await notes.locator("summary").click()
+      await checkNotes()
+      await notes.locator("summary").click()
+      await tab("划线与收藏").press("ArrowLeft")
+      await verifyTab("阅读日志")
       const activity = page.getByRole("region", { name: "阅读日志", exact: true })
       if (!mobile) {
         await activity.getByText("无法读取阅读日志", { exact: true }).waitFor()
@@ -116,6 +166,7 @@ try {
       await more.click()
       await page.getByRole("menuitem", { name: "离线下载", exact: true }).click()
       await page.waitForFunction(() => document.activeElement?.matches("[data-book-offline-heading]"))
+      await verifyTab("详情")
       await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
       await files.getByRole("button", { name: "下载到本机", exact: true }).click()
       await files.getByText(/^已下载到本机 ·/).waitFor({ timeout: 30_000 })
@@ -127,6 +178,8 @@ try {
       await page.getByRole("menuitem", { name: "下载原件", exact: true }).click()
       assert.equal((await originalDownload).suggestedFilename(), book.title + ".epub")
 
+      await tab("划线与收藏").click()
+      await verifyTab("划线与收藏")
       const exportNote = page.waitForEvent("download")
       await notes.getByRole("button", { name: "导出 Markdown", exact: true }).click()
       const markdown = await (await exportNote).createReadStream()
@@ -134,6 +187,8 @@ try {
       for await (const chunk of markdown) chunks.push(chunk)
       assert.ok(Buffer.concat(chunks).toString("utf8").includes(note))
 
+      await tab("划线与收藏").press("Home")
+      await verifyTab("详情")
       if (!mobile) {
         await page.getByRole("button", { name: "编辑评价", exact: true }).click()
         const review = page.getByRole("dialog", { name: "编辑个人评价" })
@@ -142,16 +197,29 @@ try {
       }
       await page.getByText("实际保存的个人评价", { exact: true }).waitFor()
 
+      await tab("划线与收藏").click()
       const openChapter = notes.getByRole("link", { name: "前往章节", exact: true })
       await openChapter.click()
       await page.waitForURL(url => url.pathname === "/read/" + book.bookId && url.searchParams.get("chapter") === String(chapterId))
       await page.locator("[data-reader-engine-ready]").waitFor()
       await page.goBack()
+      await verifyTab("划线与收藏")
       await notes.getByText(note, { exact: true }).waitFor()
-      await page.goto("/books/" + empty.bookId)
+      await tab("详情").click()
+      const related = page.locator(".iread-book__related").getByRole("link", { name: /空状态验收/ })
+      await related.getByText("同书架").waitFor()
+      assert.ok(await related.evaluate(el => el.getBoundingClientRect().top >= document.querySelector(".iread-book__layout").getBoundingClientRect().bottom))
+      await related.click()
+      await page.waitForURL("/books/" + empty.bookId)
+      await page.getByRole("heading", { level: 1, name: empty.title, exact: true }).waitFor()
+      await verifyTab("详情")
+      await tab("阅读日志").click()
+      await verifyTab("阅读日志")
       await page.getByText("暂无阅读会话", { exact: true }).waitFor()
+      await tab("划线与收藏").click()
+      await verifyTab("划线与收藏")
       await page.getByText("暂无划线与收藏。", { exact: true }).waitFor()
-      console.log("PASS 同页详情、文件、日志、标注和返回 " + width + "px")
+      console.log("PASS 页签键盘与详情、文件、日志、标注和返回 " + width + "px")
     } finally {
       await context.close()
     }

@@ -10,7 +10,7 @@ import { pdfFixture, uploadFixture } from "./reader-file-fixtures.mjs"
 const baseURL = process.env.IREAD_THEME_BASE
 assert.ok(baseURL && new URL(baseURL).hostname === "127.0.0.1", "必须指定独立的本地空库")
 const palettes = [
-  ["pearl", "珠光白", "#f8f7f4"], ["mist", "云雾灰", "#f5f6f8"], ["rice", "暖米纸", "#f6f3ec"],
+  ["pearl", "珠光白", "#fcfcfd"], ["mist", "云雾灰", "#f5f6f8"], ["rice", "暖米纸", "#f6f3ec"],
   ["sage", "鼠尾草", "#eff4f0"], ["ink", "远山蓝", "#eff4f9"], ["wisteria", "淡藤紫", "#f4f2f8"],
   ["rose", "烟霞粉", "#f8f1f2"], ["oat", "燕麦棕", "#f5f1ec"], ["celadon", "青瓷", "#edf5f5"],
 ]
@@ -56,6 +56,8 @@ async function inspect(page, id, tone) {
       return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
     }
     return {
+      wash: getComputedStyle(document.body, "::before").backgroundImage,
+      previewWash: getComputedStyle(preview).backgroundImage,
       background: style.getPropertyValue("--background").trim(),
       ratios: [
         ratio("foreground", "background"), ratio("muted-foreground", "background"),
@@ -124,6 +126,7 @@ try {
   assert.equal(initial.value.lightPreset, "pearl")
   const legacy = { ...initial.value, lightPreset: "template", darkPreset: "template" }
   const old = { record: { ...initial, value: legacy }, pending: null, appliedCss: {}, baseRevision: "0" }
+  await verifyBeforeModules(context, old, "pearl", false)
   await verifyBeforeModules(context, old, "pearl", true)
   await verifyBeforeModules(context, { ...old, pending: legacy }, null, false)
   await verifyBeforeModules(context, { ...old, record: { ...old.record, revision: "2" } }, null, true)
@@ -144,6 +147,8 @@ try {
         const result = await inspect(page, id, mode)
         if (mode === "light") assert.equal(result.background, expected)
         assert.equal(result.themeColor, true)
+        assert.equal(result.wash, result.previewWash)
+        assert.equal(result.wash.match(/radial-gradient/g)?.length ?? 0, id === "pearl" && mode === "light" ? 5 : 0)
         assert.deepEqual(result.preview, result.surface, id + mode + accent)
         for (const [index, value] of result.ratios.entries()) {
           assert.ok(value >= 4.5, [id, mode, accent, index, value].join(" "))

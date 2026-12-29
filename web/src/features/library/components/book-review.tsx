@@ -30,8 +30,9 @@ export function BookReview({ book, onSaved }: { book: BookDetail; onSaved: () =>
           {STARS.map((star) => <Star key={star} aria-hidden="true" data-filled={star <= (review.rating ?? 0)} />)}
           <span>{review.rating} / 5 星</span>
         </div>
-      ) : <p className="iread-book__muted">暂无评分</p>}
-      {review.review ? <p className="iread-book__prose">{review.review}</p> : <p className="iread-book__muted">暂无书评</p>}
+      ) : null}
+      {review.review ? <p className="iread-book__prose">{review.review}</p> : null}
+      {review.rating === null && !review.review ? <p className="iread-book__muted">暂无评分和书评</p> : null}
       {editing ? <BookReviewDialog bookId={book.bookId} source={review}
         restoreFocus={() => trigger.current?.focus()} onClose={() => setEditing(false)} onSaved={onSaved} /> : null}
     </section>
