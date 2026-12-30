@@ -4,14 +4,51 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"golang.org/x/net/html"
 )
 
 type Chapter struct{ Title, Text, NextURL string }
 
+// 跳过嵌在广告和导航里的同名容器。按父子顺序缓存判断，避免重复扫描整条祖先链。
+func chapterNodes(doc page) []*html.Node {
+	excluded := make(map[*html.Node]bool)
+	nodes := make([]*html.Node, 0, len(doc.nodes))
+	for _, n := range doc.nodes {
+		if excluded[n.Parent] || chapterDecoration(n) {
+			excluded[n] = true
+			continue
+		}
+		nodes = append(nodes, n)
+	}
+	return nodes
+}
+
+// 页面可能连续展示多章，不能将相邻章节错误关联到当前 URL。
+func chapterCandidate(nodes []*html.Node, names ...string) (*html.Node, bool) {
+	var root, first *html.Node
+	for _, n := range nodes {
+		if len(names) == 0 && n.Data != "article" || len(names) > 0 && !has(n, names...) {
+			continue
+		}
+		if root == nil {
+			root, first = n, n
+			continue
+		}
+		parent := n.Parent
+		for parent != nil && parent != root {
+			parent = parent.Parent
+		}
+		if parent == nil {
+			return nil, true
+		}
+		root = n
+	}
+	return first, first != nil
+}
+
 func chapterNode(doc page, site string) *html.Node {
+	nodes := chapterNodes(doc)
 	siteNames := map[string][]string{
 		"ixdzs8":   {"chapter-content", "page-content", "article-content"},
 		"69shuba":  {"txtnav", "txt-content"},
@@ -21,32 +58,30 @@ func chapterNode(doc page, site string) *html.Node {
 		"qimao":    {"chapter-detail-article"},
 		"zongheng": {"content", "contentbox", "read-content"},
 	}
-	for _, n := range doc.nodes {
-		if has(n, siteNames[site]...) {
-			return n
-		}
-	}
-	for _, n := range doc.nodes {
-		if n.Data == "article" || has(n, "content", "chapter-content", "chapterContent", "articlecontent", "chaptercontent") {
+	for _, names := range [][]string{siteNames[site], {"content", "chapter-content", "chapterContent", "articlecontent", "chaptercontent"}, nil} {
+		if n, matched := chapterCandidate(nodes, names...); matched {
 			return n
 		}
 	}
 	// 有些飘天页面的正文直接位于表格单元格或 body。只接受有明确
 	// 标题、连续换行和章节导航的文本块，不把整页导航作为正文。
 	if site == "piaotia" {
-		return legacyChapter(doc)
+		return legacyChapter(doc, nodes)
 	}
 	return nil
 }
 
-func legacyChapter(doc page) *html.Node {
+func legacyChapter(doc page, nodes []*html.Node) *html.Node {
 	parents := map[*html.Node]int{}
 	var best *html.Node
 	hasNavigation := false
 	for _, n := range doc.nodes {
 		if n.Data == "a" && (text(n) == "下一章" || text(n) == "上一章" || text(n) == "返回目录") {
 			hasNavigation = true
+			break
 		}
+	}
+	for _, n := range nodes {
 		if n.Data != "br" || n.Parent == nil {
 			continue
 		}
@@ -58,86 +93,28 @@ func legacyChapter(doc page) *html.Node {
 	if !hasNavigation || best == nil || first(doc.field("h1"), doc.field("h2"), doc.field("title")) == "" {
 		return nil
 	}
-	body := &html.Node{Type: html.ElementNode, Data: "div"}
-	for child := best.FirstChild; child != nil; child = child.NextSibling {
-		if child.Type == html.TextNode || child.Type == html.ElementNode && child.Data == "br" {
-			body.AppendChild(&html.Node{Type: child.Type, Data: child.Data})
+	// 仅保留正文所在节点的直接文本和行内标记，不把相邻导航框加入正文。
+	body := &html.Node{Type: html.ElementNode, Data: "div", Parent: best}
+	for child := best.FirstChild; child != nil; {
+		next := child.NextSibling
+		if child.Type == html.TextNode || legacyInline(child) {
+			best.RemoveChild(child)
+			body.AppendChild(child)
 		}
+		child = next
 	}
 	return body
 }
 
-var noise = regexp.MustCompile(`^(?:上一页|下一页|上一章|下一章|返回目录|章节目录|加入书签|投推荐票|本章完|更多精彩内容|请收藏本站.*|请记住本站.*|手机用户请浏览.*|天才一秒记住本站.*|本章未完.*下一页.*|\(本章完\)|（本章完）)$`)
-
-func paragraphs(root *html.Node, title string) (string, error) {
-	var line, body strings.Builder
-	var problem error
-	flush := func() {
-		s := strings.Join(strings.Fields(line.String()), " ")
-		line.Reset()
-		if s == "" || noise.MatchString(s) || (s == title && body.Len() == 0) {
-			return
-		}
-		if (len(s) < 160 || body.Len() == 0) && (denied.MatchString(s) || verify.MatchString(s)) {
-			if verify.MatchString(s) {
-				problem = ErrVerification
-			} else {
-				problem = ErrRestricted
-			}
-			return
-		}
-		if body.Len() > 0 {
-			body.WriteByte('\n')
-		}
-		body.WriteString(s)
+func legacyInline(n *html.Node) bool {
+	if n.Type != html.ElementNode {
+		return false
 	}
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		if problem != nil {
-			return
-		}
-		if n.Type == html.TextNode {
-			if body.Len()+line.Len()+len(n.Data) > maxText {
-				problem = ErrInvalid
-				return
-			}
-			line.WriteString(n.Data)
-			return
-		}
-		if n.Type != html.ElementNode || hidden(n) || has(n, "chapter-tips", "chapter-info", "author", "txtinfo", "read-page", "bottem", "bottom", "page-link", "navigation", "prev", "next", "adsbox", "bookname", "chapter-title", "chapter-bar") {
-			return
-		}
-		block := false
-		switch n.Data {
-		case "nav", "header", "h1", "h2", "h3", "h4", "h5", "h6", "img", "figure", "figcaption", "audio", "video":
-			return
-		case "a":
-			if noise.MatchString(text(n)) {
-				return
-			}
-		case "br":
-			flush()
-			return
-		case "div", "section", "p", "article", "li", "blockquote", "tr", "hr":
-			block = true
-			flush()
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
-		}
-		if block {
-			flush()
-		}
+	switch n.Data {
+	case "br", "hr", "b", "i", "u", "em", "strong", "span", "font", "ruby", "sup", "sub", "small":
+		return true
 	}
-	walk(root)
-	flush()
-	if problem != nil {
-		return "", problem
-	}
-	if corrupt(body.String()) {
-		return "", ErrEncoding
-	}
-	return body.String(), nil
+	return false
 }
 
 var partPattern = regexp.MustCompile(`^(.*?)(?:_([0-9]{1,3}))?(\.html?)$`)
@@ -187,11 +164,16 @@ func ParseChapter(site, baseURL string, body []byte, contentType string) (Chapte
 	if node == nil {
 		return Chapter{}, doc.problem()
 	}
+	for p := node.Parent; p != nil; p = p.Parent {
+		if restrictedStyle(p) {
+			return Chapter{}, ErrRestricted
+		}
+	}
 	title := first(doc.field("", "muye-reader-title", "chapter-title", "j_chapterName", "txtname"), doc.field("h1"), doc.field("h2"))
 	if corrupt(title) {
 		return Chapter{}, ErrEncoding
 	}
-	value, err := paragraphs(node, title)
+	value, err := paragraphs(node)
 	if err != nil {
 		return Chapter{}, err
 	}

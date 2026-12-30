@@ -34,6 +34,14 @@ func validNovelString(v string, max int) bool {
 	return !strings.ContainsAny(v, "\x00\ufffd") && utf8.RuneCountInString(v) <= max && strings.IndexFunc(v, func(r rune) bool { return unicode.Is(unicode.Co, r) }) < 0
 }
 
+// 原文只统一换行符，保留作者的全角缩进、空格和段间空行。
+func normalizeNovelLines(v string) string {
+	if strings.TrimSpace(v) == "" {
+		return ""
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(v, "\r\n", "\n"), "\r", "\n")
+}
+
 func checkNovelText(v string) error {
 	if len(v) > 1<<20 || strings.TrimSpace(v) == "" {
 		return errNovelIncomplete
@@ -61,8 +69,7 @@ func parseManual(site, canonical string, m *manualNovel) (store.NovelCatalog, er
 		}
 	}
 	for _, item := range m.Chapters {
-		text := strings.TrimSpace(item.Text)
-
+		text := normalizeNovelLines(item.Text)
 		if text != "" {
 			if err := checkNovelText(text); err != nil {
 				return c, err

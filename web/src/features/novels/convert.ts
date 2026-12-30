@@ -1,6 +1,6 @@
-import type { ConverterFunction } from "opencc-js/core"
+import type { Trie } from "opencc-js/core"
 
-const tables = new Map<string, Promise<ConverterFunction>>()
+const tables = new Map<string, Promise<Trie>>()
 const files = {
   cn: () => import("./opencc-simplified"),
   t: () => import("./opencc-traditional"),

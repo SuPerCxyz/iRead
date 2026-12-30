@@ -218,7 +218,7 @@ func (s *Server) novelChapter(w http.ResponseWriter, r *http.Request) {
 	var text string
 	switch {
 	case input.Text != nil:
-		text = strings.TrimSpace(*input.Text)
+		text = normalizeNovelLines(*input.Text)
 		err = checkNovelText(text)
 	case entry.Cached:
 		s.writeData(w, 200, entry)

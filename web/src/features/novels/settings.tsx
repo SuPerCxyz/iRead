@@ -1,17 +1,26 @@
 import { Button } from "@/components/ui/button"
 import { useInstalledPwa } from "@/pwa/install-mode"
+import { Switch } from "@/components/ui/switch"
 import { Badge } from "@/components/ui/badge"
 import { ReaderSlider } from "@/features/reader/shell/reader-slider"
 import { formatSettingValue, readSettingValue } from "@/features/reader/shell/settings-model"
 import { fields } from "./layout"
 import type { Preferences } from "./model"
 
-export function NovelSettings({ draft, global, values, set, save, busy, allowSave }: {
+export function NovelSettings({ draft, global, values, set, save, busy, allowSave, clean, setClean }: {
+  clean: boolean; setClean: (clean: boolean) => void
   draft: Preferences["value"]; values: Record<string, string | number>; global?: Record<string, unknown>
   set: (next: Preferences["value"]) => void; save: () => void; busy: boolean; allowSave: boolean
 }) {
   const installed = useInstalledPwa()
   return <fieldset className="iread-novel-options" disabled={busy}>
+    <div className="iread-reader-settings__field">
+      <div className="iread-reader-settings__field-head">
+        <label htmlFor="novel-clean" data-slot="field-label">智能净化</label>
+        <Switch id="novel-clean" checked={clean} onCheckedChange={setClean} aria-describedby="novel-clean-help" />
+      </div>
+      <p id="novel-clean-help">仅本机当前账号的这本书。关闭可查看原文分段与空格，文本替换和简繁转换仍生效。</p>
+    </div>
     {fields.map(field => {
       const value = values[field.key]
       const change = (v: string | number) => set({ ...draft, reflow: { ...draft.reflow, [field.key]: v } })

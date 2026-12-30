@@ -9822,6 +9822,9 @@ html:not(.dark)[data-palette="pearl"] body:has(.iread-reader-shell, .iread-docum
   color: var(--iread-active-text); background: var(--accent);
 }
 .iread-novel-drawer { overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
+.iread-novel-paste { display: grid; gap: .75rem; padding-block: .75rem; overflow-wrap: anywhere; }
+.iread-novel-paste :is(p,a) { font-size: .875rem; }
+.iread-novel-paste textarea { min-width: 0; width: 100%; }
 .iread-novel-options label { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .iread-novel-options select { flex: 1; }
 .iread-novel-reader {
@@ -9869,6 +9872,7 @@ html:not(.dark)[data-palette="pearl"] body:has(.iread-reader-shell, .iread-docum
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior-y: contain;
+  overflow-anchor: none;
   color: var(--iread-novel-fg, var(--foreground));
   font-size: var(--novel-size, 16px);
   font-weight: var(--novel-weight, 400);
@@ -9878,9 +9882,15 @@ html:not(.dark)[data-palette="pearl"] body:has(.iread-reader-shell, .iread-docum
   padding-block: var(--novel-y, 4dvh);
 }
 .iread-novel-reader__body > div { margin-inline: auto; max-width: var(--novel-width, 74ch); padding-block-end: 70px; }
-.iread-novel-reader__body h1 { font-size: 1.55em; font-weight: 650; margin-block: 1em; }
+.iread-novel-reader__body h1 {
+  font-size: 1.4em; font-weight: 650; line-height: 1.4; margin-block: 1em 1.25em; text-wrap: balance;
+}
 .iread-novel-reader__body p { margin: 0 0 var(--novel-space, 0); text-indent: var(--novel-indent, 0); white-space: pre-wrap; }
 .iread-novel-reader__body[data-align="justify"] p { text-align: justify; }
+.iread-novel-reader__body p:empty { min-height: .75em; }
+.iread-novel-reader__body p[data-indented] { text-indent: 0; }
+.iread-novel-reader__body p[data-break] { text-align: center; text-indent: 0; margin-block: 1em; }
+.iread-novel-reader__body[data-font="system-sans"] { font-family: ui-sans-serif, system-ui, sans-serif; }
 .iread-novel-reader__body[data-font="serif"] { font-family: ui-serif, "Songti SC", serif; }
 .iread-novel-reader__body[data-font="chinese-system"] { font-family: "PingFang SC","Microsoft YaHei", sans-serif; }
 .iread-novel-reader__body mark { background: #ffea9b; color: #252525; }
@@ -9894,6 +9904,7 @@ html:not(.dark)[data-palette="pearl"] body:has(.iread-reader-shell, .iread-docum
 .iread-novel-reader[data-theme="gray"] { --iread-novel-bg: #333; --iread-novel-fg: #eee; }
 .iread-novel-reader[data-theme="paper"] { --iread-novel-bg: #f5efdb; --iread-novel-fg: #322c25; }
 .iread-novel-reader[data-theme="midnight"] { --iread-novel-bg: #14202e; --iread-novel-fg: #dce3ed; }
+.iread-novel-reader[data-mobile="true"] > header:not([hidden]) { gap: .125rem; }
 @media (width < 900px) {
   .iread-novel-layout, .iread-novel-overview { grid-template-columns: minmax(0, 1fr); }
   .iread-novels :is(input,textarea,select) { font-size: 1rem; }

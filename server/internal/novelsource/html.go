@@ -111,7 +111,7 @@ func hidden(n *html.Node) bool {
 		case "hidden", "inert":
 			return true
 		case "aria-hidden":
-			if a.Val == "true" {
+			if strings.EqualFold(strings.TrimSpace(a.Val), "true") {
 				return true
 			}
 		case "style":

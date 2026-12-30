@@ -388,3 +388,44 @@ func TestNovelSeparateDirectorySupplement(t *testing.T) {
 		t.Fatal("supplement created a duplicate")
 	}
 }
+
+func TestNovelSourceTextCacheAndManualLines(t *testing.T) {
+	e := newAuthenticatedTestEnv(t)
+	first := `<p>旧版已保存。</p>`
+	calls := 0
+	e.server.novelNet.client = &http.Client{Transport: novelTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		switch r.URL.String() {
+		case novelFixture:
+			return novelResponse(200, `<h1>潮声</h1><div class="chapter"><a href="p1.html">灯塔</a></div>`), nil
+		case novelFixture + "p1.html":
+			return novelResponse(200, `<div class="page-content">`+first+`</div><a href="p1_2.html">下一页</a>`), nil
+		case novelFixture + "p1_2.html":
+			return novelResponse(200, `<div class="page-content">“你好。”<hr>“你好。”</div>`), nil
+		default:
+			t.Fatal("unexpected fetch")
+			return nil, nil
+		}
+	})}
+	n := novelCall[store.Novel](t, e, "POST", "", map[string]any{"url": novelFixture}, 200)
+	path := "/" + n.ID
+	chapter := path + "/chapters/" + novelChapters(t, e, path, n.SourceID)[0].ID
+	read := func() store.NovelEntry {
+		return novelCall[store.NovelEntry](t, e, "POST", chapter, map[string]any{}, 200)
+	}
+	before := read()
+	first = `<p>　　秋  雨。</p><div class="ad-box">广告</div><div>“天晴了！”<br><br>“真的。”</div>`
+	if copy := read(); copy.Hash != before.Hash || calls != 3 {
+		t.Fatal("cache was changed on read")
+	}
+	novelCall[any](t, e, "DELETE", path+"/cache", nil, 200)
+	if current := read(); current.Hash == before.Hash || current.Text != "　　秋  雨。\n“天晴了！”\n\n“真的。”\n“你好。”\n***\n“你好。”" || calls != 5 {
+		t.Fatal("chapter structure", current.Text, calls)
+	}
+	manual := "　　潮声。\r\n\r\n“听。”\r星空。  "
+	saved := novelCall[store.NovelEntry](t, e, "POST", chapter, map[string]any{"text": manual}, 200)
+	novelCall[any](t, e, "DELETE", path+"/cache", nil, 200)
+	if current := read(); current.Hash != saved.Hash || current.Text != "　　潮声。\n\n“听。”\n星空。  " || calls != 5 {
+		t.Fatal("manual chapter changed", current.Text, calls)
+	}
+}

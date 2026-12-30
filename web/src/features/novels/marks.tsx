@@ -27,7 +27,7 @@ export function Marks({ id, items, quote, position, open, saved, setDirty }: {
       const input = editing ?? position
       await apiPut(marksUrl(id), {
         id: editing?.id, chapterId: input.chapterId, offset: input.offset, kind: action,
-        quote: editing?.quote ?? quote, color, note, baseRevision: editing?.revision ?? 0,
+        quote: editing?.quote ?? (action === "bookmark" ? position.anchor : quote), color, note, baseRevision: editing?.revision ?? 0,
       })
     },
     onSuccess: () => { select(null); saved() },
@@ -58,7 +58,7 @@ export function Marks({ id, items, quote, position, open, saved, setDirty }: {
       <strong>{{ bookmark: "书签", note: "笔记", highlight: "划线" }[item.kind]} · 章内 {Math.round(item.offset * 100)}%</strong>
       <p>{item.quote}</p><p>{item.note}</p>
       <div className="iread-novel-row">
-        <Button size="sm" variant="outline" onClick={() => open({ ...item, anchor: "" })}>定位</Button>
+        <Button size="sm" variant="outline" onClick={() => open({ ...item, anchor: Array.from(item.quote).slice(0, 160).join("") })}>定位</Button>
         <Button size="sm" variant="ghost" onClick={() => { if (note === (editing?.note ?? "") || confirm("放弃未保存的笔记？")) select(item) }}>编辑</Button>
         <Button size="sm" variant="ghost" disabled={task.isPending} onClick={() => {
           if (confirm("删除这条记录？")) task.mutate(item)

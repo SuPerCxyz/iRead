@@ -35,6 +35,118 @@ async function toolbar(page, name) {
   await page.getByRole(name === "返回小说详情" ? "link" : "button", { name, exact: true }).click()
 }
 
+async function verifyOriginal(page, name, url) {
+  const trigger = page.getByRole("link", { name, exact: true })
+  assert.equal(await trigger.getAttribute("href"), url)
+  assert.equal(await trigger.getAttribute("rel"), "noreferrer")
+  const [popup] = await Promise.all([page.waitForEvent("popup"), trigger.click()])
+  await popup.getByText("隔离原站").waitFor()
+  assert.equal(popup.url(), url)
+  await popup.close()
+  await page.bringToFront()
+}
+
+async function verifyClip(state, read, json) {
+  const page = await newDevice(state, true)
+  await page.context().route(url => url.origin !== base.origin, route =>
+    route.fulfill({ contentType: "text/plain; charset=utf-8", body: "隔离原站" }))
+  const chapter = json.chapters[0]
+  const second = { title: "第二章 归途", url: sample.url + "p2.html" }
+  await page.goto("/novels")
+  await importFile(page, { ...sample, chapters: [{ title: chapter.title, url: chapter.url }, second] })
+  const path = new URL(page.url()).pathname
+  const api = "/api/v1" + path
+  await verifyOriginal(page, "打开原站 " + chapter.title, chapter.url)
+  await button(page, "添加书源").click()
+  await button(page, "导入文件").click()
+  await page.getByLabel("小说 JSON 文件").setInputFiles({
+    name: "iread-novel.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(json)),
+  })
+  await button(page, "预览").click()
+  await button(page, "确认添加").click()
+  await page.locator(".iread-novel-directory li").filter({ hasText: chapter.title }).getByText("已保存").waitFor()
+  const book = await read(api)
+  assert.equal(book.sources.length, 1)
+  assert.equal(book.sources[0].count, 2)
+  const list = (await read(api + "/sources/" + book.sourceId + "/chapters")).items
+  const stored = (await read(api + "/chapters/" + list[0].id)).text
+  assert.equal(stored, chapter.text)
+  await button(page, chapter.title).click()
+  const article = page.locator(body)
+  await article.locator("[data-break]").waitFor()
+  assert.equal(await article.locator("p:empty").count(), 1)
+  assert.equal(await article.locator("[data-break]").evaluate(n => getComputedStyle(n).textAlign), "center")
+  await verifyOriginal(page, "打开本章原站", chapter.url)
+  await toolbar(page, "下一章")
+  await button(page, "补录此章").click()
+  const raw = "第二章 归途\n　　树下，海风吹来。\nhttps://example.org\n“回家吧。”\n\n***\n月光落在窗前。"
+  const paste = page.getByLabel("章节正文")
+  await paste.fill(raw)
+  await button(page, "保存正文").click()
+  await article.getByText("树下，海风吹来。", { exact: true }).waitFor()
+  assert.equal(await article.getByText("https://example.org").count(), 0)
+  assert.equal((await read(api + "/chapters/" + list[1].id)).text, raw)
+  const measure = () => article.getByText(/吹/).evaluate(el => {
+    const s = getComputedStyle(el)
+    return [s.fontSize, s.fontFamily, s.marginBottom, s.textIndent]
+  })
+  const before = await measure()
+  assert.ok(Math.abs(parseFloat(before[2]) / parseFloat(before[0]) - .4) < .01, "默认段距")
+  assert.ok(Math.abs(parseFloat(before[3]) / parseFloat(before[0]) - 2) < .01, "默认缩进")
+  await toolbar(page, "阅读设置")
+  const clean = page.getByRole("switch", { name: "智能净化" })
+  assert.equal(await clean.isChecked(), true)
+  await page.locator("#novel-fontFamily").selectOption("serif")
+  for (const key of ["fontSize", "paragraphSpacing", "textIndent"]) {
+    const slider = page.locator("#novel-" + key).getByRole("slider")
+    await slider.press(key === "textIndent" && Number(await slider.getAttribute("aria-valuenow")) > 0 ? "ArrowLeft" : "ArrowRight")
+  }
+  await page.getByLabel("文本替换").fill("海风=>海浪")
+  await page.getByLabel("简繁转换").selectOption("t")
+  await button(page, "保存设置").click()
+  await article.getByText(/樹下，海浪/).waitFor()
+  const after = await measure()
+  assert.ok(after.every((value, i) => value !== before[i]), JSON.stringify({ before, after }))
+  await article.getByText(/樹下，海浪/).evaluate(el => {
+    window.getSelection().selectAllChildren(el)
+    el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }))
+  })
+  await button(page, "划线与笔记").click()
+  await button(page, "划线").click()
+  await page.getByText(/划线 · 章内/).waitFor()
+  assert.equal((await read(api + "/annotations")).items[0].quote, "树下，海风吹来。")
+  await button(page, "关闭面板").click()
+  await toolbar(page, "阅读设置")
+  await clean.click()
+  await button(page, "保存设置").click()
+  await article.getByText("https://example.org").waitFor()
+  await page.reload()
+  await article.getByText("https://example.org").waitFor()
+  await article.locator("mark").filter({ hasText: /樹下，海浪/ }).waitFor()
+  await toolbar(page, "阅读设置")
+  for (const key of ["textIndent", "paragraphSpacing"]) {
+    await page.locator("#novel-" + key).getByRole("slider").press("Home")
+  }
+  await button(page, "保存设置").click()
+  await article.locator("mark").filter({ hasText: /樹下，海浪/ }).waitFor()
+  const reflow = (await read(api + "/preferences")).value.reflow
+  assert.equal(reflow.paragraphSpacing, 0)
+  assert.equal(reflow.textIndent, 0)
+  await toolbar(page, "补录本章")
+  await paste.fill(raw + "\n新的船帆。")
+  page.once("dialog", d => d.dismiss())
+  await button(page, "保存正文").click()
+  assert.equal((await read(api + "/chapters/" + list[1].id)).text, raw)
+  page.once("dialog", d => d.accept())
+  await button(page, "保存正文").click()
+  await article.getByText(/新的船帆/).waitFor()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true)
+  await toolbar(page, "返回小说详情")
+  await removeBook(page)
+  await page.close()
+  console.log("PASS 原站直达、同书合并、手机补录、样式与净化开关、转换后的原文划线")
+}
+
 async function removeBook(page) {
   page.once("dialog", dialog => dialog.accept())
   await button(page, "删除小说").click()
@@ -140,15 +252,59 @@ try {
     assert.equal(status, 200)
     return payload.data
   }
+  const file = process.env.IREAD_NOVEL_CLIP
+  const clip = file ? JSON.parse(readFileSync(file, "utf8")) : {
+    ...sample, url: sample.chapters[0].url, chapters: [{ ...sample.chapters[0], text: "夜色。\n\n***\n天明。" }],
+  }
+  await verifyClip(state, read, clip)
   await page.goto("/novels")
   const json = process.env.IREAD_NOVEL_SAMPLE ? JSON.parse(readFileSync(process.env.IREAD_NOVEL_SAMPLE, "utf8")) : sample
   await importFile(page, json)
   await button(page, "补录 晨曦").click()
-  await page.getByLabel("章节正文").fill(text)
-  await button(page, "保存正文").click()
+  const draft = page.getByLabel("章节正文")
+  const cancel = button(page, "取消补录 晨曦")
+  await draft.fill(text)
+  assert.ok(await page.getByLabel("搜索章节").isDisabled() && await button(page, "倒序").isDisabled())
+  page.once("dialog", d => d.dismiss())
+  await cancel.click()
+  assert.equal(await draft.inputValue(), text)
+  page.once("dialog", d => d.accept())
+  await cancel.click()
+  await draft.waitFor({ state: "detached" })
+  await button(page, "补录 晨曦").click()
+  await draft.fill(text)
+  const pathMask = "**/novels/*/chapters/*"
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  await page.route(pathMask, async route => { await hold; await route.continue() })
+  try {
+    await button(page, "保存正文").click()
+    await button(page, "保存中…").waitFor()
+    assert.ok(await cancel.isDisabled() && !await draft.isEditable())
+  } finally {
+    release()
+  }
+  await page.unroute(pathMask)
   await page.getByText("已保存章节正文。").waitFor()
   await button(page, "晨曦").click()
   await page.locator(body + " [data-line]").first().waitFor()
+  const settingsPath = "/api/v1/settings/reader"
+  const previous = await read(settingsPath)
+  const zero = await api.put(settingsPath, { schemaVersion: 1, baseRevision: previous.revision ?? "0",
+    value: { ...previous.value, reflow: { ...previous.value?.reflow, paragraphSpacing: 0, textIndent: 0 } } })
+  assert.equal(zero.status, 200)
+  try {
+    await page.reload()
+    await page.locator(body + '[data-space="0"][data-indent="0"] [data-line]').first().waitFor()
+    assert.deepEqual(await page.locator(body + " [data-line]").first().evaluate(el => {
+      const css = getComputedStyle(el)
+      return [css.textIndent, css.marginBottom]
+    }), ["0px", "0px"])
+  } finally {
+    const restore = await api.put(settingsPath, { schemaVersion: 1,
+      baseRevision: zero.payload.data.revision, value: previous.value ?? {} })
+    assert.equal(restore.status, 200)
+  }
   await toolbar(page, "返回小说详情")
   await removeBook(page)
   console.log("PASS 扩展格式预览、补录、读取和删除")
@@ -195,10 +351,21 @@ try {
   await phone.goto(path)
   await phone.getByRole("link", { name: "继续阅读" }).click()
   await phone.locator(body + " h1").getByText("潮汐来信 第2章").waitFor()
-  await phone.waitForFunction(selector => {
+  // 改变屏幕宽度后，同一段原文的滚动比例可能变化。检查首屏锚点及转换效果。
+  const chapterStart = before.anchor.match(/^第\d+棵/)[0]
+  const atAnchor = () => phone.waitForFunction(({ selector, chapterStart }) => {
     const el = document.querySelector(selector)
-    return Math.abs(el.scrollTop / (el.scrollHeight - el.clientHeight) - .43) < .02
-  }, body)
+    const line = [...el.querySelectorAll("[data-line]")].find(row => row.textContent.startsWith(chapterStart + "樹"))
+    if (!line || !line.textContent.includes("海浪")) return false
+    const y = line.getBoundingClientRect().top - el.getBoundingClientRect().top
+    return el.scrollTop > 0 && y >= 0 && y < 180
+  }, { selector: body, chapterStart })
+  const appliedStyle = () => phone.locator(body + " [data-line]").first().evaluate(el => {
+    const css = getComputedStyle(el)
+    return [css.fontFamily, css.fontSize, css.textIndent, css.lineHeight, css.marginBottom]
+  })
+  await atAnchor()
+  const firstStyle = await appliedStyle()
   await toolbar(phone, "返回小说详情")
   const switchTo = name => button(phone.locator(".iread-novel-source").filter({ hasText: name }), "切换书源").click()
   const other = (await list(alternate))[1]
@@ -212,7 +379,8 @@ try {
   await button(phone, "重试").click()
   await phone.locator(body + " h1").getByText("潮汐来信 第2章").waitFor()
   assert.equal((await current()).sourceId, alternate.id)
-  await phone.waitForFunction(selector => document.querySelector(selector).scrollTop > 0, body)
+  await atAnchor()
+  assert.deepEqual(await appliedStyle(), firstStyle)
   console.log("PASS 跨设备、503 保留原位、重试自动切源与正文定位")
   await offline(phone, api, url, current, .61, true)
   await offline(phone, api, url, current, .79, false)

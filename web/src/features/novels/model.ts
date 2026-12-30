@@ -79,7 +79,7 @@ export function findAnchor(text: string, anchor: string) {
   return index < 0 || text.lastIndexOf(anchor) !== index ? null : index
 }
 
-export function applyRules(text: string, rules = "") {
+export function applyRules(text: string, rules = "", onReplace?: (from: string, to: string, result: string) => void) {
   const lines = rules.split(/\r?\n/).filter(line => line.trim())
   if (lines.length > 32) throw Error("最多可添加 32 条替换规则。")
   for (const line of lines) {
@@ -95,7 +95,9 @@ export function applyRules(text: string, rules = "") {
         if (length > 2_000_000) throw Error("替换后正文过长，请调整规则。")
       }
     }
+    if (find === replacement || !text.includes(find)) continue
     text = text.split(find).join(replacement)
+    onReplace?.(find, replacement, text)
   }
   return text
 }

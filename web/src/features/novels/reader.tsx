@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowLeft, Bookmark, ChevronLeft, ChevronRight, ListTree, SlidersHorizontal } from "lucide-react"
+import { ArrowLeft, Bookmark, ChevronLeft, ChevronRight, ExternalLink, ClipboardPenLine, ListTree, SlidersHorizontal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useMobileReader, useMobileTools } from "@/features/reader/shell/use-mobile-tools"
 import { useReaderFullscreen } from "@/features/reader/shell/use-reader-fullscreen"
@@ -10,7 +10,11 @@ import { fetchReaderGlobalSettings } from "@/features/reader/shell/reader-api"
 import { readerQueryKeys } from "@/features/reader/shell/query-keys"
 import { useInstalledPwa } from "@/pwa/install-mode"
 import { getMarks, key, loadChapter, message, tocOptions, useNovel } from "./api"
-import { applyRules, findAnchor, linkOf, names, originalLink, type Chapter, type Novel, type Preferences } from "./model"
+import { findAnchor, type Entry, linkOf, names, originalLink, type Chapter, type Novel, type Preferences } from "./model"
+import { useAuth } from "@/features/auth/context"
+import { ChapterPaste } from "./chapter-paste"
+import { alignAnchor, readingAnchor, selectedQuote } from "./reading-position"
+import { projectText } from "./projection"
 import { converter } from "./convert"
 import { useDraftProtection } from "@/features/settings/use-draft-protection"
 import { ChapterLines } from "./chapter-lines"
@@ -21,13 +25,13 @@ import { Sources, type Target } from "./sources"
 import { layoutValues } from "./layout"
 import { NovelSettings } from "./settings"
 
-type Panel = "toc" | "settings" | "marks"
+type Panel = "paste" | "toc" | "settings" | "marks"
 interface View { chapter: Chapter; position: Target }
 
 export default function NovelReader() {
   const { id = "" } = useParams()
   const query = useNovel(id)
-  if (query.data && query.isFetchedAfterMount) return <Reader book={query.data} />
+  if (query.data && query.isFetchedAfterMount) return <Reader key={id} book={query.data} />
   return <main className="iread-novels iread-page">
     <Link to={"/novels/" + id}>返回详情</Link>
     {query.isError ? <p role="alert">{message(query.error)} <Button onClick={() => void query.refetch()}>重试</Button></p>
@@ -38,6 +42,16 @@ export default function NovelReader() {
 function Reader({ book }: { book: Novel }) {
   const id = book.id
   const client = useQueryClient()
+  const { devNoAuth } = useAuth()
+  // 一个实例一个管理员。OIDC 与密码共用此身份，开发免登录单独隔离。
+  const localKey = "iread.novel-clean.v1." + (devNoAuth ? "development." : "owner.") + id
+  const [clean, setClean] = useState(() => {
+    try { return localStorage.getItem(localKey) !== "off" } catch { return true }
+  })
+  const [local, setLocal] = useState<boolean | null>(null)
+  const [savingChapter, setSavingChapter] = useState(false)
+  const [paste, setPaste] = useState<{ entry: Entry; source: string } | null>(null)
+  const cleanup = local ?? clean
   const [search] = useSearchParams()
   const { state } = useLocation()
   const navigate = useNavigate()
@@ -50,7 +64,7 @@ function Reader({ book }: { book: Novel }) {
   const [notice, setNotice] = useState<string | null>(null)
   const [draft, setDraft] = useState<Preferences | null>(null)
   const [dirtyNote, setDirtyNote] = useState(false)
-  useDraftProtection(!!draft || dirtyNote)
+  useDraftProtection(!!draft || local !== null || dirtyNote)
   const [offset, setOffset] = useState(0)
   const restore = useRef<HTMLElement | null>(null)
   const stage = useRef<HTMLElement | null>(null)
@@ -64,14 +78,16 @@ function Reader({ book }: { book: Novel }) {
   const page = toc.data?.findIndex(c => c.id === entry?.id) ?? -1
   const settings = draft?.value ?? prefs.query.data?.value ?? {}
   const values = layoutValues(settings, global.data?.value, installed && mobile)
+  const sourceTitle = book.sources.find(s => s.id === view?.position.sourceId)?.title ?? ""
   const text = useQuery({
-    queryKey: [...key(id), "text", entry?.id, entry?.hash, settings.replacements, settings.conversion], enabled: !!entry,
+    queryKey: [...key(id), "text", entry?.id, entry?.hash, entry?.title, book.title, sourceTitle, cleanup, settings.replacements, settings.conversion], enabled: !!entry,
     gcTime: 0, staleTime: Infinity, retry: false, networkMode: "always",
     queryFn: async () => {
-      const replaced = applyRules(entry?.text ?? "", settings.replacements)
-      return settings.conversion === "cn" || settings.conversion === "t" ? (await converter(settings.conversion))(replaced) : replaced
+      const trie = settings.conversion === "cn" || settings.conversion === "t" ? await converter(settings.conversion) : undefined
+      return projectText(entry?.text ?? "", [entry?.title ?? "", book.title, sourceTitle], cleanup, settings.replacements, trie)
     },
   })
+  const projected = useMemo(() => text.data ?? (entry ? { raw: entry.text, text: entry.text } : null), [text.data, entry])
   const loading = useRef<AbortController | null>(null)
   useEffect(() => () => loading.current?.abort(), [])
   const opening = useMutation({
@@ -140,10 +156,27 @@ function Reader({ book }: { book: Novel }) {
     restore.current = button
     setVisible(true); setPanel(type)
   }
+  const savedSettings = () => {
+    if (local !== null) {
+      try {
+        if (local) localStorage.removeItem(localKey)
+        else localStorage.setItem(localKey, "off")
+      } catch { setNotice("无法写入本机偏好，本次阅读仍会应用。") }
+      setClean(local)
+    }
+    setDraft(null); setLocal(null); setPanel(null)
+  }
+  const updated = (chapter: Chapter) => {
+    if (entry?.id === chapter.id) {
+      setView(prev => prev && { ...prev, chapter })
+      setQuote("")
+    }
+  }
   const close = () => {
-    if ((draft || dirtyNote) && !confirm("放弃未保存的内容？")) return
+    if (savingChapter || prefs.save.isPending) return
+    if ((draft || local !== null || dirtyNote) && !confirm("放弃未保存的内容？")) return
     setDirtyNote(false)
-    setPanel(null); setDraft(null); setVisible(true)
+    setPanel(null); setDraft(null); setLocal(null); setVisible(true)
   }
   const jump = (target: Target) => {
     if (dirtyNote && !confirm("放弃未保存的笔记？")) return
@@ -156,30 +189,24 @@ function Reader({ book }: { book: Novel }) {
 
   const { position: readPosition } = sync
   const restoring = useRef<number | null>(null)
-  const raw = useMemo(() => entry?.text.split("\n") ?? [], [entry])
   const layout = JSON.stringify(values)
   useLayoutEffect(() => {
     const el = stage.current
     if (!el || !view || text.isPending) return
     const position = readPosition()
     const saved = position.chapterId === view.chapter.id ? position : view.position
-    const index = saved.offset > 0 ? findAnchor(view.chapter.text, saved.anchor) : null
-    const line = index === null ? null : view.chapter.text.slice(0, index).split("\n").length - 1
-    const paragraph = line === null ? null : el.querySelector<HTMLElement>('[data-line="' + line + '"]')
-    el.scrollTop = paragraph && view.position.automatic
-      ? paragraph.offsetTop : saved.offset * (el.scrollHeight - el.clientHeight)
+    const index = findAnchor(view.chapter.text, saved.anchor)
+    el.scrollTop = saved.offset * (el.scrollHeight - el.clientHeight)
+    if (index !== null && projected) alignAnchor(el, projected, index)
     restoring.current = el.scrollTop
-  }, [view, text.data, text.isPending, layout, readPosition])
+  }, [view, projected, text.isPending, layout, readPosition])
   const scroll = () => {
     const el = stage.current
-    if (!el || !view || busy || sync.conflict || sync.attempt) return
+    if (!el || !view || !projected || text.isPending || busy || sync.conflict || sync.attempt) return
     if (restoring.current === el.scrollTop) return
     restoring.current = null
     const ratio = Math.min(1, Math.max(0, el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight)))
-    const rect = el.getBoundingClientRect()
-    const paragraph = [72, 100, 128, 158, 208].map(y =>
-      document.elementFromPoint(rect.left + rect.width / 2, rect.top + y)?.closest<HTMLElement>("[data-line]")).find(Boolean)
-    const anchor = ratio > 0 && paragraph ? Array.from(raw[Number(paragraph.dataset.line)] ?? "").slice(0, 80).join("").trim() : ""
+    const anchor = ratio > 0 ? readingAnchor(el, projected) : ""
     sync.record({ ...view.position, offset: ratio, anchor })
     setOffset(ratio); hide()
   }
@@ -193,6 +220,8 @@ function Reader({ book }: { book: Novel }) {
     {!toc.data?.length && toc.isSuccess && <p role="alert">暂无章节，请在原站确认或手动导入。</p>}
     {problem && !sync.conflict && <div className="iread-novel-message" role="alert">{problem}
       {failure && failedEntry && <a href={originalLink(failedEntry.url)} target="_blank" rel="noreferrer">打开原站</a>}
+      {opening.isError && failedEntry && opening.variables && !panel && <Button variant="outline" size="sm"
+        onClick={e => { setPaste({ entry: failedEntry, source: opening.variables!.target.sourceId }); openPanel("paste", e.currentTarget) }}>补录此章</Button>}
       {opening.isError && !sync.conflict && opening.variables && <Button size="sm" onClick={() => opening.mutate(opening.variables!)}>重试</Button>}
       {sync.error && <Button size="sm" onClick={() => {
         if (sync.attempt) opening.mutate({ target: sync.attempt, action: sync.conflict ? "local" : undefined })
@@ -223,6 +252,13 @@ function Reader({ book }: { book: Novel }) {
     <header data-reader-toolbar="" hidden={!shown}>
       <Button asChild variant="ghost" size="icon" aria-label="返回小说详情"><Link to={"/novels/" + id}><ArrowLeft /></Link></Button>
       <div><strong>{book.title}</strong><small>{names[book.sources.find(s => s.id === current.sourceId)?.site ?? ""]} · {book.sources.length} 个书源</small></div>
+      {entry && <>
+        <Button asChild variant="ghost" size="icon"><a aria-label="打开本章原站" title="打开本章原站" target="_blank" rel="noreferrer"
+          href={originalLink(entry.url)}><ExternalLink /></a></Button>
+        <Button size="icon" variant="ghost" aria-label="补录本章" title="补录本章" disabled={busy || !!sync.conflict}
+          onClick={e => { setPaste({ entry: { ...entry, cached: true }, source: current.sourceId }); openPanel("paste", e.currentTarget) }}>
+          <ClipboardPenLine /></Button>
+      </>}
       <Button size="icon" variant="ghost" aria-label="阅读导航" onClick={e => openPanel("toc", e.currentTarget)}><ListTree /></Button>
       <Button disabled={!entry} size="icon" variant="ghost" aria-label="书签与标注" onClick={e => openPanel("marks", e.currentTarget)}><Bookmark /></Button>
       <Button size="icon" variant="ghost" aria-label="阅读设置" onClick={e => openPanel("settings", e.currentTarget)}><SlidersHorizontal /></Button>
@@ -239,13 +275,11 @@ function Reader({ book }: { book: Novel }) {
       }}
       onClick={() => { if (mobile && !window.getSelection()?.toString()) setVisible(!visible) }}
       onPointerUp={() => requestAnimationFrame(() => {
-        const selection = window.getSelection()?.toString().trim() || ""
-        if (selection) setQuote(selection.slice(0, 8192))
-        else setQuote("")
+        if (stage.current && projected) setQuote(selectedQuote(stage.current, projected))
       })}>
       <div>
         <h1>{entry?.title || book.title}</h1>
-        {entry && <ChapterLines text={text.data ?? entry.text} id={entry.id} items={marks.data} />}
+        {entry && projected && <ChapterLines view={projected} id={entry.id} items={marks.data} />}
       </div>
     </article>
     {quote && !panel && <Button className="iread-novel-selection" onClick={e => openPanel("marks", e.currentTarget)}>划线与笔记</Button>}
@@ -255,29 +289,35 @@ function Reader({ book }: { book: Novel }) {
       <Button size="sm" variant="ghost" disabled={!next || busy || !!sync.conflict} onClick={() => step(1)}>下一章<ChevronRight /></Button>
     </footer>
     {panel && <ReaderPanelFrame kind={panel === "settings" ? "settings" : "toc"} mobile={mobile} open
-      title={{ toc: "阅读导航", settings: "阅读设置", marks: "书签与标注" }[panel]} restoreFocusRef={restore}
+      title={{ paste: "补录正文", toc: "阅读导航", settings: "阅读设置", marks: "书签与标注" }[panel]} restoreFocusRef={restore}
       onOpenChange={open => { if (!open) close() }} description="本书来源、章节与个人阅读偏好">
       <div className="iread-novels iread-novel-drawer" data-vaul-no-drag="">
-        {ui}
+        {panel !== "paste" && ui}
+        {panel === "paste" && paste && <ChapterPaste saving={setSavingChapter} id={id} entry={paste.entry} source={paste.source} dirty={setDirtyNote}
+          saved={chapter => {
+            updated(chapter)
+            setPanel(null); setNotice("已保存章节正文。")
+            if (opening.isError && failedEntry?.id === chapter.id && opening.variables) opening.mutate(opening.variables)
+          }} />}
         {panel === "toc" && <>
           {full.canFullscreen && <Button size="sm" variant="outline" onClick={() => void full.toggleFullscreen()}>
             {full.fullscreen ? "退出全屏" : full.fullscreenHelp ? "全屏说明" : "进入全屏"}</Button>}
-          <Sources novel={book} progress={sync.position()} busy={busy || !!sync.conflict} open={jump} />
+          <Sources saving={setSavingChapter} dirty={setDirtyNote} updated={updated} novel={book} progress={sync.position()} busy={busy || !!sync.conflict} open={jump} />
         </>}
         {panel === "settings" && <>
           {(prefs.query.isError || prefs.save.isError) && <p role="alert">{message(prefs.query.error ?? prefs.save.error)}
-            <Button onClick={() => { prefs.save.reset(); setDraft(null); void prefs.query.refetch() }}>重新载入</Button></p>}
+            <Button onClick={() => { prefs.save.reset(); setDraft(null); setLocal(null); void prefs.query.refetch() }}>重新载入</Button></p>}
           {text.isError && <p role="alert">{message(text.error)} <Button onClick={() => void text.refetch()}>重试</Button></p>}
-          {prefs.query.data && <NovelSettings draft={settings} global={global.data?.value} values={values}
-            busy={prefs.save.isPending} allowSave={!text.isError && !text.isPending} set={value => setDraft({ revision: draft?.revision ?? prefs.query.data!.revision, value })}
+          {prefs.query.data && <NovelSettings clean={cleanup} setClean={value => setLocal(value === clean ? null : value)} draft={settings} global={global.data?.value} values={values}
+            busy={prefs.save.isPending} allowSave={!text.isError && (!entry || !text.isPending)} set={value => setDraft({ revision: draft?.revision ?? prefs.query.data!.revision, value })}
             save={() => {
-              if (draft) prefs.save.mutate(draft, { onSuccess: () => { setDraft(null); setPanel(null) } })
-              else close()
+              if (draft) prefs.save.mutate(draft, { onSuccess: savedSettings })
+              else savedSettings()
             }} />}
         </>}
         {panel === "marks" && entry && <>
           {marks.isError && <p role="alert">{message(marks.error)}</p>}
-          <Marks setDirty={setDirtyNote} id={id} position={{ ...current, offset }} quote={quote} items={marks.data ?? []} open={jump}
+          <Marks setDirty={setDirtyNote} id={id} position={{ ...sync.position(), offset }} quote={quote} items={marks.data ?? []} open={jump}
             saved={() => { setQuote(""); window.getSelection()?.removeAllRanges() }} />
         </>}
       </div>

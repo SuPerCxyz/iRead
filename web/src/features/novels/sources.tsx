@@ -7,10 +7,13 @@ import { key, message, refreshSource, remove, shelfKey, tocOptions, urlOf } from
 import { Directory } from "./directory"
 import { readPending } from "./progress"
 import { ImportForm } from "./import-form"
-import { matchingEntry, originalLink, names, type Novel, type Source, type Position } from "./model"
+import { matchingEntry, originalLink, names, type Chapter, type Novel, type Source, type Position } from "./model"
 
 export interface Target extends Position { automatic?: boolean }
-export function Sources({ novel, open, busy, progress }: {
+export function Sources({ novel, open, busy, progress, updated, dirty, saving }: {
+  saving?: (value: boolean) => void
+  dirty?: (value: boolean) => void
+  updated?: (chapter: Chapter) => void
   novel: Novel; open: (target: Target) => void; busy: boolean; progress: Position
 }) {
   const client = useQueryClient()
@@ -46,7 +49,8 @@ export function Sources({ novel, open, busy, progress }: {
       await Promise.all([client.invalidateQueries({ queryKey: key(novel.id) }), client.invalidateQueries({ queryKey: shelfKey })])
     },
   })
-  const locked = busy || task.isPending
+  const [editing, setEditing] = useState(false)
+  const locked = busy || task.isPending || editing
   return <>
     <section id="sources" className="iread-novel-sources">
       <div className="iread-novel-row">
@@ -84,7 +88,7 @@ export function Sources({ novel, open, busy, progress }: {
       {task.isError && <p role="alert">{message(task.error)}</p>}
       {hint && <p role="status">{hint}</p>}
     </section>
-    {source && <Directory id={novel.id} key={source.id} source={source.id} busy={locked}
+    {source && <Directory savingChanged={saving} editingChanged={setEditing} dirty={dirty} updated={updated} id={novel.id} key={source.id} source={source.id} busy={busy || task.isPending || adding}
       start={start?.id === source.id ? state?.start : undefined}
       current={another ? undefined : progress.chapterId} targetTitle={another ? currentTitle ?? "尚未开始" : undefined}
       onOpen={entry => open({ sourceId: source.id, chapterId: entry.id, offset: 0, anchor: "" })} />}

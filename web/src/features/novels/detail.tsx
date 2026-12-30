@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { BookOpen } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { useDraftProtection } from "@/features/settings/use-draft-protection"
 import { Switch } from "@/components/ui/switch"
 import { key, message, remove, shelfKey, urlOf, useNovel } from "./api"
 import { active, linkOf, names, type Novel } from "./model"
@@ -28,6 +29,8 @@ function Detail({ novel }: { novel: Novel }) {
   const navigate = useNavigate()
   const client = useQueryClient()
   const [notice, setNotice] = useState("")
+  const [pasting, setPasting] = useState(false)
+  useDraftProtection(pasting)
   const action = useMutation({
     mutationFn: async (purge: boolean) => {
       await remove(urlOf(novel.id) + (purge ? "/cache" : ""))
@@ -54,7 +57,7 @@ function Detail({ novel }: { novel: Novel }) {
       </div>
     </section>
     <div className="iread-novel-layout">
-      <Sources key={state?.sourceUrl ?? novel.id} novel={novel} progress={novel.progress} busy={action.isPending}
+      <Sources dirty={setPasting} key={state?.sourceUrl ?? novel.id} novel={novel} progress={novel.progress} busy={action.isPending}
         open={target => navigate(linkOf(novel.id, target.sourceId, target.chapterId),
           { state: { automatic: target.automatic, revision: novel.progress.revision } })} />
     </div>
@@ -75,7 +78,7 @@ function Detail({ novel }: { novel: Novel }) {
         <Button variant="outline" disabled={action.isPending} onClick={() => {
           if (confirm("清除本书可重新获取的联网正文？保留手动保存的内容、进度和标注。")) action.mutate(true)
         }}>清除缓存</Button>
-        <Button variant="outline" disabled={!!pending || action.isPending} onClick={() => {
+        <Button variant="outline" disabled={pasting || !!pending || action.isPending} onClick={() => {
           if (confirm("永久删除本书所有来源、章节、进度和标注？此操作无法撤销。")) action.mutate(false)
         }}>删除小说</Button>
       </div>

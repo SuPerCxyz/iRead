@@ -196,12 +196,12 @@ func (s *Server) novelText(ctx context.Context, site, book, raw string) (string,
 		if err != nil {
 			return "", err
 		}
-		part := strings.TrimSpace(page.Text)
-		if part == "" || text.Len()+len(part)+1 > 1<<20 {
-			return "", errNovelIncomplete
-		}
+		part := normalizeNovelLines(page.Text)
 		if text.Len() > 0 {
-			text.WriteString("\n")
+			text.WriteByte('\n')
+		}
+		if part == "" || text.Len()+len(part) > 1<<20 {
+			return "", errNovelIncomplete
 		}
 		text.WriteString(part)
 		raw = page.NextURL

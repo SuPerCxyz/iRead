@@ -20,7 +20,8 @@ async function read(mode) {
       return
     }
     data = result.data
-    const selected = mode === "selection"
+    const selected = mode !== "catalog"
+    field("source").textContent = data.url
     field("title").value = data.title
     field("author").value = data.author
     field("chapterLabel").hidden = !selected
@@ -28,7 +29,9 @@ async function read(mode) {
     field("chapter").value = selected ? data.chapters[0].title : ""
     field("preview").value = selected ? data.chapters[0].text :
       data.chapters.map(item => (item.locked ? "受限 · " : "") + item.title).join("\n")
-    status.textContent = selected ? "已读取一段选文。请核对书名和章节名。" : "已读取 " + data.chapters.length + " 项目录，不含正文。请核对顺序。"
+    status.textContent = selected
+      ? (mode === "chapter" ? "已读取本页可见正文" : "已读取当前选文") + "。请核对段落与首尾，未自动翻页。"
+      : "已读取 " + data.chapters.length + " 项目录，不含正文。请核对顺序。"
     form.hidden = false
   } catch {
     status.textContent = "当前标签页不可读取。请打开受支持的普通网页，再点击扩展按钮。"
@@ -37,6 +40,7 @@ async function read(mode) {
   }
 }
 
+field("readChapter").addEventListener("click", () => read("chapter"))
 field("catalog").addEventListener("click", () => read("catalog"))
 field("selection").addEventListener("click", () => read("selection"))
 form.addEventListener("submit", event => {

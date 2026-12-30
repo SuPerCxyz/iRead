@@ -40,6 +40,17 @@ describe("小说书架", () => {
     expect(progressMatches(p, { ...p, sourceId: "y" })).toBe(false)
     expect(progressMatches(p, { ...p, chapterId: "b" })).toBe(false)
   })
+  it("小说内置分段仅用于未配置的字段", () => {
+    for (const installed of [true, false]) {
+      expect(layoutValues({}, undefined, installed)).toMatchObject({ paragraphSpacing: 0.4, textIndent: 2 })
+      const zero = { paragraphSpacing: 0, textIndent: 0 }
+      expect(layoutValues({}, { reflow: zero }, installed)).toMatchObject(zero)
+      expect(layoutValues({ reflow: zero }, { reflow: { paragraphSpacing: 0.9, textIndent: 1 } }, installed)).toMatchObject(zero)
+      expect(layoutValues({ reflow: { textIndent: 1 } }, { "reflow.paragraphSpacing": 0 }, installed)).toMatchObject({
+        paragraphSpacing: 0, textIndent: 1,
+      })
+    }
+  })
   it("保留全局和本书的显式值，独立手机才使用较窄边距", () => {
     expect(layoutValues({}, undefined, true).verticalMargin).toBe(2)
     expect(layoutValues({}, undefined, false).verticalMargin).toBe(4)

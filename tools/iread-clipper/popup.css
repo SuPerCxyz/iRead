@@ -1,8 +1,10 @@
 :root { color-scheme: light dark; font: 14px/1.55 system-ui, sans-serif; }
 body { margin: 16px; width: 320px; }
 h1 { font-size: 18px; margin: 0; }
-p { margin: 10px 0; text-wrap: pretty; }
-.actions { display: flex; gap: 10px; }
+p { margin: 6px 0; text-wrap: pretty; }
+.actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+#readChapter { grid-column: 1 / -1; font-weight: bold; }
+#source { font-size: 12px; overflow-wrap: anywhere; }
 button, input, textarea { width: 100%; box-sizing: border-box; border: 1px solid GrayText; border-radius: 8px; padding: 8px; font: inherit; }
 label:not([hidden]) { display: block; margin-bottom: 8px; }
 button { cursor: pointer; }
