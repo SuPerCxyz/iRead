@@ -10,15 +10,18 @@ import { useReaderViewport } from "../use-reader-viewport"
 import { ReaderSlider } from "./reader-slider"
 import { getProgressPreview, type getChapterNavigation } from "./reader-progress-model"
 
+// null 表示已被新操作替代。保留输入，既不关闭弹窗也不报错。
+type NavigationOutcome = boolean | null
+
 export interface MobileNavigation {
   manifest: ReaderManifest | null
   outline?: PdfOutlineEntry[]
   chapters: ReturnType<typeof getChapterNavigation> | null
   estimate: (percent: number, chapterEnd: number | null) => string | null
   openToc: (trigger: HTMLButtonElement) => void
-  chapter: (direction: "previous" | "next") => Promise<boolean>
-  returnTo?: () => Promise<boolean>
-  seek: (percent: number) => Promise<boolean>
+  chapter: (direction: "previous" | "next") => Promise<NavigationOutcome>
+  returnTo?: () => Promise<NavigationOutcome>
+  seek: (percent: number) => Promise<NavigationOutcome>
 }
 
 interface ProgressProps {
@@ -65,13 +68,14 @@ export function MobileProgress({ navigation, page, pageCount, percent, status, r
   const details = chapters?.title && page ? pageText(info?.page ?? page, pageCount) : remaining?.split(" · ")[0]
   const ticks = chapters?.ticks.filter((value, i, all) => !i || Math.floor(value / 2) !== Math.floor(all[i - 1] / 2))
 
-  async function go(action: () => Promise<boolean>) {
+  async function go(action: () => Promise<NavigationOutcome>) {
     if (busy) return
     setError(null)
     setBusy(true)
     try {
-      if (await action()) setInput(null)
-      else setError("未能跳到该位置，请重试。")
+      const result = await action()
+      if (result) setInput(null)
+      else if (result === false) setError("未能跳到该位置，请重试。")
     } catch {
       setError("定位失败，请重试。")
     } finally {

@@ -305,7 +305,7 @@ interface ReaderBottomToolbarProps {
   onPreviousPage: () => void
   onNextPage: () => void
   onSeekPercent: (percent: number) => void
-  onJumpToPage: (page: number) => Promise<boolean> | undefined
+  onJumpToPage: (page: number) => Promise<boolean | null> | undefined
   stageRef: RefObject<HTMLElement | null>
   pdfView: PdfViewSettings | null
   onPdfZoomIn: () => void

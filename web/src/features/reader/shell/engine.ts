@@ -32,6 +32,7 @@ export interface ReaderViewportMetrics {
 
 export type ReaderEngineResult =
   | { ok: true }
+  | { ok: false; superseded: true }
   | { ok: false; reason: string; retryable: boolean }
 
 export interface ReaderMountOptions extends PdfMountOptions {

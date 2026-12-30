@@ -1573,16 +1573,13 @@ async function main() {
       /^\/books\//,
       "列表信息链接应进入详情",
     )
-    assert.equal(
-      await firstListItem.locator(".iread-book-list__actions a").count(),
-      1,
-      "列表应提供下载入口",
-    )
-    assert.equal(
-      await firstListItem.locator(".iread-book-list__actions button").count(),
-      2,
-      "列表应提供编辑入口与加入书架入口",
-    )
+    const listMore = firstListItem.locator(".iread-book-list__actions button")
+    assert.equal(await listMore.count(), 1, "列表操作集中在一个菜单")
+    await listMore.click()
+    for (const name of ["管理书架", "手动编辑", "下载原件"]) {
+      await page.getByRole("menuitem", { name, exact: true }).waitFor()
+    }
+    await page.keyboard.press("Escape")
     assert.equal(
       await firstListItem
         .locator(".iread-book-list__actions")
@@ -1601,16 +1598,8 @@ async function main() {
     const listActions = firstListItem.locator(".iread-book-list__actions")
     assert.equal(
       await listActions.evaluate((node) => getComputedStyle(node).opacity),
-      "0",
-      "桌面列表操作区默认应收起",
-    )
-    await firstListItem.hover()
-    await waitUntil(
-      async () =>
-        (await listActions.evaluate((node) => getComputedStyle(node).opacity)) ===
-        "1",
-      "列表操作区悬停显示",
-      3000,
+      "1",
+      "桌面列表菜单常显",
     )
     await page.screenshot({
       path: "/tmp/opencode/iread-library-desktop-list.png",
@@ -1655,6 +1644,7 @@ async function main() {
               status !== null && getComputedStyle(status).display !== "none"
             return {
               height: rect(item).height,
+              coverHeight: rect(cover).height,
               centers: [cover, info, actions].map(center),
               formatLeft: formatVisible ? rect(format).left : null,
               statusLeft: statusVisible ? rect(status).left : null,
@@ -1678,47 +1668,14 @@ async function main() {
         `${viewport.width} 列表不得横向溢出`,
       )
       for (const row of metrics.rows) {
-        const maxHeight = viewport.width === 390 ? 80 : 96
-        assert.ok(
-          row.height <= maxHeight,
-          `${viewport.width} 列表行高应 <= ${maxHeight}px，实际 ${row.height}`,
-        )
+        assert.ok(row.height >= 44 && row.height >= row.coverHeight)
+        assert.equal(row.formatLeft, null)
+        assert.equal(row.statusLeft, null)
+        assert.equal(row.progressBarVisible, false)
+        assert.equal(row.actionOpacity, 1)
         assert.ok(
           Math.max(...row.centers) - Math.min(...row.centers) <= 1,
           `${viewport.width} 同一行元素应垂直居中`,
-        )
-      }
-      if (viewport.width >= 768) {
-        for (const key of ["formatLeft", "statusLeft", "progressLeft"]) {
-          const values = metrics.rows
-            .map((row) => row[key])
-            .filter((value) => value !== null)
-          assert.ok(values.length >= 2, `${viewport.width} 应显示 ${key} 列`)
-          assert.ok(
-            Math.max(...values) - Math.min(...values) <= 1,
-            `${viewport.width} ${key} 应跨行对齐`,
-          )
-        }
-      } else {
-        assert.equal(
-          metrics.rows[0].formatLeft,
-          null,
-          "390 应隐藏格式列",
-        )
-        assert.equal(
-          metrics.rows[0].statusLeft,
-          null,
-          "390 状态改用封面圆点",
-        )
-        assert.equal(
-          metrics.rows[0].progressBarVisible,
-          false,
-          "390 进度只显示百分比",
-        )
-        assert.equal(
-          metrics.rows[0].actionOpacity,
-          1,
-          "390 操作按钮应常显",
         )
       }
       await page.screenshot({
@@ -1740,7 +1697,7 @@ async function main() {
     })
     assert.equal(listRestorePut.status, 200, "列表测试后应恢复视图设置")
 
-    logStep("卡片等高与封面 contain：1920/1440/1024/768/390")
+    logStep("卡片单行与封面自然比例：1920/1440/1024/768/390")
     const equalBefore = await getSettings()
     const equalSettings = {
       ...equalBefore.value,
@@ -1760,7 +1717,7 @@ async function main() {
       baseRevision: equalBefore.revision,
       value: equalSettings,
     })
-    assert.equal(equalPut.status, 200, "等高测试前应保存视图设置")
+    assert.equal(equalPut.status, 200, "自然比例测试前应保存视图设置")
 
     const equalContext = await browser.newContext({
       baseURL: BASE_URL,
@@ -1827,7 +1784,7 @@ async function main() {
       .waitFor({ timeout: 15000 })
     await waitUntil(
       async () => (await equalPage.locator(".iread-book-card").count()) === 48,
-      "等高测试加载书库",
+      "自然比例测试加载书库",
     )
     await waitUntil(
       async () =>
@@ -1837,7 +1794,7 @@ async function main() {
         (await equalPage
           .locator(".iread-library")
           .getAttribute("data-cover-ratio")) === "original",
-      "等高测试视图设置生效",
+      "自然比例测试视图设置生效",
     )
 
     const widthChecks = [
@@ -1878,19 +1835,16 @@ async function main() {
             const coverRect = card
               .querySelector(".iread-book-cover")
               .getBoundingClientRect()
-            const badgeRect = card
-              .querySelector(".iread-book-card__badges")
-              .getBoundingClientRect()
-            const progressRect = card
-              .querySelector(".iread-book-card__progress")
-              .getBoundingClientRect()
+            const img = card.querySelector(".iread-book-cover img")
+            const progress = card.querySelector(".iread-book-card__progress")
             return {
               height: cardRect.height,
               coverWidth: coverRect.width,
               coverHeight: coverRect.height,
               coverRatio: coverRect.height / coverRect.width,
-              badgeBottom: badgeRect.bottom,
-              progressBottom: progressRect.bottom,
+              imageRatio: img ? img.naturalHeight / img.naturalWidth : 1.5,
+              emptyProgress: progress !== null && progress.childElementCount === 0,
+              titleWrap: getComputedStyle(card.querySelector("h3")).whiteSpace,
             }
           }),
           scrollWidth: document.documentElement.scrollWidth,
@@ -1907,36 +1861,14 @@ async function main() {
           3,
         )}`,
       )
-      const heights = metrics.row.map((card) => card.height)
-      assert.ok(
-        Math.max(...heights) - Math.min(...heights) <= 1,
-        `${viewport.width} 同排卡片应等高`,
-      )
-      const coverWidths = metrics.row.map((card) => card.coverWidth)
-      const coverHeights = metrics.row.map((card) => card.coverHeight)
-      assert.ok(
-        Math.max(...coverWidths) - Math.min(...coverWidths) <= 1 &&
-          Math.max(...coverHeights) - Math.min(...coverHeights) <= 1,
-        `${viewport.width} 封面框尺寸应一致`,
-      )
+      const widths = metrics.row.map((card) => card.coverWidth)
+      assert.ok(Math.max(...widths) - Math.min(...widths) <= 1)
       for (const card of metrics.row) {
-        assert.ok(
-          Math.abs(card.coverRatio - 1.5) < 0.02,
-          `${viewport.width} original 在网格中应回退为 2:3`,
-        )
+        assert.ok(Math.abs(card.coverRatio - card.imageRatio) < 0.02, "真实封面按原比例，无图回退 2:3")
+        assert.ok(card.height >= card.coverHeight)
+        assert.equal(card.emptyProgress, false)
+        assert.equal(card.titleWrap, "nowrap")
       }
-      const badgeBottoms = metrics.row.map((card) => card.badgeBottom)
-      const progressBottoms = metrics.row.map(
-        (card) => card.progressBottom,
-      )
-      assert.ok(
-        Math.max(...badgeBottoms) - Math.min(...badgeBottoms) <= 1,
-        `${viewport.width} 徽标应底部对齐`,
-      )
-      assert.ok(
-        Math.max(...progressBottoms) - Math.min(...progressBottoms) <= 1,
-        `${viewport.width} 进度槽应底部对齐`,
-      )
       assert.ok(
         metrics.scrollWidth <= metrics.innerWidth + 1,
         `${viewport.width} 书库不得横向溢出`,
@@ -1953,7 +1885,7 @@ async function main() {
       baseRevision: equalAfter.revision,
       value: equalBefore.value,
     })
-    assert.equal(equalRestore.status, 200, "等高测试后应恢复视图设置")
+    assert.equal(equalRestore.status, 200, "自然比例测试后应恢复视图设置")
 
     logStep("保存失败恢复与 revision 409 冲突")
     await page.goto(url("/settings?group=bookshelf"), {
@@ -2192,18 +2124,9 @@ async function main() {
       "none",
       "移动端异常状态圆点应可见",
     )
-    assert.equal(
-      await mobileListItem.locator(".iread-book-list__status").count(),
-      1,
-      "移动端保留状态节点用于降级",
-    )
-    assert.equal(
-      await mobileListItem
-        .locator(".iread-book-list__status")
-        .evaluate((node) => getComputedStyle(node).display),
-      "none",
-      "移动端隐藏状态文字 Badge",
-    )
+    const notice = mobileListItem.locator(".iread-book-list__notice")
+    assert.ok(await notice.isVisible() && (await notice.innerText()).trim(), "异常状态需提供文字提示")
+    assert.equal(await mobileListItem.locator(".iread-book-list__status").count(), 0)
     const mobileFormat = mobileListItem.locator(".iread-book-list__format")
     if ((await mobileFormat.count()) > 0) {
       assert.equal(

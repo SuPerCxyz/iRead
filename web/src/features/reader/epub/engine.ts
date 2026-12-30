@@ -131,6 +131,9 @@ function describeError(error: unknown): string {
   return "未知错误，请重试。"
 }
 
+// 旧导航只结束自己的等待，不能显示错误或触发新导航的成功回调。
+const superseded = { ok: false, superseded: true } as const
+
 function fail(reason: string, retryable = true): ReaderEngineResult {
   return { ok: false, reason, retryable }
 }
@@ -999,10 +1002,11 @@ export class EpubEngine implements EpubReaderEngine {
         if (first) await view.goTo(first.index)
       } else if (initial?.locatorType === "epub-cfi" || initial?.locatorType === "epub-anchor") {
         const result = await this.restore(initial)
-        if (!result.ok) {
+        if (!result.ok && !("superseded" in result)) {
+          const initialEpoch = this.navigationEpoch
           this.failedInitialLocation = initial
           if (this.currentIndex() < 0 && !signal.aborted) await view.init({ showTextStart: true })
-          this.showOverlay(result.reason)
+          if (!signal.aborted && initialEpoch === this.navigationEpoch) this.showOverlay(result.reason)
         }
       } else {
         await view.init({ showTextStart: true })
@@ -1104,7 +1108,7 @@ export class EpubEngine implements EpubReaderEngine {
     this.zoomGuardUntil = 0
     return this.enqueueNavigation(async (epoch, signal) => {
       if (epoch !== this.navigationEpoch) {
-        return fail("位置已被新的导航取代。", true)
+        return superseded
       }
       if (!this.ensureMounted()) {
         return fail("阅读引擎尚未挂载。", true)
@@ -1129,7 +1133,7 @@ export class EpubEngine implements EpubReaderEngine {
           } catch (error) {
             return fail(describeError(error), !isAbortError(error))
           }
-          if (signal.aborted) return fail("位置已被新的导航取代。", false)
+          if (signal.aborted) return superseded
           try {
             if (normalizeAnnotationQuote(resolved.anchor(doc).toString()) !== normalizeAnnotationQuote(annotationQuote)) {
               return fail("该选区已无法定位到原文。", false)
@@ -1141,7 +1145,7 @@ export class EpubEngine implements EpubReaderEngine {
         if (resolved !== null) {
           const previousDocument = this.currentContentDocument()
           const moved = await view.goTo(location.locatorPayload.cfi)
-          if (epoch !== this.navigationEpoch) return fail("位置已被新的导航取代。", false)
+          if (epoch !== this.navigationEpoch) return superseded
           // foliate 在 load 事件里写入样式时，renderer 尚未切换 #view，
           // 样式会落到旧文档；只有章节文档真的换了才重新注入，避免
           // 同章跳转触发无谓的 expand/reflow。
@@ -1168,7 +1172,7 @@ export class EpubEngine implements EpubReaderEngine {
         if (requireChapterAnchor) {
           const verified = await this.verifyChapterTarget(location, signal)
           if (!verified.ok) return verified
-          if (epoch !== this.navigationEpoch) return fail("位置已被新的导航取代。", false)
+          if (epoch !== this.navigationEpoch) return superseded
         }
         return this.goToAnchor(location.locatorPayload)
       }
@@ -1210,7 +1214,7 @@ export class EpubEngine implements EpubReaderEngine {
     try {
       const doc = (index === this.currentIndex() && !this.chapterErrors.has(index) ? this.currentContentDocument() : null) ??
         await readChapterText({ manifest, resources, index, publisherCssMode: this.publisherMode, signal })
-      if (signal.aborted) return fail("位置已被新的导航取代。", false)
+      if (signal.aborted) return superseded
       return chapterFragment(doc, anchor) ? { ok: true } : fail("收藏章节已无法定位。", false)
     } catch (error) {
       return fail(describeError(error), !isAbortError(error))
@@ -1553,7 +1557,7 @@ export class EpubEngine implements EpubReaderEngine {
     }
     return this.enqueueNavigation(async (epoch) => {
       if (epoch !== this.navigationEpoch) {
-        return fail("重试已被新的导航取代。", true)
+        return superseded
       }
       if (!this.ensureMounted()) {
         return fail("阅读引擎尚未挂载。", true)
@@ -1588,11 +1592,14 @@ export class EpubEngine implements EpubReaderEngine {
     for (const index of this.chapterLoads.keys()) this.abortChapter(index)
     const run = Promise.allSettled([this.navigationQueue, this.viewportNavigation])
       .then(async () => {
-        if (controller.signal.aborted) return fail("位置已被新的导航取代。", false)
+        if (controller.signal.aborted) return superseded
         this.renderingEpoch = epoch
         try {
           const result = await operation(epoch, controller.signal)
-          return controller.signal.aborted ? fail("位置已被新的导航取代。", false) : result
+          return controller.signal.aborted ? superseded : result
+        } catch (error) {
+          if (controller.signal.aborted) return superseded
+          throw error
         } finally {
           this.renderingEpoch = null
           if (this.navigationAbort === controller) this.navigationAbort = null

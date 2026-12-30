@@ -30,6 +30,7 @@ export interface ReadingStats {
   finishedBooks: number
   inProgressBooks: number
   byDay: ReadingDay[]
+  recentReadingDates?: string[]
   byBook: ReadingBookStat[]
   yearGoal: ReadingYearGoal | null
   range: ReadingRange
@@ -119,6 +120,10 @@ export function parseReadingStats(value: unknown): ReadingStats {
   if (!Array.isArray(byDay)) {
     protocolError("服务器返回的分日阅读统计无效。")
   }
+  const recent = value.recentReadingDates
+  if (recent !== undefined && !Array.isArray(recent)) {
+    protocolError("服务器返回的最近阅读日期无效。")
+  }
   const byBook = value.byBook
   if (!Array.isArray(byBook)) {
     protocolError("服务器返回的分书阅读统计无效。")
@@ -130,6 +135,7 @@ export function parseReadingStats(value: unknown): ReadingStats {
     longestStreak: readCount(value, "longestStreak", "最长连续阅读天数"),
     finishedBooks: readCount(value, "finishedBooks", "已读完册数"),
     inProgressBooks: readCount(value, "inProgressBooks", "在读册数"),
+    ...(recent && { recentReadingDates: recent.map((date) => readDate(date, "最近阅读日期")) }),
     byDay: byDay.map((day) => {
       if (!isRecord(day)) {
         protocolError("服务器返回的分日阅读统计无效。")
@@ -279,10 +285,10 @@ export function readingWeekDates(today: string): string[] {
   )
 }
 
-/** 最近 7 天（含今天），按时间升序。 */
-export function recentReadingDates(today: string): string[] {
-  return Array.from({ length: 7 }, (_, index) =>
-    shiftReadingDate(today, index - 6),
+/** 最近若干天（含今天），按时间升序。 */
+export function recentReadingDates(today: string, count = 7): string[] {
+  return Array.from({ length: count }, (_, index) =>
+    shiftReadingDate(today, index + 1 - count),
   )
 }
 

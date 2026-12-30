@@ -76,14 +76,15 @@ type ReadingBookTotal struct {
 
 // ReadingStatsData 是阅读统计聚合结果；时区换算已由调用方完成。
 type ReadingStatsData struct {
-	ReadingDays     int64
-	TotalSeconds    int64
-	CurrentStreak   int
-	LongestStreak   int
-	FinishedBooks   int64
-	InProgressBooks int64
-	ByDay           []ReadingDayTotal
-	ByBook          []ReadingBookTotal
+	RecentReadingDates []string
+	ReadingDays        int64
+	TotalSeconds       int64
+	CurrentStreak      int
+	LongestStreak      int
+	FinishedBooks      int64
+	InProgressBooks    int64
+	ByDay              []ReadingDayTotal
+	ByBook             []ReadingBookTotal
 }
 
 // ReadingGoal 是 reading_goals 的持久化投影。
@@ -277,7 +278,11 @@ func (s *Store) ReadingStats(ctx context.Context, start, end, now time.Time, loc
 	if err != nil {
 		return ReadingStatsData{}, err
 	}
-	current, longest := streakCounts(allDates, now.In(loc))
+	today := now.In(loc)
+	current, longest := streakCounts(allDates, today)
+	// 连续天数仍取完整历史。日历按本地日截取，跨年和夏令时不按小时倒推。
+	first := sort.SearchStrings(allDates, today.AddDate(0, 0, -364).Format(time.DateOnly))
+	after := sort.SearchStrings(allDates, today.AddDate(0, 0, 1).Format(time.DateOnly))
 	finished, err := s.CountScope(ctx, ScopeFinished, now)
 	if err != nil {
 		return ReadingStatsData{}, err
@@ -287,14 +292,15 @@ func (s *Store) ReadingStats(ctx context.Context, start, end, now time.Time, loc
 		return ReadingStatsData{}, err
 	}
 	return ReadingStatsData{
-		ReadingDays:     int64(len(days)),
-		TotalSeconds:    total,
-		CurrentStreak:   current,
-		LongestStreak:   longest,
-		FinishedBooks:   finished,
-		InProgressBooks: inProgress,
-		ByDay:           days,
-		ByBook:          byBook,
+		RecentReadingDates: allDates[first:after],
+		ReadingDays:        int64(len(days)),
+		TotalSeconds:       total,
+		CurrentStreak:      current,
+		LongestStreak:      longest,
+		FinishedBooks:      finished,
+		InProgressBooks:    inProgress,
+		ByDay:              days,
+		ByBook:             byBook,
 	}, nil
 }
 

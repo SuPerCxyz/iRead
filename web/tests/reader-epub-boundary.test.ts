@@ -253,3 +253,35 @@ describe("EPUB 滚动模式：滚轮/方向键只在章内滚动", () => {
     expect(renderer.index).toBe(3)
   })
 })
+
+describe("EPUB 导航替代", () => {
+  it("连续翻页仅执行队尾操作，旧请求不返回成功或可见错误", async () => {
+    const renderer = rendererStub()
+    const engine = engineWith(renderer)
+    Object.assign(engine, { view: { renderer, next: renderer.next, prev: renderer.prev } })
+    const results = await Promise.all([engine.advance("next"), engine.advance("next"), engine.advance("previous")])
+    expect(results).toEqual([{ ok: false, superseded: true }, { ok: false, superseded: true }, { ok: true }])
+    expect(renderer.next).not.toHaveBeenCalled()
+    expect(renderer.prev).toHaveBeenCalledOnce()
+  })
+
+  it("运行中被替代的旧错误静默，当前操作的真实错误仍可重试", async () => {
+    const renderer = rendererStub()
+    const engine = engineWith(renderer)
+    let started!: () => void
+    let release!: () => void
+    const running = new Promise<void>(resolve => { started = resolve })
+    const wait = new Promise<void>(resolve => { release = resolve })
+    Object.assign(engine, { view: {
+      renderer,
+      next: async () => { started(); await wait; throw new Error("旧操作错误") },
+      prev: async () => { throw new Error("原件暂不可用") },
+    } })
+    const first = engine.advance("next")
+    await running
+    const last = engine.advance("previous")
+    release()
+    expect(await first).toEqual({ ok: false, superseded: true })
+    expect(await last).toEqual({ ok: false, reason: "原件暂不可用", retryable: true })
+  })
+})

@@ -2,7 +2,6 @@ import type { ReactNode } from "react"
 import { Heart } from "lucide-react"
 import { Link, useLocation } from "react-router-dom"
 
-import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
 import type { LibraryCoverRatio } from "../settings/model"
 import type { BookSummary } from "../types"
@@ -12,7 +11,7 @@ import { BookActions } from "./book-actions"
 import { bookAuthorsFor, bookSubtitleFor } from "./book-info"
 import { BookCover } from "./book-cover"
 import { bookDetailLink, type LibraryDetailOrigin } from "../detail-navigation"
-import { BOOK_STATUS_LABELS, BOOK_STATUS_VARIANTS } from "./book-status"
+import { BOOK_STATUS_LABELS } from "./book-status"
 
 interface BookCardProps {
   book: BookSummary
@@ -100,30 +99,11 @@ export function BookCard({
               {book.title}
             </h3>
           </Link>
-          {showSubtitle ? (
-            subtitle !== null ? (
-              <p className="iread-book-card__subtitle">{subtitle}</p>
-            ) : (
-              <div
-                className="iread-book-card__subtitle"
-                aria-hidden="true"
-              />
-            )
-          ) : null}
-          {showAuthors ? (
-            authors.length > 0 ? (
-              <p className="iread-book-card__authors">{authors}</p>
-            ) : (
-              <div className="iread-book-card__authors" aria-hidden="true" />
-            )
-          ) : null}
+          {showSubtitle && subtitle ? <p className="iread-book-card__subtitle">{subtitle}</p> : null}
+          {showAuthors && authors ? <p className="iread-book-card__authors">{authors}</p> : null}
           <div className="iread-book-card__badges">
-            {showFormat ? (
-              <Badge variant="outline">{FORMAT_LABELS[book.format]}</Badge>
-            ) : null}
-            <Badge variant={BOOK_STATUS_VARIANTS[book.status]}>
-              {BOOK_STATUS_LABELS[book.status]}
-            </Badge>
+            {showFormat ? <span>{FORMAT_LABELS[book.format]}</span> : null}
+            <span data-status={book.status}>{BOOK_STATUS_LABELS[book.status]}</span>
             {book.favorite ? (
               <span
                 className="iread-book-card__favorite"
@@ -135,11 +115,8 @@ export function BookCard({
               </span>
             ) : null}
           </div>
-          {showProgress ? (
-            <div
-              className="iread-book-card__progress"
-              aria-hidden={book.progress === null && !book.finished ? true : undefined}
-            >
+          {showProgress && (book.progress || book.finished) ? (
+            <div className="iread-book-card__progress">
               {book.progress !== null ? (
                 <>
                   <Progress

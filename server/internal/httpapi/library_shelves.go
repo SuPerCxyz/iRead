@@ -77,17 +77,18 @@ type readingYearGoalDTO struct {
 }
 
 type readingStatsDTO struct {
-	ReadingDays     int64               `json:"readingDays"`
-	TotalSeconds    int64               `json:"totalSeconds"`
-	CurrentStreak   int                 `json:"currentStreak"`
-	LongestStreak   int                 `json:"longestStreak"`
-	FinishedBooks   int64               `json:"finishedBooks"`
-	InProgressBooks int64               `json:"inProgressBooks"`
-	ByDay           []readingDayDTO     `json:"byDay"`
-	ByBook          []readingBookDTO    `json:"byBook"`
-	YearGoal        *readingYearGoalDTO `json:"yearGoal"`
-	Range           string              `json:"range"`
-	Timezone        string              `json:"tz"`
+	RecentReadingDates *[]string           `json:"recentReadingDates,omitempty"`
+	ReadingDays        int64               `json:"readingDays"`
+	TotalSeconds       int64               `json:"totalSeconds"`
+	CurrentStreak      int                 `json:"currentStreak"`
+	LongestStreak      int                 `json:"longestStreak"`
+	FinishedBooks      int64               `json:"finishedBooks"`
+	InProgressBooks    int64               `json:"inProgressBooks"`
+	ByDay              []readingDayDTO     `json:"byDay"`
+	ByBook             []readingBookDTO    `json:"byBook"`
+	YearGoal           *readingYearGoalDTO `json:"yearGoal"`
+	Range              string              `json:"range"`
+	Timezone           string              `json:"tz"`
 }
 
 type shelfScopeDTO struct {
@@ -347,6 +348,9 @@ func (h *LibraryHandlers) handleReadingStats(w http.ResponseWriter, r *http.Requ
 		ByBook:          make([]readingBookDTO, 0, len(stats.ByBook)),
 		Range:           rangeKey,
 		Timezone:        tzName,
+	}
+	if rangeKey == "year" {
+		dto.RecentReadingDates = &stats.RecentReadingDates
 	}
 	for _, day := range stats.ByDay {
 		dto.ByDay = append(dto.ByDay, readingDayDTO{Date: day.Date, Seconds: day.Seconds})

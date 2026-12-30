@@ -177,7 +177,7 @@ ETag/Last-Modified及条件判断以[RFC9110 §13–14](https://httpwg.org/specs
 | 实体 | 必须承载的业务字段（具体视觉值来自最终模板/格式能力） |
 |---|---|
 | AppAppearanceSettings | themeMode、lightPreset、darkPreset、强调色、密度、页面宽度、导航紧凑度；浅深两侧支持 pearl、mist、rice、sage、ink、wisteria、rose、oat、celadon；旧单侧预设保留，未写入默认 system + pearl/pearl，已存 template 保留中性外观，详见 ui-design 第 10 节 |
-| LibraryViewSettings | 网格/列表、封面密度、作者/百分比/格式/副标题显隐、封面比例/圆角、卡片间距 |
+| LibraryViewSettings | 网格/列表、封面密度、作者/百分比/格式/副标题显隐、占位封面比例/封面圆角、卡片间距 |
 | ReaderGlobalSettings | 按reflow/pdf/comic分组的阅读默认值；只对支持格式启用字段，不含设备预加载档位 |
 | BookReaderOverrides | 按同结构存稀疏覆盖字段，缺字段=继承；null不被悄悄解释为恢复默认 |
 
@@ -442,6 +442,7 @@ SW 预缓存仅包含版本化 Shell 静态资产、本地安装图标及阅读�
 ### 15.3 统计口径与连续天数
 
 - `GET /api/v1/reading/stats?range=week|month|year&tz=<IANA>`，认证后返回 `{readingDays,totalSeconds,currentStreak,longestStreak,finishedBooks,inProgressBooks,byDay:[{date,seconds}],byBook:[{bookId,title,seconds}],yearGoal:null|{target,finished,percent},range,tz}`；`range` 默认 `week`，`tz` 默认 `Asia/Shanghai`，非法值分别 400。
+- 仅 `range=year` 额外返回 `recentReadingDates: string[]`。按请求时区取今天及此前 364 个自然日内有正时长片段的起始日期，使用 `YYYY-MM-DD` 去重升序，空时为 `[]`。旧版省略该字段。
 - 区间为本地自然周（周一 00:00）/自然月/自然年至今；`byDay` 只含区间内有会话的日期，`date` 为本地 `YYYY-MM-DD`，`seconds` 为区间内时长之和。`byBook` 按区间时长降序，最多 10 本，标题取 `books.display_title`。
 - `readingDays` 只统计区间内有正时长会话的本地日期数，不等于连续天数；`totalSeconds` 只含区间内会话。`durationSeconds=0` 的会话可保存（页数变化审计）但不计入阅读天数、时长与连续天数。`currentStreak/longestStreak` 基于全部历史会话的本地日期集合计算：今天有会话则从今天倒数，否则从昨天开始（当天结束前不中断）；`longestStreak` 取历史最长连续段。
 - `finishedBooks/inProgressBooks` 是实时书架口径（全量，不按区间），分别复用第 21 节完成判定和内置在读范围。当前人工读完无需已有进度，已确认从头重读的零进度属于在读。

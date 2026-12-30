@@ -212,3 +212,15 @@ describe("continue reading copy", () => {
     expect(formatReadingRelativeTime("not-a-date", now)).toBeNull()
   })
 })
+
+it("includes today and leap day in a rolling 365-day calendar, independently of the calendar year", () => {
+  const dates = recentReadingDates("2025-01-01", 365)
+  expect(dates).toHaveLength(365)
+  expect(dates[0]).toBe("2024-01-03")
+  expect(dates).toContain("2024-02-29")
+  expect(dates[364]).toBe("2025-01-01")
+  const recent = ["2024-02-29", "2025-01-01"]
+  expect(parseReadingStats({ ...STATS_PAYLOAD, range: "year", recentReadingDates: recent }).recentReadingDates).toEqual(recent)
+  expect(parseReadingStats(STATS_PAYLOAD).recentReadingDates).toBeUndefined()
+  expect(() => parseReadingStats({ ...STATS_PAYLOAD, recentReadingDates: [null] })).toThrow()
+})

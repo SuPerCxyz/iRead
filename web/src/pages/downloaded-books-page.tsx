@@ -36,10 +36,10 @@ export function DownloadedBooksPage() {
   }
 
   return (
-    <main className="iread-page iread-offline-library">
+    <main className="iread-page iread-offline-library" data-standalone={!connected || undefined}>
       <div className="iread-page__content">
         <header className="iread-offline-library__header">
-          <h1 data-route-heading tabIndex={-1}>已下载</h1>
+          <h1 className={connected ? "iread-sr-only" : undefined} data-route-heading tabIndex={-1}>已下载</h1>
           {connected ? <Button asChild variant="outline"><Link to="/library">返回书库</Link></Button> : (
             <div className="iread-offline-actions">
               <Button type="button" variant="outline" onClick={() => void refresh({ background: true })}>重新连接</Button>
@@ -59,7 +59,7 @@ export function DownloadedBooksPage() {
         {generation !== null ? (
             <>
               {query.isSuccess && books.length === 0 && jobs.length === 0 ?
-                <p>此浏览器还没有下载图书。可在任一本可读图书的文件页下载。</p> : null}
+                <p className="iread-panel">此浏览器还没有下载图书。可在任一本可读图书的文件页下载。</p> : null}
               {notice ? <p role={notice.error ? "alert" : "status"}>{notice.text}</p> : null}
               {jobs.length ? <ul className="iread-offline-library__list">
                 {jobs.map(job => (

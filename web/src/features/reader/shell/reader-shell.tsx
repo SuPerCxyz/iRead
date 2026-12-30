@@ -1148,6 +1148,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
       .restore(restoreTarget)
       .then((result) => {
         if (!result.ok) {
+          if ("superseded" in result) return
           setNotice(result.reason)
           return
         }
@@ -1567,7 +1568,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
       rememberOrigin = false,
       annotation?: ReaderAnnotation,
       chapter?: true | PdfChapterTarget,
-    ): Promise<boolean> => {
+    ): Promise<boolean | null> => {
       if (restartPending) return false
       setNotice(null)
       setChapterFailure(null)
@@ -1591,7 +1592,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
       }
       const current = fromPanel === undefined || isCurrentNavigation(fromPanel)
       if (!result.ok) {
-        if (!current) return false
+        if ("superseded" in result || !current) return null
         const index = epubLocationSection(target)
         if (result.retryable && isEpubReaderEngine(engine) && engine.hasChapterError(index)) {
           if (fromPanel) finishNavigation(fromPanel)
@@ -1648,6 +1649,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
           setChapterFailure(null)
           return
         }
+        if ("superseded" in result) return
         setChapterFailure({
           message: result.reason,
           retryable: result.retryable,
@@ -1680,7 +1682,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
       const destination = node && locationForTocEntry(manifest, node, null)
       if (!destination || !isEpubReaderEngine(engine)) throw new Error("该目录项已无法定位。")
       const verified = await engine.verifyChapterTarget(destination)
-      if (!verified.ok) throw new Error(verified.reason)
+      if (!verified.ok) throw new Error("superseded" in verified ? "章节验证已取消。" : verified.reason)
     }, offlineBook)
   const chapterQuery = useQuery({
     queryKey: [...chapterFavoritesKey(bookId), "chapter", chapterId],
@@ -1815,6 +1817,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
         // 双页模式一次跨页，不能先用页码 ±1 落到伴随页。
         void engine.advance(direction).then((result) => {
           if (!result.ok) {
+            if ("superseded" in result) return
             if (!readOnlyTools && direction === "next" && result.reason === "已经是最后一页。") setShowEnd(true)
             else setNotice(result.reason)
             return
@@ -1840,6 +1843,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
             setChapterFailure(null)
             return
           }
+          if ("superseded" in result) return
           if (result.retryable && isEpubReaderEngine(engine)) {
             setChapterFailure({
               message: result.reason,
@@ -1911,8 +1915,9 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
         setNotice(null)
         userNavigatedRef.current = true
         const result = await engine.seekPercent(percent)
-        if (engine !== activeEngineRef.current) return false
+        if (engine !== activeEngineRef.current) return null
         if (!result.ok) {
+          if ("superseded" in result) return null
           setNotice(result.reason)
           return false
         }
@@ -2230,7 +2235,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
           ? readerScreenScrollStep(height)
           : readerArrowScrollStep(height)
         void engine.scrollBy(direction * step).then((result) => {
-          if (!result.ok && !result.retryable) {
+          if (!result.ok && !("superseded" in result) && !result.retryable) {
             setNotice(result.reason)
           }
         })

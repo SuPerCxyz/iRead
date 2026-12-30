@@ -233,7 +233,7 @@ export function HomePage() {
               >
                 <StreakWidget
                   stats={stats.data}
-                  byDay={yearStats.data?.byDay ?? stats.data?.byDay}
+                  year={yearStats.data}
                   isPending={stats.isPending || yearStats.isPending}
                   isError={stats.isError || yearStats.isError}
                   today={today}

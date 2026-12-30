@@ -580,3 +580,55 @@ func TestBookDetailIncludesSeriesMetadata(t *testing.T) {
 	page := env.getList(t, "/api/v1/books?series="+series)
 	requireBookIDs(t, page, *stored.BookID)
 }
+
+func TestReadingStatsRecentReadingDates(t *testing.T) {
+	env := newLibraryHTTPEnv(t, readableTestValidator(), allowAllMiddleware, allowAllMiddleware)
+	book := env.upload("calendar.epub", []byte("calendar"))
+	env.clock.mu.Lock()
+	env.clock.now = time.Date(2025, 2, 27, 12, 0, 0, 0, time.UTC)
+	env.clock.mu.Unlock()
+	stats := func(query string) readingStatsDTO {
+		rec := env.request(http.MethodGet, "/api/v1/reading/stats?range="+query, nil, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("stats %s: %d", query, rec.Code)
+		}
+		return decodeLibraryData[readingStatsDTO](t, rec)
+	}
+	if dates := stats("year").RecentReadingDates; dates == nil || len(*dates) != 0 {
+		t.Fatalf("empty dates = %v", dates)
+	}
+	for _, item := range []struct {
+		date    string
+		seconds int
+	}{
+		{"2025-02-27T11:00:00Z", 60},
+		{"2024-02-28T15:00:00Z", 60},
+		{"2024-02-28T16:00:00Z", 60},
+		{"2024-02-29T01:00:00Z", 60},
+		{"2024-12-31T16:00:00Z", 60},
+		{"2025-02-26T12:00:00Z", 0},
+	} {
+		start, err := time.Parse(time.RFC3339, item.date)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf(`{"bookId":%q,"profile":"web","startedAt":%q,"endedAt":%q,"durationSeconds":%d}`, *book.BookID, item.date, start.Add(time.Minute).Format(time.RFC3339), item.seconds)
+		if rec := env.request(http.MethodPost, "/api/v1/reading/sessions", []byte(body), "application/json"); rec.Code != http.StatusCreated {
+			t.Fatalf("session %s: %d", item.date, rec.Code)
+		}
+	}
+	year := stats("year")
+	if year.RecentReadingDates == nil || !slices.Equal(*year.RecentReadingDates, []string{"2024-02-29", "2025-01-01", "2025-02-27"}) || year.ReadingDays != 2 || year.TotalSeconds != 120 || len(year.ByDay) != 2 || year.CurrentStreak != 1 || year.LongestStreak != 2 {
+		t.Fatalf("year: %+v", year)
+	}
+	utc := stats("year&tz=UTC")
+	if utc.RecentReadingDates == nil || !slices.Equal(*utc.RecentReadingDates, []string{"2024-02-29", "2024-12-31", "2025-02-27"}) || utc.ReadingDays != 1 {
+		t.Fatalf("UTC: %+v", utc)
+	}
+	for _, r := range []string{"week", "month"} {
+		rec := env.request(http.MethodGet, "/api/v1/reading/stats?range="+r, nil, "")
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "recentReadingDates") {
+			t.Errorf("unexpected calendar field on %s", r)
+		}
+	}
+}

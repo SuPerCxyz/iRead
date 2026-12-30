@@ -812,6 +812,7 @@ html[data-density="relaxed"] {
   padding-bottom: calc(var(--iread-page-padding) + var(--iread-mobile-nav-offset));
 }
 
+.iread-not-found [data-slot="empty-title"],
 .iread-sr-only {
   position: absolute;
   width: 1px;
@@ -1050,6 +1051,24 @@ html:has([data-bottom-navigation]) {
   border-top: 1px solid var(--sidebar-border);
   background: var(--sidebar);
   color: var(--sidebar-foreground);
+}
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .iread-mobile-nav {
+    border-top-color: color-mix(in srgb, var(--sidebar-foreground) 12%, transparent);
+    background: color-mix(in srgb, var(--sidebar) 78%, transparent);
+    -webkit-backdrop-filter: blur(18px) saturate(125%);
+    backdrop-filter: blur(18px) saturate(125%);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .iread-mobile-nav {
+    border-top-color: var(--sidebar-border);
+    background: var(--sidebar);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 .iread-mobile-nav__list {
@@ -1604,11 +1623,17 @@ html:has([data-bottom-navigation]) {
   color: var(--muted-foreground);
 }
 
-.iread-book-cover__image {
-  position: absolute;
-  inset: 0;
+.iread-book-cover[data-cover-state="image"] {
   width: 100%;
-  height: 100%;
+  align-self: start;
+  border: 0;
+  background: transparent;
+}
+
+.iread-book-cover .iread-book-cover__image {
+  display: block;
+  width: 100%;
+  height: auto;
   object-fit: contain;
 }
 
@@ -1884,7 +1909,21 @@ html:has([data-bottom-navigation]) {
 }
 
 .iread-book-actions--overlay .iread-book-actions__button {
-  box-shadow: 0 1px 4px rgb(0 0 0 / 18%);
+  background: transparent;
+  box-shadow: none;
+}
+
+/* 深浅封面上均有对比，只描绘三点本身。 */
+.iread-book-card__actions .iread-book-actions__button svg {
+  width: 1.375rem;
+  height: 1.375rem;
+}
+
+.iread-book-card__actions .iread-book-actions__button circle {
+  r: 2.5px;
+  fill: white;
+  stroke: rgb(0 0 0 / 78%);
+  stroke-width: 1.2;
 }
 
 .iread-book-actions__label {
@@ -2039,6 +2078,8 @@ html:has([data-bottom-navigation]) {
 }
 
 .iread-cover-replace {
+  max-block-size: calc(100dvh - 2rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
   max-inline-size: min(32rem, calc(100vw - 2rem));
 }
 
@@ -2050,6 +2091,7 @@ html:has([data-bottom-navigation]) {
 
 .iread-cover-replace__compare figure {
   display: grid;
+  align-content: start;
   min-width: 0;
   gap: calc(var(--spacing) * 2);
   margin: 0;
@@ -2068,25 +2110,16 @@ html:has([data-bottom-navigation]) {
 .iread-cover-replace__frame {
   position: relative;
   width: 100%;
-  aspect-ratio: 2 / 3;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--muted);
 }
 
 .iread-cover-replace__frame .iread-book-cover {
   width: 100%;
-  height: 100%;
   max-width: none;
-  border: 0;
-  border-radius: 0;
 }
 
 .iread-cover-replace__frame > img {
   width: 100%;
-  height: 100%;
-  object-fit: contain;
+  height: auto;
 }
 
 .iread-cover-replace__fallback {
@@ -2165,10 +2198,13 @@ html:has([data-bottom-navigation]) {
   gap: calc(var(--spacing) * 3);
 }
 
+.iread-home__widgets > :first-child {
+  grid-column: 1 / -1;
+}
+
 .iread-home__widgets {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  grid-auto-rows: minmax(0, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-content: stretch;
   gap: calc(var(--spacing) * 3);
   min-width: 0;
@@ -2232,7 +2268,6 @@ html:has([data-bottom-navigation]) {
 }
 
 .iread-home__continue:hover,
-.iread-book-card:not(.iread-book-card--compact):hover,
 .iread-book-list__item:hover {
   background-color: color-mix(in srgb, var(--card) 88%, var(--primary));
 }
@@ -2442,37 +2477,95 @@ html:has([data-bottom-navigation]) {
   height: 1.5rem;
 }
 
-/* 连续阅读 7 天点阵 */
+/* 每周一列。固定星期标签，窄屏只滚动日期。 */
 .iread-home-streak {
+  min-width: 0;
+  font-size: .75rem;
+  color: var(--muted-foreground);
+}
+
+.iread-home-streak__summary {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: calc(var(--spacing) * 1);
-  margin: 0;
-  margin-top: auto;
-  padding: 0;
-  list-style: none;
+  gap: .25rem;
+  margin-block-end: .25rem;
+}
+
+.iread-home-streak__calendar {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr);
+  align-items: start;
+}
+
+.iread-home-streak__scroll {
+  display: grid;
+  grid-template-columns: repeat(53, minmax(var(--iread-day-size, 1.125rem), 1fr));
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.iread-home-streak__week {
+  display: grid;
+  grid-template-rows: 1.5rem repeat(7, var(--iread-day-size, 1.125rem));
+  min-width: 0;
+  font-size: .6875rem;
+  line-height: 1.125rem;
+  white-space: nowrap;
+}
+
+.iread-home-streak__week > :first-child {
+  width: max-content;
+  padding-inline-start: 2px;
+  line-height: 1.5rem;
+}
+
+.iread-home-streak__week:nth-last-child(-n+2) > :first-child {
+  justify-self: end;
 }
 
 .iread-home-streak__day {
-  display: flex;
-  flex: 1;
-  justify-content: center;
+  display: grid;
+  padding: 2px;
+  cursor: pointer;
+  border-radius: 4px;
 }
 
-.iread-home-streak__dot {
-  display: block;
-  width: 0.5rem;
-  height: 0.5rem;
-  border: 1px solid var(--muted-foreground);
-  border-radius: 999px;
-  opacity: 0.45;
+@media (pointer: coarse) {
+  .iread-home-streak__calendar {
+    --iread-day-size: 1.5rem;
+  }
+
+  .iread-home-streak__week {
+    line-height: var(--iread-day-size);
+  }
+
+  .iread-home-streak__day {
+    padding: 3px;
+  }
 }
 
-.iread-home-streak__day[data-active="true"] .iread-home-streak__dot {
-  border-color: var(--primary);
+.iread-home-streak__day::before {
+  content: "";
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+
+.iread-home-streak__day[data-active="true"]::before {
   background: var(--primary);
-  opacity: 1;
+}
+
+.iread-home-streak__day[data-active="unknown"]::before {
+  background: transparent;
+  border: 1px dashed var(--border);
+}
+
+.iread-home-streak__day:is(:hover, [aria-pressed="true"]) {
+  box-shadow: inset 0 0 0 1px var(--iread-active-text, var(--foreground));
+}
+
+html[data-palette] .iread-shell .iread-home-streak__day:focus-visible {
+  outline-offset: -2px;
 }
 
 /* 本周 7 天迷你柱 */
@@ -2714,10 +2807,6 @@ html:has([data-bottom-navigation]) {
     grid-template-columns: repeat(6, minmax(0, 1fr));
   }
 
-  .iread-home__widgets {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .iread-home__dashboard {
     --iread-home-tile-height: auto;
   }
@@ -2952,27 +3041,10 @@ html:has([data-bottom-navigation]) {
   color: var(--accent-foreground);
 }
 
-.iread-shelf-nav__item:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -1px;
-}
-
 .iread-shelf-nav__item[data-active="true"] {
   background: var(--secondary);
   color: var(--secondary-foreground);
   font-weight: 600;
-}
-
-.iread-shelf-nav__item[data-active="true"]::before {
-  position: absolute;
-  top: 50%;
-  left: 0;
-  width: 3px;
-  height: 60%;
-  border-radius: 999px;
-  background: var(--primary);
-  content: "";
-  transform: translateY(-50%);
 }
 
 .iread-shelf-nav__row .iread-shelf-nav__item {
@@ -3905,6 +3977,55 @@ html:has([data-bottom-navigation]) {
 
 .iread-offline-library__header {
   justify-content: space-between;
+}
+
+.iread-offline-library:not([data-standalone]) .iread-offline-library__header {
+  justify-content: flex-end;
+}
+
+.iread-offline-library > .iread-page__content,
+.iread-offline-gate > .iread-page__content {
+  gap: 1rem;
+  min-width: 0;
+}
+
+.iread-offline-library[data-standalone],
+.iread-offline-gate {
+  padding-top: calc(1.25rem + env(safe-area-inset-top));
+  padding-inline: max(var(--iread-page-padding), env(safe-area-inset-left))
+    max(var(--iread-page-padding), env(safe-area-inset-right));
+}
+
+.iread-offline-library[data-standalone] h1,
+.iread-offline-gate h1 {
+  font-size: var(--iread-heading-size);
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.iread-offline-library .iread-offline-library__list:empty {
+  display: none;
+}
+
+.iread-download-management > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.iread-download-management > section {
+  margin-top: .875rem;
+  gap: .75rem;
+  font-size: .875rem;
+}
+
+.iread-download-management form {
+  align-items: end;
+}
+
+.iread-download-management form label {
+  min-width: 0;
+  flex: 1 1 9rem;
+  max-width: 16rem;
 }
 
 .iread-offline-library__list {
@@ -7127,15 +7248,43 @@ html[data-installed-pwa] :is(
 }
 
 .iread-library .iread-book-grid {
-  gap: var(--iread-card-gap-size);
+  grid-auto-rows: auto;
+  gap: calc(var(--iread-card-gap-size) * .75) var(--iread-card-gap-size);
+}
+
+.iread-library .iread-book-card {
+  height: auto;
+  gap: .375rem;
+}
+
+.iread-library .iread-book-card__information {
+  height: auto;
+  flex: none;
 }
 
 .iread-library .iread-book-card__body {
-  gap: var(--iread-card-body-gap);
+  gap: calc(var(--iread-card-body-gap) * .5);
 }
 
 .iread-library .iread-book-card__title {
+  display: block;
+  min-height: 0;
   font-size: var(--iread-card-title-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.iread-library .iread-book-card__badges {
+  min-height: 0;
+  margin: 0;
+  gap: .375rem;
+  color: var(--muted-foreground);
+  font-size: .75rem;
+  line-height: 1.35;
+}
+
+.iread-library .iread-book-card__badges [data-status="error"] {
+  color: var(--destructive);
 }
 
 .iread-library .iread-book-card__authors,
@@ -7207,47 +7356,24 @@ html[data-installed-pwa] :is(
 
 .iread-book-list {
   --iread-list-cover-width: 48px;
-  --iread-list-format-width: 4.5rem;
-  --iread-list-status-width: 5rem;
-  --iread-list-progress-width: 8.5rem;
-  --iread-list-actions-width: 7rem;
-  --iread-list-column-gap: calc(var(--spacing) * 3);
-
   display: flex;
   width: 100%;
   flex-direction: column;
-  gap: var(--iread-card-gap-size);
-}
-
-.iread-book-list[data-show-format="false"] {
-  --iread-list-format-width: 0px;
-}
-
-.iread-book-list[data-show-progress="false"] {
-  --iread-list-progress-width: 0px;
-}
-
-.iread-book-list[data-show-format="false"] .iread-book-list__format,
-.iread-book-list[data-show-progress="false"] .iread-book-list__progress,
-.iread-book-list[data-show-authors="false"] .iread-book-list__authors,
-.iread-book-list[data-show-subtitle="false"] .iread-book-list__subtitle {
-  display: none;
+  gap: calc(var(--iread-card-gap-size) * .75);
 }
 
 .iread-book-list__item {
   content-visibility: auto;
   contain-intrinsic-size: auto 5.875rem;
   display: grid;
-  grid-template-columns:
-    var(--iread-list-cover-width)
-    minmax(0, 1fr)
-    var(--iread-list-format-width)
-    var(--iread-list-status-width)
-    var(--iread-list-progress-width)
-    var(--iread-list-actions-width);
+  grid-template-columns: var(--iread-list-cover-width) minmax(0, 1fr) auto;
   align-items: center;
-  column-gap: var(--iread-list-column-gap);
-  padding: 10px 16px;
+  column-gap: .875rem;
+  padding: .625rem .75rem .625rem 1rem;
+  border: 1px solid color-mix(in srgb, var(--border) 52%, transparent);
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--card) 78%, transparent);
+  box-shadow: inset 0 1px color-mix(in srgb, white 12%, transparent), 0 2px 8px rgb(18 20 32 / 5%);
 }
 
 .iread-book-list__cover-cell {
@@ -7270,23 +7396,21 @@ html[data-installed-pwa] :is(
 }
 
 .iread-book-list__information {
-  display: grid;
-  grid-column: 2 / -2;
-  grid-template-columns: subgrid;
+  display: flex;
   align-items: center;
   min-width: 0;
-  color: inherit;
-  text-decoration: none;
+  gap: .5rem;
 }
 
-.iread-book-list__actions {
-  display: flex;
-  grid-column: 6;
-  align-items: center;
-  justify-self: end;
+.iread-book-list__actions .iread-book-actions__button {
+  width: 44px;
+  height: 44px;
+  border: 0;
+  box-shadow: none;
 }
 
 .iread-book-list__cover {
+  display: block;
   width: 100%;
   height: auto;
   flex-shrink: 0;
@@ -7312,6 +7436,7 @@ html[data-installed-pwa] :is(
 
 .iread-book-list__content {
   display: flex;
+  flex: 1;
   min-width: 0;
   flex-direction: column;
   gap: 2px;
@@ -7323,7 +7448,7 @@ html[data-installed-pwa] :is(
   width: 100%;
   min-width: 0;
   font-size: var(--iread-card-title-size);
-  font-weight: 600;
+  font-weight: 650;
   line-height: 1.4;
 }
 
@@ -7341,8 +7466,8 @@ html[data-installed-pwa] :is(
   outline-offset: -2px;
 }
 
-.iread-book-list__subtitle,
 .iread-book-list__authors {
+  color: var(--muted-foreground);
   display: block;
   min-block-size: 1.4em;
   overflow: hidden;
@@ -7354,34 +7479,15 @@ html[data-installed-pwa] :is(
   white-space: nowrap;
 }
 
-.iread-book-list__format,
-.iread-book-list__status {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-}
-
+.iread-book-list__notice,
 .iread-book-list__progress {
-  display: flex;
-  width: 100%;
-  min-width: 0;
-  align-items: center;
-  gap: calc(var(--spacing) * 2);
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-}
-
-.iread-book-list__progress [data-slot="progress"] {
-  flex: 1;
-  min-width: 0;
-}
-
-.iread-book-list__progress span {
   flex-shrink: 0;
+  color: var(--muted-foreground);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .iread-book-list__status-dot {
-  display: none;
   position: absolute;
   right: -3px;
   bottom: -3px;
@@ -7398,25 +7504,6 @@ html[data-installed-pwa] :is(
 
 .iread-book-list__status-dot[data-status="indexing"] {
   background: var(--primary);
-}
-
-@media (max-width: 900px) {
-  .iread-book-list {
-    --iread-list-cover-width: 48px;
-    --iread-list-format-width: 3.25rem;
-    --iread-list-status-width: 4.25rem;
-    --iread-list-progress-width: 4.5rem;
-    --iread-list-actions-width: 7rem;
-    --iread-list-column-gap: calc(var(--spacing) * 2);
-  }
-
-  .iread-book-list__item {
-    padding: 8px 12px;
-  }
-
-  .iread-book-list__progress {
-    justify-content: flex-end;
-  }
 }
 
 .iread-library-view-fields {
@@ -7483,66 +7570,13 @@ html[data-installed-pwa] :is(
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
+  .iread-book-list {
+    --iread-list-cover-width: 40px;
+  }
+
   .iread-book-list__item {
-    grid-template-columns: 40px minmax(0, 1fr) auto;
-    column-gap: calc(var(--spacing) * 2);
-    padding: 8px 12px;
-  }
-
-  .iread-book-list__cover-cell {
-    width: 40px;
-  }
-
-  .iread-book-list__information {
-    display: flex;
-    grid-column: 2;
-    flex-wrap: nowrap;
-    align-items: center;
-    gap: calc(var(--spacing) * 2);
-  }
-
-  .iread-book-list__content {
-    flex: 1;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-  }
-
-  .iread-book-list__title {
-    width: 100%;
-    flex: none;
-  }
-
-  .iread-book-list__authors {
-    max-width: 100%;
-    flex: none;
-  }
-
-  .iread-book-list__format,
-  .iread-book-list__status,
-  .iread-book-list__subtitle {
-    display: none;
-  }
-
-  .iread-book-list__status-dot {
-    display: block;
-  }
-
-  .iread-book-list__progress {
-    width: auto;
-    min-width: 2.5rem;
-    flex: 0 0 auto;
-    justify-content: flex-end;
-  }
-
-  .iread-book-list__progress [data-slot="progress"] {
-    display: none;
-  }
-
-  .iread-book-list__actions {
-    grid-column: 3;
-    opacity: 1;
-    pointer-events: auto;
+    column-gap: .625rem;
+    padding: .5rem .25rem .5rem .75rem;
   }
 
   .iread-library-view-fields {
@@ -8832,9 +8866,26 @@ html[data-palette] :is(.iread-shell, .iread-auth) :is([data-slot="input"], [data
   background: var(--card);
 }
 
-html[data-palette] :is(.iread-shell, .iread-navigation-drawer, .iread-auth) :focus-visible {
+html[data-palette] :is(.iread-shell, .iread-navigation-drawer, .iread-auth) :focus-visible:not(:where(select, [data-slot="select-trigger"], .iread-shelf-nav__item)) {
   outline: 2px solid var(--iread-active-text);
   outline-offset: 2px;
+}
+
+/* 原生选择框点击也可能匹配 :focus-visible。内圈在滚动容器边缘仍完整可见。 */
+html :is(select, [data-slot="select-trigger"]):focus,
+html [data-slot="select-trigger"][data-state="open"],
+.iread-shelf-nav__item:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--iread-active-text, var(--foreground)) 76%, var(--background));
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+@media (forced-colors: active) {
+  html :is(select, [data-slot="select-trigger"]):focus,
+  html [data-slot="select-trigger"][data-state="open"],
+  .iread-shelf-nav__item:focus-visible {
+    outline-color: Highlight;
+  }
 }
 
 html.dark[data-palette] button[data-variant="destructive"] {
@@ -8846,7 +8897,7 @@ html.dark[data-palette] button[data-variant="destructive"]:hover {
   background: color-mix(in srgb, var(--destructive) 88%, white);
 }
 
-html[data-palette] .iread-book-cover {
+html[data-palette] .iread-book-cover[data-cover-state="fallback"] {
   border-color: color-mix(in srgb, var(--foreground) 8%, transparent);
   box-shadow: var(--iread-cover-shadow);
 }
@@ -8866,6 +8917,9 @@ html[data-palette] :is(.iread-book__summary, .iread-book__activity, .iread-book_
 
   html[data-palette] .iread-book-card__cover-link:hover .iread-book-cover {
     transform: translateY(-2px);
+  }
+
+  html[data-palette] .iread-book-card__cover-link:hover .iread-book-cover[data-cover-state="fallback"] {
     box-shadow: var(--iread-cover-shadow), 0 8px 16px rgb(18 20 32 / 10%);
   }
 }
@@ -9034,7 +9088,12 @@ html:not(.dark)[data-palette="pearl"] body:has(.iread-reader-shell, .iread-docum
   min-height: 65dvh;
 }
 
+.iread-not-found {
+  gap: var(--iread-section-gap);
+}
+
 .iread-not-found > p {
+  line-height: 1;
   color: var(--muted-foreground);
   font-size: 4rem;
   font-weight: 650;
@@ -9264,8 +9323,7 @@ html:not(.dark)[data-palette="pearl"] body:has(.iread-reader-shell, .iread-docum
   background: var(--primary);
   border-radius: .75rem;
 }
-.iread-log-calendar__grid button:focus-visible,
-.iread-log__filters select:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.iread-log-calendar__grid button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 .iread-log-calendar > footer {
   display: flex;
@@ -9401,7 +9459,22 @@ html:not(.dark)[data-palette="pearl"] body:has(.iread-reader-shell, .iread-docum
   background: var(--muted);
 }
 
-.iread-organize .iread-offline-library__list label { flex: 1; cursor: pointer; }
+.iread-organize .iread-offline-library__list { grid-template-columns: minmax(0, 1fr); }
+.iread-organize .iread-offline-library__list > li { min-width: 0; }
+.iread-organize .iread-offline-library__list label {
+  flex: 1 1 10rem;
+  min-width: 0;
+  flex-wrap: nowrap;
+  cursor: pointer;
+}
+.iread-organize .iread-offline-library__list label > :is(input, img) { flex-shrink: 0; }
+.iread-organize .iread-excerpts__book { flex: 1; min-width: 0; }
+.iread-organize .iread-excerpts__book strong {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .iread-organize .iread-offline-library__list li:has(:checked) { background: var(--accent); }
 .iread-organize .iread-offline-library__list [data-slot="progress"] { max-width: 10rem; }
 
@@ -9545,6 +9618,7 @@ html:not(.dark)[data-palette="pearl"] body:has(.iread-reader-shell, .iread-docum
 .iread-annotation-list__actions { border-top: 1px solid var(--border); padding-top: .625rem; }
 .iread-settings-layout.iread-page__content {
   display: grid;
+  align-content: start;
   grid-template-columns: 11rem minmax(0, 1fr);
   align-items: start;
   gap: var(--iread-section-gap);
@@ -9603,9 +9677,23 @@ html:not(.dark)[data-palette="pearl"] body:has(.iread-reader-shell, .iread-docum
   accent-color: var(--primary);
 }
 
+.iread-download-estimate progress {
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background-color: color-mix(in srgb, var(--foreground) 9%, transparent);
+}
+.iread-download-estimate progress::-webkit-progress-bar { background-color: transparent; }
+.iread-download-estimate progress::-webkit-progress-value { background-color: var(--primary); }
+.iread-download-estimate progress::-moz-progress-bar { background-color: var(--primary); }
+@media (forced-colors: active) {
+  .iread-download-estimate progress { appearance: auto; }
+}
+
 @media (max-width: 959px) {
   .iread-settings-layout.iread-page__content { grid-template-columns: minmax(0, 1fr); }
-  .iread-settings-layout .iread-settings__navigation { padding: 0; border: 0; background: transparent; }
+  .iread-settings-layout .iread-settings__navigation { overflow: visible; padding: 0; border: 0; background: transparent; }
   .iread-settings-layout .iread-settings__navigation a { display: none; }
   .iread-settings-picker {
     display: flex;
@@ -9965,10 +10053,6 @@ html:has(.iread-document-preview__text[data-reader-mobile])::-webkit-scrollbar {
   background-color: var(--card);
 }
 .iread-excerpts__summary select { min-block-size: 2.375rem; }
-.iread-excerpts__summary select:focus-visible, .iread-excerpt-filter select:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
 .iread-excerpt-filter[data-vaul-drawer-direction="bottom"] {
   width: min(100%, 34rem);
   max-height: calc(100dvh - env(safe-area-inset-top) - .5rem);

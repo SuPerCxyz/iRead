@@ -184,7 +184,7 @@ export function BookActions({
             ref={triggerRef}
             type="button"
             size={inline && !iconOnly ? size : "icon-sm"}
-            variant={inline ? "outline" : "secondary"}
+            variant={inline ? (iconOnly ? "ghost" : "outline") : "secondary"}
             className="iread-book-actions__button"
             data-book-actions-trigger
             aria-label={`更多操作《${book.title}》`}

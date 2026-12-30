@@ -96,7 +96,11 @@ describe("library book links", () => {
     })
     const card = render(<BookCard book={item} from="/library" />)
     const row = render(<BookListItem book={item} from="/library" coverRatio="original"
-      showAuthors showProgress showFormat showSubtitle />)
+      showAuthors showProgress />)
+    expect(row).not.toContain("已整理")
+    expect(row).not.toContain("EPUB")
+    expect(row).not.toContain("iread-book-list__progress")
+    if (status === "indexing") expect(row).toContain("整理中")
 
     for (const markup of [card, row]) {
       expect(markup.match(/href="\/books\/book-1"/g)).toHaveLength(2)

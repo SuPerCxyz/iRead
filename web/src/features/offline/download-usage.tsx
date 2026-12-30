@@ -26,8 +26,8 @@ export function OfflineDownloadUsage({ catalog }: { catalog: ReturnType<typeof u
   return <div className="iread-download-estimate">
     <p role="status" data-offline-usage-bytes={bytes}>本机下载占用 {formatByteSize(bytes)}</p>
     {quota && usage !== undefined ? <>
+      <p>本站存储已用约 {formatByteSize(usage)} · 配额剩余约 {formatByteSize(Math.max(0, quota - usage))}</p>
       <progress aria-label="本站存储占用" max={quota} value={Math.min(usage, quota)} />
-      <p>本站已用约 {formatByteSize(usage)} · 浏览器配额剩余约 {formatByteSize(Math.max(0, quota - usage))}</p>
     </> : !capacity.isPending && <p>浏览器未提供存储配额估算。</p>}
     {capacity.isError && <Button size="sm" variant="outline" onClick={() => void capacity.refetch()}>重试估算</Button>}
   </div>

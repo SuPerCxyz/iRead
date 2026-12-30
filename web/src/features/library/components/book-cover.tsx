@@ -58,35 +58,33 @@ export function BookCover({
   const failed = href !== null && failedHref === href
   const hasImage = href !== null && !failed
   const className = `iread-book-cover iread-book-cover--${variant}`
-  const effectiveRatio =
-    variant === "grid" && ratio === "original" ? "2:3" : ratio
-
-  return (
-    <AspectRatio
-      ratio={ratioNumber(book, effectiveRatio)}
-      className={className}
-      data-cover-state={hasImage ? "image" : "fallback"}
-    >
-      {hasImage ? (
+  if (hasImage) {
+    const dimensions = book.cover?.width && book.cover.height ? book.cover : { width: 2, height: 3 }
+    return (
+      <div className={className} data-cover-state="image">
         <img
           key={href}
           className="iread-book-cover__image"
           src={href}
+          width={dimensions.width ?? undefined}
+          height={dimensions.height ?? undefined}
           alt={`${book.title} 封面`}
           loading={variant === "detail" ? "eager" : "lazy"}
           decoding="async"
-          onError={() => {
-            setFailedHref(href)
-          }}
+          onError={() => setFailedHref(href)}
         />
-      ) : (
-        <div className="iread-book-cover__fallback" data-cover-palette={coverPalette(book.bookId)}>
-          <span className="iread-book-cover__art" aria-hidden="true" />
-          <span className="iread-book-cover__title" title={book.title}>
-            {book.title}
-          </span>
-        </div>
-      )}
+      </div>
+    )
+  }
+
+  return (
+    <AspectRatio ratio={ratioNumber(book, ratio)} className={className} data-cover-state="fallback">
+      <div className="iread-book-cover__fallback" data-cover-palette={coverPalette(book.bookId)}>
+        <span className="iread-book-cover__art" aria-hidden="true" />
+        <span className="iread-book-cover__title" title={book.title}>
+          {book.title}
+        </span>
+      </div>
     </AspectRatio>
   )
 }

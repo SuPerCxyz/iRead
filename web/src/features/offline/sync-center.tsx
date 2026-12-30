@@ -82,7 +82,7 @@ export function SyncCenter({ books, connected = true }: { books?: OfflineCatalog
       <Button size="sm" asChild><Link to={DOWNLOADED_BOOKS_PATH}>处理同步问题</Link></Button>
     </aside> : null
   }
-  return <section aria-label="阅读进度同步" className="iread-settings-section">
+  return <section aria-label="阅读进度同步" className="iread-panel iread-settings-section">
     <h2 className="iread-settings-section__title">阅读进度同步</h2>
     {queue.isPending ? <p role="status">检查离线进度…</p> : null}
     {queue.isError ? <QueryError title="无法读取同步队列" error={queue.error} onRetry={() => void queue.refetch()} /> : null}

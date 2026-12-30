@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ApiError } from "@/lib/api"
 
+import { ReadingCalendar } from "./reading-calendar"
 import { fetchReadingGoal, putReadingGoal } from "../api"
 import { readingQueryKeys } from "../query-keys"
 import {
@@ -23,7 +24,6 @@ import {
   readingBarLevel,
   readingDaySeries,
   readingWeekDates,
-  recentReadingDates,
   validateGoalTarget,
   type ReadingStats,
   type ReadingYearGoal,
@@ -66,14 +66,13 @@ function WidgetFrame({
 
 export function StreakWidget({
   stats,
-  byDay,
+  year,
   isPending,
   isError,
   today,
 }: {
   stats: ReadingStats | undefined
-  /** 最近 7 天可能跨统计区间，日粒度数据由年区间提供。 */
-  byDay: ReadingStats["byDay"] | undefined
+  year: ReadingStats | undefined
   isPending: boolean
   isError: boolean
   today: string
@@ -94,7 +93,6 @@ export function StreakWidget({
       </WidgetFrame>
     )
   }
-  const series = readingDaySeries(byDay ?? [], recentReadingDates(today))
   return (
     <WidgetFrame
       icon={Flame}
@@ -114,22 +112,7 @@ export function StreakWidget({
         </span>
         <span className="iread-home-widget__unit">天</span>
       </p>
-      <ol className="iread-home-streak" aria-label="最近 7 天阅读情况">
-        {series.map((day) => (
-          <li
-            key={day.date}
-            className="iread-home-streak__day"
-            data-active={day.active ? "true" : "false"}
-            data-home-streak-day={day.date}
-          >
-            <span className="iread-sr-only">
-              {day.date}
-              {day.active ? " 有阅读" : " 无阅读"}
-            </span>
-            <span className="iread-home-streak__dot" aria-hidden="true" />
-          </li>
-        ))}
-      </ol>
+      <ReadingCalendar key={today} today={today} year={year} />
     </WidgetFrame>
   )
 }

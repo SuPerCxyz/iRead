@@ -52,7 +52,7 @@ export function DownloadManagement({ books }: { books: OfflineCatalogBook[] }) {
     },
     onSettled: () => { setConfirm(null); setSelected([]); setProgress("") },
   })
-  return <details onToggle={event => setOpened(event.currentTarget.open)}>
+  return <details className="iread-panel iread-download-management" onToggle={event => setOpened(event.currentTarget.open)}>
     <summary>下载预算、巡检与清理</summary>
     <section className="iread-settings-section">
       <p>预算计入已发布的本机正文资源和随书保存的字体。0 表示不设额外限制，仍受浏览器配额约束。超出预算时停止新下载，不会自动删除已有副本。</p>

@@ -159,8 +159,7 @@ export function LibraryViewFields({
           </SelectContent>
         </Select>
         <FieldDescription>
-          当前：{LIBRARY_COVER_RATIO_LABELS[value.coverRatio]}；原始比例缺少尺寸时按
-          2:3 显示。
+          当前：{LIBRARY_COVER_RATIO_LABELS[value.coverRatio]}；仅设置缺图占位比例。真实封面始终等比展示，缺少原始尺寸时占位按 2:3 显示。
         </FieldDescription>
       </Field>
 
@@ -254,7 +253,7 @@ export function LibraryViewFields({
             <FieldLabel htmlFor={`${idPrefix}-show-format`}>
               显示格式
             </FieldLabel>
-            <FieldDescription>显示图书原件的格式标记。</FieldDescription>
+            <FieldDescription>仅网格视图显示图书原件的格式标记。</FieldDescription>
           </FieldContent>
           <Switch
             id={`${idPrefix}-show-format`}
@@ -272,8 +271,7 @@ export function LibraryViewFields({
               显示副标题
             </FieldLabel>
             <FieldDescription>
-              仅在书库列表返回副标题时显示；当前服务未在列表 DTO
-              中提供副标题，开启后对现有图书无可见变化。
+              仅网格视图显示有副标题的图书信息。
             </FieldDescription>
           </FieldContent>
           <Switch

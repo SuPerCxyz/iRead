@@ -421,13 +421,7 @@ export function LibraryPage() {
                       ))}
                     </div>
                   ) : (
-                    <ItemGroup
-                      className="iread-book-list"
-                      data-show-format={view.value.showFormat}
-                      data-show-authors={view.value.showAuthors}
-                      data-show-progress={view.value.showProgress}
-                      data-show-subtitle={view.value.showSubtitle}
-                    >
+                    <ItemGroup className="iread-book-list">
                       {visible.map((book) => (
                         <BookListItem
                           key={book.bookId}
@@ -435,8 +429,6 @@ export function LibraryPage() {
                           from={from}
                           showAuthors={view.value.showAuthors}
                           showProgress={view.value.showProgress}
-                          showFormat={view.value.showFormat}
-                          showSubtitle={view.value.showSubtitle}
                           coverRatio={view.value.coverRatio}
                           selection={selecting ? selection.overlay(book) : undefined}
                           showActions={!selecting}

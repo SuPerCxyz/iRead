@@ -53,6 +53,45 @@ async function save(page, slider, change) {
   await button(page, "关闭面板").tap()
   return body.overrides.reflow
 }
+async function rapidNavigation(page, id, path, phone) {
+  // 连续操作时提示可能仅出现一帧，不能只检查最终状态。
+  await page.evaluate(() => {
+    window.interruptedNavigation = false
+    new MutationObserver(records => {
+      for (const record of records) {
+        const nodes = record.type === "characterData" ? [record.target] : record.addedNodes
+        if (Array.from(nodes).some(n => n.textContent?.includes("位置已被新的导航取代"))) window.interruptedNavigation = true
+      }
+    }).observe(document.body, { subtree: true, childList: true, characterData: true })
+  })
+  const start = await position(page)
+  for (const x of [358, 358, 358, 24, 24, 358, 358, 358, 358]) await page.touchscreen.tap(x, 389)
+  await page.waitForFunction(p => document.querySelector("foliate-view").renderer.page > p, start[1])
+  const turn = await position(page)
+  for (let i = 0; i < 3; i++) await page.touchscreen.tap(24, 389)
+  await page.waitForFunction(p => document.querySelector("foliate-view").renderer.page < p, turn[1])
+  await wake(page)
+  await button(page, "上一章").tap()
+  await reached(page, 2)
+  await wake(page)
+  await button(page, "下一章").tap()
+  await wake(page)
+  await page.getByRole("button", { name: /^打开目录，/ }).tap()
+  const latest = page.waitForResponse(r => r.url().endsWith(path + "/progress") && r.request().method() === "PUT" &&
+    r.request().postDataJSON().locatorPayload.spineIndex === 1 && r.ok())
+  await page.locator("[data-reader-panel=toc]").getByRole("button", { name: "第2章", exact: true }).tap()
+  await reached(page, 1)
+  await latest
+  assert.equal(await page.evaluate(() => window.interruptedNavigation), false)
+  const final = await position(page)
+  const next = await phone(true)
+  await ready(next, id, 32)
+  await reached(next, 1)
+  assert.ok(Math.abs((await position(next))[1] - final[1]) <= 1)
+  await next.close()
+  console.log("PASS 连翻、回翻、跨章与目录交错、进度及重开")
+}
+
 try {
   const setup = await browser.newContext({ baseURL: base.origin })
   const api = new AuthedApi(setup.request, base.origin)
@@ -114,6 +153,7 @@ try {
   await reached(other, 3)
   assert.ok(Math.abs((await position(other))[1] - located[1]) <= 1)
   await other.close()
+  await rapidNavigation(page, id, path, phone)
   await page.close()
   console.log("PASS 预览不取章节、503 保持位置、原位重试和跨端恢复", data.progressPercent)
 

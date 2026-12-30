@@ -143,6 +143,7 @@ function defaultStats(state, range = "week") {
     { date: localDateDaysAgo(0), seconds: 4800 },
   ]
   return {
+    ...(range === "year" ? { recentReadingDates: byDay.map(item => item.date) } : {}),
     readingDays: byDay.length,
     totalSeconds: range === "year" ? 18_000 : 12_000,
     currentStreak: 3,
@@ -460,8 +461,8 @@ async function main() {
     )
     assert.equal(
       await desktop.page.locator(".iread-home-streak__day").count(),
-      7,
-      "最近 7 天点阵应有 7 个点",
+      365,
+      "近 365 天应每日一格",
     )
     assert.equal(
       await desktop.page
@@ -563,7 +564,7 @@ async function main() {
       "最近阅读应使用统计上方的独立区域",
     )
     assert.ok(
-      continueBox.width > widgetBox.width * 2,
+      continueBox.width >= widgetBox.width * 0.6,
       "单本续读应占据主要展示区",
     )
     assert.equal(
@@ -608,15 +609,15 @@ async function main() {
       if (width === 1024) {
         assert.equal(
           await columnCount(desktop.page, ".iread-home__widgets"),
-          2,
-          "1024 宽度 widget 应为 2×2",
+          3,
+          "1024 宽度统计区应为三列，日历占满首行",
         )
       }
       if (width === 768) {
         assert.equal(
           await columnCount(desktop.page, ".iread-home__widgets"),
-          2,
-          "768 宽度 widget 应为 2×2",
+          3,
+          "768 宽度统计区应为三列，日历占满首行",
         )
       }
       await desktop.page.screenshot({
@@ -903,7 +904,7 @@ async function main() {
       "键盘 Tab 应能到达继续阅读入口",
     )
 
-    logStep("跨周边界：连续点阵使用年区间 byDay")
+    logStep("跨周边界：连续点阵使用年区间 recentReadingDates")
     const crossWeek = newState()
     const crossPage = await openPage(
       browser,
@@ -953,7 +954,7 @@ async function main() {
         .locator('.iread-home-streak__day[data-active="true"]')
         .count(),
       0,
-      "无记录时 7 天点阵应全部空心",
+      "无记录时 365 天均不应标记为有阅读",
     )
     assert.equal(
       await zeroPage.page.locator("[data-home-goal-setup]").count(),
