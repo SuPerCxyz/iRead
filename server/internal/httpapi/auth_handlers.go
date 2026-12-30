@@ -75,6 +75,11 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if state.session != nil {
+		profile, err := s.store.GetSessionProfile(r.Context(), state.session.ID, now, false)
+		if err != nil {
+			s.internalError(w, r, "读取显示资料失败", err)
+			return
+		}
 		csrfToken, expiresAt, err := s.rotateSessionCSRF(r.Context(), state.session, now)
 		if err != nil {
 			s.internalError(w, r, "刷新会话 CSRF 失败", err)
@@ -86,7 +91,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 			CSRFToken:          csrfToken,
 			CSRFExpiresAt:      expiresAt.UTC().Format(time.RFC3339),
 			PasswordConfigured: admin.PasswordHash != "",
-			Profile:            s.sessionProfile(state.session.ID, admin.PasswordHash != ""),
+			Profile:            sessionProfile(profile, admin.PasswordHash != ""),
 		})
 		return
 	}
@@ -235,7 +240,7 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		CSRFToken:          csrfToken,
 		CSRFExpiresAt:      session.CSRFExpiresAt.UTC().Format(time.RFC3339),
 		PasswordConfigured: true,
-		Profile:            s.profiles.remember(session, "password", auth.OIDCProfile{}),
+		Profile:            &authProfile{Method: "password"},
 	})
 }
 
@@ -309,9 +314,6 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if oldSessionID != "" {
-		s.profiles.forget(oldSessionID)
-	}
 	s.setSessionCookie(w, sessionCookie, now)
 	s.clearPreAuthCookie(w)
 	s.limiter.Reset(ip)
@@ -321,7 +323,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		CSRFToken:          csrfToken,
 		CSRFExpiresAt:      session.CSRFExpiresAt.UTC().Format(time.RFC3339),
 		PasswordConfigured: true,
-		Profile:            s.profiles.remember(session, "password", auth.OIDCProfile{}),
+		Profile:            &authProfile{Method: "password"},
 	})
 }
 
@@ -345,7 +347,6 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 			s.internalError(w, r, "撤销会话失败", err)
 			return
 		}
-		s.profiles.forget(state.session.ID)
 	}
 	if state.preAuth != nil {
 		if err := s.store.DeleteAuthContext(r.Context(), state.preAuth.ID); err != nil {
@@ -493,7 +494,6 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 				s.internalError(w, r, "撤销会话失败", err)
 				return
 			}
-			s.profiles.forget(session.ID)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

@@ -105,7 +105,7 @@ func (s *Store) CreateAdminSession(ctx context.Context, passwordHash string, now
 	if affected == 0 {
 		return false, nil
 	}
-	if err := insertSession(ctx, tx, session); err != nil {
+	if err := insertSession(ctx, tx, session, SessionProfile{Method: "password"}); err != nil {
 		return false, err
 	}
 	if preAuthID != "" {
@@ -121,22 +121,23 @@ func (s *Store) CreateAdminSession(ctx context.Context, passwordHash string, now
 
 // CreateSession 创建新会话；可同时撤销旧会话并删除预认证上下文。
 func (s *Store) CreateSession(ctx context.Context, session SessionRecord, revokeSessionID, preAuthID string) error {
-	return s.createSession(ctx, session, revokeSessionID, preAuthID, false)
+	return s.createSession(ctx, session, revokeSessionID, preAuthID, SessionProfile{Method: "password"})
 }
 
 // CreateOIDCSession 原子消费有效预认证、创建缺失管理员并签发会话。
-func (s *Store) CreateOIDCSession(ctx context.Context, session SessionRecord, preAuthID string) error {
-	return s.createSession(ctx, session, "", preAuthID, true)
+func (s *Store) CreateOIDCSession(ctx context.Context, session SessionRecord, preAuthID string, profile SessionProfile) error {
+	profile.Method = "oidc"
+	return s.createSession(ctx, session, "", preAuthID, profile)
 }
 
-func (s *Store) createSession(ctx context.Context, session SessionRecord, revokeSessionID, preAuthID string, oidcLogin bool) error {
+func (s *Store) createSession(ctx context.Context, session SessionRecord, revokeSessionID, preAuthID string, profile SessionProfile) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("开始会话事务失败: %w", err)
 	}
 	defer func() { _ = rollbackAuthTx(tx) }()
 
-	if oidcLogin {
+	if profile.Method == "oidc" {
 		result, err := tx.ExecContext(ctx, `
 			DELETE FROM auth_contexts WHERE id = ? AND used_at IS NULL AND expires_at > ?`,
 			preAuthID, formatAuthTime(session.CreatedAt))
@@ -169,7 +170,7 @@ func (s *Store) createSession(ctx context.Context, session SessionRecord, revoke
 			return fmt.Errorf("撤销旧会话失败: %w", err)
 		}
 	}
-	if err := insertSession(ctx, tx, session); err != nil {
+	if err := insertSession(ctx, tx, session, profile); err != nil {
 		return err
 	}
 	if preAuthID != "" {
@@ -183,7 +184,7 @@ func (s *Store) createSession(ctx context.Context, session SessionRecord, revoke
 	return nil
 }
 
-func insertSession(ctx context.Context, tx *sql.Tx, session SessionRecord) error {
+func insertSession(ctx context.Context, tx *sql.Tx, session SessionRecord, profile SessionProfile) error {
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO sessions (
 			id, user_id, csrf_hash, csrf_expires_at, created_at, last_seen_at,
@@ -201,6 +202,11 @@ func insertSession(ctx context.Context, tx *sql.Tx, session SessionRecord) error
 	)
 	if err != nil {
 		return fmt.Errorf("创建会话失败: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO session_profiles(session_id,method,name,preferred_username,avatar)
+ VALUES(?,?,?,?,?)`, session.ID, profile.Method, profile.Name, profile.PreferredUsername, profile.Avatar)
+	if err != nil {
+		return fmt.Errorf("保存会话资料失败: %w", err)
 	}
 	return nil
 }

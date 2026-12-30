@@ -82,6 +82,9 @@ func run() error {
 		}
 	}()
 
+	if err := database.DeleteExpiredSessionProfiles(ctx, time.Now(), ""); err != nil {
+		return fmt.Errorf("清理过期会话资料失败: %w", err)
+	}
 	libraryService, err := library.NewService(library.Config{
 		Store:    database,
 		BooksDir: cfg.BooksDir,
@@ -182,15 +185,25 @@ func run() error {
 		serveErr <- httpServer.ListenAndServe()
 	}()
 
-	select {
-	case err := <-serveErr:
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("HTTP 服务失败: %w", err)
+	cleanup := time.NewTicker(15 * time.Minute)
+	defer cleanup.Stop()
+serve:
+	for {
+		select {
+		case <-cleanup.C:
+			if err := database.DeleteExpiredSessionProfiles(ctx, time.Now(), ""); err != nil && ctx.Err() == nil {
+				logger.Warn("清理过期会话资料失败", "error", err)
+			}
+		case err := <-serveErr:
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				return fmt.Errorf("HTTP 服务失败: %w", err)
+			}
+			return nil
+		case <-ctx.Done():
+			break serve
 		}
-		return nil
-	case <-ctx.Done():
-		logger.Info("收到退出信号，开始关闭", "addr", cfg.Addr, "version", version)
 	}
+	logger.Info("收到退出信号，开始关闭", "addr", cfg.Addr, "version", version)
 
 	// 先停止任务 worker（把运行中任务释放回队列），再关闭 HTTP 与数据库。
 	managerStopCtx, managerStopCancel := context.WithTimeout(context.Background(), 10*time.Second)

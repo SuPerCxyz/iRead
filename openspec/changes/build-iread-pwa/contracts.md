@@ -34,7 +34,7 @@ JSON端点统一错误表：400 `invalid_request`，401 `unauthenticated`，403 
 | GET `/auth/oidc/callback` | 授权码及 state，携带原预认证 Cookie | 仅当一次性授权和配置的管理员身份验证通过才原子创建缺失的管理员并签发 `iread_session`，并以 303 返回安全的同源应用入口。失败提供固定提示。 |
 | POST `/auth/logout` | CSRF头 | 204；撤销会话并过期Cookie；无会话但具备有效预认证CSRF上下文时仍204 |
 
-已认证响应的 `profile` 为 `{method:"oidc"|"password"|"development"|"unknown",name?,preferredUsername?,avatarUrl?}`。展示优先使用 preferredUsername，其次 name，缺失时使用管理员等身份回退。avatarUrl 只允许同源固定路径 `/api/v1/auth/avatar`。不把资料写入浏览器持久存储，注销后清除。
+已认证响应的 `profile` 为 `{method:"oidc"|"password"|"development"|"unknown",name?,preferredUsername?,avatarUrl?}`。展示优先使用 preferredUsername，其次 name，缺失时使用管理员等身份回退。avatarUrl 只允许同源固定路径 `/api/v1/auth/avatar`。不把资料写入浏览器持久存储。0034 起服务端按有效会话保存最少展示资料，重启后仍可读取。注销或撤销清除，旧版会话无资料时保持原降级规则。
 
 密码采用成熟库的安全散列及独立随机salt，不在前端源码、URL、日志或本地存储中保存密码/会话Token。生产仅HTTPS，Cookie为Secure、HttpOnly、SameSite，限制Path/Domain范围；登录刷新会话标识，设置绝对/空闲到期。开发本机例外不能自动延伸成公网部署授权。初始化保护必须在首次公网暴露前完成，不能让任意访客抢先设管理员密码。
 

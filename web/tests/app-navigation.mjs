@@ -51,7 +51,9 @@ async function verifySelectedLink(nav, name) {
   const current = nav.locator('[data-sidebar="menu-button"][aria-current="page"]').filter({ hasText: name })
   await current.waitFor()
   assert.equal(await current.innerText(), name)
-  const state = await current.evaluate(link => {
+  const state = await current.evaluate(async link => {
+    // 路由更新先于选中颜色的过渡结束，等该链接稳定再比对主题令牌。
+    await Promise.allSettled(link.getAnimations().map(animation => animation.finished))
     const style = getComputedStyle(link)
     const reference = document.createElement("span")
     reference.style.backgroundColor = "var(--sidebar-accent)"

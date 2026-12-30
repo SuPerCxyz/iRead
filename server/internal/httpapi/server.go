@@ -63,7 +63,6 @@ type Server struct {
 	limiter          *auth.RateLimiter
 	oidc             *auth.OIDC
 	oidcConfigError  bool
-	profiles         profileCache
 	now              func() time.Time
 	libraryHandlers  *LibraryHandlers
 	taskHandlers     *TaskHandlers

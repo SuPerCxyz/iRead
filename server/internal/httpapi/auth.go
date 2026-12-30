@@ -179,6 +179,10 @@ func (s *Server) loadRequestAuth(r *http.Request) (*requestAuthState, error) {
 				record.IdleExpiresAt = idleExpires
 			}
 			state.session = &record
+		} else if found && record.RevokedAt == nil {
+			if err := s.store.DeleteExpiredSessionProfiles(r.Context(), now, record.ID); err != nil {
+				return nil, err
+			}
 		}
 	}
 

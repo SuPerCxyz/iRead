@@ -11,13 +11,18 @@ import { isAbsolute, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 
 import { chromium } from "playwright"
-import { accountMenuButton, logoutFromMenu } from "./auth-helpers.mjs"
+import { accountMenuButton, AuthedApi, logoutFromMenu } from "./auth-helpers.mjs"
 import { verifyInstalledNavigation, verifyNavigation } from "./app-navigation.mjs"
 
 const binary = process.env.IREAD_OIDC_TEST_BINARY
+const previousBinary = process.env.IREAD_OIDC_LEGACY_BINARY
 const webDir = process.env.IREAD_OIDC_TEST_WEB_DIR
 assert.ok(binary && webDir && isAbsolute(binary) && isAbsolute(webDir), "需要测试二进制和 Web 产物的绝对路径")
 await access(binary)
+if (previousBinary) {
+  assert.ok(isAbsolute(previousBinary))
+  await access(previousBinary)
+}
 await access(join(webDir, "index.html"))
 
 const mockClientId = "iread-browser-test"
@@ -28,6 +33,9 @@ const password = randomUUID()
 const username = "松岛读者LongUnbrokenAccountNameForNarrowScreens"
 const picturePath = "/api/users/" + subject + "/profile-picture.png"
 const image = await readFile(join(webDir, "pwa-64x64.png"))
+const updatedImage = await readFile(join(webDir, "maskable-icon-512x512.png"))
+let updated = false
+let pictureRequests = 0
 let brokenImage = false
 const callbackPath = "/api/v1/auth/oidc/callback"
 const target = "/library?format=epub#oidc-test"
@@ -49,7 +57,7 @@ function signIdentity(grant) {
   const encoded = [
     encode({ alg: "RS256", kid: jwk.kid }),
     encode({
-      preferred_username: username, name: "松岛", picture: issuer + picturePath,
+      preferred_username: updated ? "海边来信" : username, name: "松岛", picture: issuer + picturePath,
       iss: issuer, aud: mockClientId, sub: grant.subject, nonce: grant.query.get("nonce"),
       iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 60,
     }),
@@ -72,7 +80,8 @@ async function simulateIdentityProvider(request, response) {
       return
     case picturePath:
       assert.ok(!request.headers.authorization && !request.headers.cookie)
-      response.writeHead(200, { "Content-Type": "image/png" }).end(brokenImage ? "invalid" : image)
+      pictureRequests++
+      response.writeHead(200, { "Content-Type": "image/png" }).end(brokenImage ? "invalid" : updated ? updatedImage : image)
       return
     case "/keys":
       writeJson(response, { keys: [jwk] })
@@ -175,10 +184,10 @@ async function status() {
   return (await response.json()).data
 }
 
-async function startApp(folder = "main", mode = "on") {
+async function startApp(folder = "main", mode = "on", executable = binary) {
   await stopApp()
   const root = join(workspace, folder)
-  app = spawn(binary, [], {
+  app = spawn(executable, [], {
     stdio: ["ignore", "ignore", "ignore"],
     env: {
       IREAD_ADDR: "127.0.0.1:" + appPort, IREAD_ENV: "development",
@@ -196,6 +205,139 @@ async function startApp(folder = "main", mode = "on") {
     if (health?.ok) break
     assert.ok(app.exitCode === null && Date.now() < readyUntil, "独立 iRead 未启动")
     await delay(100)
+  }
+}
+
+const avatar = "/api/v1/auth/avatar"
+const sessions = "/api/v1/auth/sessions"
+
+async function imageDigest(context) {
+  const response = await context.request.get(avatar)
+  assert.equal(response.status(), 200)
+  assert.match(response.headers()["cache-control"], /no-store/)
+  assert.equal(response.headers()["cross-origin-resource-policy"], "same-origin")
+  assert.equal(response.headers()["content-type"], "image/png")
+  return createHash("sha256").update(await response.body()).digest("hex")
+}
+
+async function loadedAvatar(page, name) {
+  await page.getByRole("button", { name: "账号菜单，" + name, exact: true }).waitFor()
+  await page.waitForFunction(() => document.querySelector(".iread-account-trigger img")?.naturalWidth > 0)
+}
+
+async function verifyAvatarRecovery(context) {
+  // 只在当前页面拦截头像。登录、会话校验与恢复后的图片都走真实服务。
+  const probe = await browser.newPage({ baseURL: base, storageState: await context.storageState(), serviceWorkers: "block" })
+  try {
+    probe.setDefaultTimeout(8000)
+    let attempts = 0
+    let fail = true
+    await probe.route("**" + avatar, route => {
+      attempts++
+      return fail ? route.fulfill({ status: 503, body: "" }) : route.continue()
+    })
+    await probe.goto("/library")
+    const initial = accountMenuButton(probe).getByText("松", { exact: true })
+    await initial.waitFor()
+    fail = false
+    await loadedAvatar(probe, username)
+    assert.equal(attempts, 2)
+    fail = true
+    attempts = 0
+    await probe.reload()
+    await initial.waitFor()
+    // 覆盖两次自动退避并观察其后的静止期。
+    await delay(5600)
+    assert.equal(attempts, 3)
+    await initial.waitFor()
+    fail = false
+    await probe.evaluate(() => {
+      window.dispatchEvent(new Event("online"))
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))
+    })
+    await loadedAvatar(probe, username)
+    assert.equal(attempts, 4)
+  } finally {
+    await probe.close()
+  }
+}
+
+async function verifyPersistentProfile(other) {
+  const open = async () => {
+    const context = await chromium.launchPersistentContext(join(workspace, "mobile-profile"), {
+      baseURL: base, executablePath: process.env.CHROME_PATH,
+      viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    })
+    context.setDefaultTimeout(12000)
+    await context.addInitScript(() => Object.defineProperty(navigator, "standalone", { value: true }))
+    return context
+  }
+  const login = async page => {
+    await page.getByRole("button", { name: "使用 OIDC 登录", exact: true }).click()
+    await page.getByRole("link", { name: "允许授权" }).click()
+    await loadedAvatar(page, updated ? "海边来信" : username)
+  }
+  let mobile = await open()
+  try {
+    let page = await mobile.newPage()
+    await page.goto(target)
+    await login(page)
+    const original = await imageDigest(mobile)
+    const cookie = async () => (await mobile.cookies(base)).find(item => item.name === "iread_session")?.value
+    const session = await cookie()
+    assert.ok(session)
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+    const count = tokenRequests
+    const pictures = pictureRequests
+    await mobile.close()
+    // 重启服务并关闭身份提供方的发现入口。重新启动浏览器进程，不注入 Cookie。
+    discoveryAvailable = false
+    await startApp()
+    mobile = await open()
+    page = await mobile.newPage()
+    await page.goto(target)
+    await loadedAvatar(page, username)
+    assert.ok(await cookie() === session)
+    assert.equal(await imageDigest(mobile), original)
+    await page.reload()
+    await loadedAvatar(page, username)
+    await loadedAvatar(other, username)
+    assert.equal(tokenRequests, count)
+    assert.equal(pictureRequests, pictures)
+    assert.deepEqual(await page.evaluate(async () => {
+      const paths = []
+      for (const name of await caches.keys()) {
+        for (const req of await (await caches.open(name)).keys()) {
+          if (new URL(req.url).pathname.startsWith("/api/v1/auth/")) paths.push(new URL(req.url).pathname)
+        }
+      }
+      return paths
+    }), [])
+    discoveryAvailable = true
+    const loginForm = page.getByRole("button", { name: "使用 OIDC 登录", exact: true })
+    await logoutFromMenu(page)
+    await loginForm.waitFor()
+    assert.equal((await mobile.request.get(avatar)).status(), 401)
+    updated = true
+    await login(page)
+    assert.notEqual(await imageDigest(mobile), original)
+    assert.ok(await cookie() !== session)
+    await other.reload()
+    await loadedAvatar(other, username)
+    assert.equal(await imageDigest(other.context()), original)
+    const current = (await (await mobile.request.get(sessions)).json()).data.items.find(row => row.current)
+    const api = new AuthedApi(other.context().request, base)
+    assert.equal((await api.requestJson("DELETE", sessions + "/" + current.id)).status, 204)
+    assert.equal((await mobile.request.get(avatar)).status(), 401)
+    await page.reload()
+    await loginForm.waitFor()
+    assert.equal(await accountMenuButton(page).count(), 0)
+    assert.equal(await imageDigest(other.context()), original)
+    console.log("PASS 独立窗口模拟、完整关闭与服务重启、原会话恢复、重登更新、会话隔离和撤销")
+  } finally {
+    discoveryAvailable = true
+    updated = false
+    await mobile.close()
   }
 }
 
@@ -255,6 +397,8 @@ try {
   await page.reload()
   await accountButton.waitFor()
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
+  await verifyPersistentProfile(page)
+  await verifyAvatarRecovery(context)
   const pdfId = await verifyNavigation(page, username)
   await verifyInstalledNavigation(browser, context, base, username, pdfId)
   await page.goto(target)
@@ -299,6 +443,7 @@ try {
   await field(page).fill(password)
   await save(page).click()
   await page.getByText("两次输入的密码不一致。", { exact: true }).waitFor()
+  page.once("dialog", dialog => dialog.accept())
   await page.getByRole("button", { name: "取消", exact: true }).click()
   await openForm(page).click()
   assert.ok(await field(page).inputValue() === "")
@@ -337,11 +482,12 @@ try {
   await loginHeading.waitFor()
   discoveryAvailable = true
 
-  await startApp("legacy", "broken")
+  const startLegacy = mode => startApp("legacy", mode, previousBinary ?? binary)
+  await startLegacy("broken")
   await page.reload()
   await page.getByText(/OIDC 配置有误。请检查服务端配置/).waitFor()
   assert.equal(await oidcButton.count() + await localPassword.count() + await token.count(), 0)
-  await startApp("legacy", "off")
+  await startLegacy("off")
   await retry.click()
   await token.waitFor()
   assert.equal(await oidcButton.count(), 0)
@@ -351,11 +497,11 @@ try {
     await token.fill(value)
     await page.getByRole("button", { name: "设置密码并进入", exact: true }).click()
   }
-  await startApp("legacy")
+  await startLegacy("on")
   await setup(setupToken)
   await oidcButton.waitFor()
   assert.equal((await status()).initialized, false)
-  await startApp("legacy", "off")
+  await startLegacy("off")
   await page.reload()
   await setup(randomUUID())
   await page.getByText("安装令牌不正确", { exact: true }).waitFor()
@@ -364,20 +510,29 @@ try {
   await logoutFromMenu(page)
   await loginHeading.waitFor()
   assert.equal(await oidcButton.count(), 0)
-  await startApp("legacy")
+  await startLegacy("on")
   await page.reload()
   await localPassword.waitFor()
   await oidcButton.click()
   await page.getByRole("link", { name: "允许授权" }).click()
   await accountButton.waitFor()
   assert.equal((await status()).passwordConfigured, true)
-  // 重启后登录会话仍有效。混合认证方式不可推断，临时资料不应跨进程保留。
+  // 可选的真实旧库升级分支。0033 混合认证会话无持久资料，不能猜测身份。
   await startApp("legacy")
   await page.reload()
-  await accountButton.click()
-  await page.getByText("登录方式未知").waitFor()
-  await page.getByText("重新使用 OIDC 登录可刷新账号资料。").waitFor()
-  assert.equal(await accountButton.locator("img").count(), 0)
+  if (previousBinary) {
+    await accountButton.click()
+    await page.getByText("登录方式未知").waitFor()
+    await page.getByText("重新使用 OIDC 登录可刷新账号资料。").waitFor()
+    assert.equal(await accountButton.locator("img").count(), 0)
+    assert.equal((await context.request.get(avatar)).status(), 404)
+    console.log("PASS 0033 会话升级后提示重新登录")
+  } else {
+    await loadedAvatar(page, username)
+    await accountButton.click()
+    await page.getByRole("menu").getByText("OIDC 登录").waitFor()
+    console.log("未提供 IREAD_OIDC_LEGACY_BINARY，跳过真实旧库升级分支")
+  }
   await page.keyboard.press("Escape")
   await logoutFromMenu(page)
   await loginHeading.waitFor()
@@ -388,6 +543,7 @@ try {
   await page.getByText("本地密码登录").waitFor()
   await page.getByRole("menu").getByText("管理员", { exact: true }).waitFor()
   assert.equal(await accountButton.locator("img").count(), 0)
+  assert.equal((await context.request.get(avatar)).status(), 404)
   assert.equal(mockError, undefined)
   console.log("OIDC 定向浏览器通过：首次授权、拒绝、错误身份、重放、原页与离线、退出、配置切换、补设与并发、密码回退、安装令牌、已有管理员")
 } finally {

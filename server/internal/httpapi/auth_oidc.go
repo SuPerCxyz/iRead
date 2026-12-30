@@ -93,14 +93,14 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, "创建 OIDC 会话失败", err)
 		return
 	}
-	if err := s.store.CreateOIDCSession(r.Context(), session, state.preAuth.ID); err != nil {
+	display := store.SessionProfile{Name: profile.Name, PreferredUsername: profile.PreferredUsername, Avatar: profile.Avatar}
+	if err := s.store.CreateOIDCSession(r.Context(), session, state.preAuth.ID, display); err != nil {
 		if !errors.Is(err, store.ErrPreAuthExpired) {
 			s.logger.Warn("保存 OIDC 会话失败", "requestId", requestIDFromRequest(r))
 		}
 		redirectOIDCResult(w, r, attempt.ReturnTo, true)
 		return
 	}
-	s.profiles.remember(session, "oidc", profile)
 	s.setSessionCookie(w, cookie, now)
 	s.clearPreAuthCookie(w)
 	redirectOIDCResult(w, r, attempt.ReturnTo, false)

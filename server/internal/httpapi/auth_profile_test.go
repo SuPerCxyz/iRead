@@ -80,10 +80,33 @@ func TestOIDCProfileSessionHTTP(t *testing.T) {
 	env.reopen()
 	server = httptest.NewServer(env.handler)
 	defer server.Close()
-	if p := env.fetchStatus().Profile; p == nil || p.Method != "oidc" || p.AvatarURL != "" || p.Name != "" {
-		t.Fatal("重启后应回退")
+	if p := env.fetchStatus().Profile; p == nil || p.Method != "oidc" || p.AvatarURL != authAvatarPath || p.Name != "陈序" || p.PreferredUsername != "Reader" {
+		t.Fatal("重启后资料丢失")
 	}
-	get(original, 404)
+	get(original, 200)
+	if calls.Load() != 1 {
+		t.Fatal("重启后重复读取头像")
+	}
+	enableOIDCTest(t, env, provider.server.URL)
+	env.setSessionCookieValue("")
+	env.fetchStatus()
+	second := provider.approve(startOIDCTest(t, env, "/library"), map[string]any{"name": "换名"}, nil)
+	requireOIDCResult(t, env.request(http.MethodGet, second, "", ""), false, "/library")
+	if p := env.fetchStatus().Profile; p.Name != "换名" || p.AvatarURL != "" {
+		t.Fatal("新会话混入旧资料")
+	}
+	if rec := env.request(http.MethodGet, authAvatarPath, "", ""); rec.Code != 404 {
+		t.Fatal("新会话可读取旧头像")
+	}
+	get(original, 200)
+	if env.logout().Code != 204 {
+		t.Fatal("第二个会话退出失败")
+	}
+	env.setSessionCookieValue(original.Value)
+	if env.fetchStatus().Profile.Name != "陈序" {
+		t.Fatal("新会话影响旧资料")
+	}
+	get(original, 200)
 	if env.logout().Code != 204 {
 		t.Fatal("退出失败")
 	}
@@ -133,7 +156,7 @@ func TestOIDCProfileFallbackAndBoundaries(t *testing.T) {
 		}
 		id := auth.HashToken(env.sessionCookieToken())
 		env.logout()
-		if env.server.profiles.current(id).info.Method != "" {
+		if p, err := env.store.GetSessionProfile(t.Context(), id, env.server.now(), true); err != nil || p.Method != "" {
 			t.Fatal("退出仍有资料")
 		}
 		env.fetchStatus()
@@ -146,7 +169,7 @@ func TestOIDCProfileFallbackAndBoundaries(t *testing.T) {
 	}
 	env.reopen()
 	enableOIDCTest(t, env, provider.server.URL)
-	if p := env.fetchStatus().Profile; p.Method != "unknown" || p.Name != "" {
-		t.Fatal("混合旧会话不能推测身份")
+	if p := env.fetchStatus().Profile; p.Method != "password" || p.Name != "" || p.AvatarURL != "" {
+		t.Fatal("重启后密码会话应保持独立")
 	}
 }

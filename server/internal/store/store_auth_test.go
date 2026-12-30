@@ -269,17 +269,24 @@ func TestOIDCBootstrapRollbackAndSessionGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := SessionRecord{ID: "invalid", UserID: "admin", CSRFHash: auth.HashToken("csrf"), CreatedAt: now, LastSeenAt: now, CSRFExpiresAt: now.Add(time.Minute), IdleExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(2 * time.Hour)}
-	if db.CreateOIDCSession(ctx, session, id) == nil {
+	if db.CreateOIDCSession(ctx, session, id, SessionProfile{}) == nil {
 		t.Fatal("预期会话约束失败")
 	}
 	if found, err := db.AdminExists(ctx); err != nil || found {
 		t.Fatal("会话失败未回滚管理员")
 	}
 	session.ID = auth.HashToken("session")
-	if err := db.CreateOIDCSession(ctx, session, id); err != nil {
+	if db.CreateOIDCSession(ctx, session, id, SessionProfile{Avatar: make([]byte, 131073)}) == nil {
+		t.Fatal("超限头像必须回滚登录")
+	}
+	if found, err := db.AdminExists(ctx); err != nil || found {
+		t.Fatal("资料写入失败后残留管理员")
+	}
+
+	if err := db.CreateOIDCSession(ctx, session, id, SessionProfile{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.CreateOIDCSession(ctx, session, id); err != ErrPreAuthExpired {
+	if err := db.CreateOIDCSession(ctx, session, id, SessionProfile{}); err != ErrPreAuthExpired {
 		t.Fatal("预认证不可重用")
 	}
 	if ok, err := db.SetFirstPassword(ctx, session.ID, "test", session.IdleExpiresAt); err != nil || ok {

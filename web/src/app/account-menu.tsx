@@ -1,10 +1,33 @@
 import { LogOut, UserRoundCog } from "lucide-react"
 import { DropdownMenu } from "radix-ui"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Link } from "react-router-dom"
 
 import { Button } from "@/components/ui/button"
 import { useAuth } from "@/features/auth/context"
+
+import { watchAvatarRetry } from "./avatar-retry"
+
+function SessionAvatar({ src, initial }: { src: string; initial: string }) {
+  const [attempt, setAttempt] = useState(0)
+  const [state, setState] = useState<"loading" | "failed" | "loaded">("loading")
+
+  useEffect(() => {
+    if (state !== "failed") return
+    return watchAvatarRetry(attempt, () => {
+      setAttempt(current => current + 1)
+      setState("loading")
+    })
+  }, [attempt, state])
+
+  if (state === "failed") return initial
+  const fallback = attempt > 0 && state === "loading"
+  return <>
+    {fallback && initial}
+    <img key={attempt} src={src} width={32} height={32} alt="" referrerPolicy="no-referrer"
+      hidden={fallback} onLoad={() => setState("loaded")} onError={() => setState("failed")} />
+  </>
+}
 
 export function AccountMenu() {
   const { status, devNoAuth, busy, logout } = useAuth()
@@ -18,11 +41,11 @@ export function AccountMenu() {
     unknown: "登录方式未知",
   }[method]
   const canRefresh = status?.oidcEnabled && (method === "unknown" || (method === "oidc" && !profile?.username))
-  const [failed, setFailed] = useState(false)
+  const initial = Array.from(username)[0]
   const avatar = <span className="iread-account-avatar" aria-hidden="true">
-    {profile?.avatarUrl && !failed
-      ? <img src={profile.avatarUrl} width={32} height={32} alt="" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
-      : Array.from(username)[0]}
+    {profile?.avatarUrl
+      ? <SessionAvatar key={username} src={profile.avatarUrl} initial={initial} />
+      : initial}
   </span>
   return <DropdownMenu.Root modal={false}>
     <DropdownMenu.Trigger asChild>
