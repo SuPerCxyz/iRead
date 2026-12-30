@@ -25,7 +25,11 @@ export function SettingsNavigation({ active }: { active: SettingsSection }) {
 
   return (
     <nav className="iread-settings__navigation" aria-label="设置分组">
-      <label className="iread-settings-picker">设置分组
+      <label className="iread-settings-picker"
+        onPointerDown={event => { event.currentTarget.dataset.pointerFocus = "true" }}
+        onKeyDown={event => { delete event.currentTarget.dataset.pointerFocus }}
+        onBlur={event => { delete event.currentTarget.dataset.pointerFocus }}>
+        设置分组
         <select value={active} onChange={event => {
           const next = settingsSections.find(section => section.id === event.target.value)
           if (next && confirmDraftExit()) navigate(next.path, { state: next.id === "metadata" ? source : undefined })

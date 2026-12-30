@@ -224,3 +224,11 @@ it("includes today and leap day in a rolling 365-day calendar, independently of 
   expect(parseReadingStats(STATS_PAYLOAD).recentReadingDates).toBeUndefined()
   expect(() => parseReadingStats({ ...STATS_PAYLOAD, recentReadingDates: [null] })).toThrow()
 })
+
+it("lays out the latest thirty days across a year boundary in up to six weeks", () => {
+  const dates = recentReadingDates("2026-01-05", 30)
+  expect(dates).toHaveLength(30)
+  expect(dates[0]).toBe("2025-12-07")
+  expect(dates.at(-1)).toBe("2026-01-05")
+  expect(readingWeekDates(dates[0]).indexOf(dates[0])).toBe(6)
+})

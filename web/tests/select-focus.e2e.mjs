@@ -40,20 +40,39 @@ async function change(control, value) {
   await control.page().waitForFunction(([node, expected]) => node.value === expected, [await control.elementHandle(), value])
 }
 
+async function softPicker(picker, focused) {
+  const state = await picker.evaluate(async el => {
+    await Promise.allSettled(el.getAnimations().map(a => a.finished))
+    const css = getComputedStyle(el)
+    const border = ["Top", "Right", "Bottom", "Left"].map(side =>
+      css["border" + side + "Width"] === "0px" || css["border" + side + "Color"] === "rgba(0, 0, 0, 0)")
+    return {
+      active: el.matches(":focus"), border, shadow: css.boxShadow,
+      line: css.outlineStyle === "none" || css.outlineWidth === "0px" || css.outlineColor === "rgba(0, 0, 0, 0)",
+    }
+  })
+  assert.ok(state.active === focused && state.border.every(Boolean) && state.line &&
+    (focused ? state.shadow !== "none" && !state.shadow.includes("inset") && !state.shadow.includes("0px 0px 0px 2px") : state.shadow === "none"), JSON.stringify(state))
+}
+
 async function settings(page, mobile) {
   await page.goto("/settings")
   const picker = select(page, "设置分组")
   await picker.waitFor()
+  await softPicker(picker, false)
+  await shot(page, mobile ? "default-touch" : "default-mouse")
   if (mobile) await picker.tap()
   else await picker.click()
+  await softPicker(picker, true)
+  await shot(page, mobile ? "touch" : "mouse")
   await page.keyboard.press("Escape")
   assert.equal(await picker.inputValue(), "appearance")
-  await ring(picker)
   assert.equal(await picker.evaluate(el => getComputedStyle(el.closest("nav")).overflow), "visible")
-  await shot(page, mobile ? "touch" : "mouse")
   await picker.press("Tab")
+  await softPicker(picker, false)
   await page.keyboard.press("Shift+Tab")
   await ring(picker)
+  await shot(page, mobile ? "keyboard-mobile" : "keyboard")
   if (engine === "chromium") {
     await picker.press("ArrowDown")
     await picker.press("Enter")
@@ -78,8 +97,11 @@ async function settings(page, mobile) {
   assert.equal(await custom.innerText(), original)
   if (engine === "chromium") {
     await page.emulateMedia({ forcedColors: "active" })
-    await picker.focus()
+    if (mobile) await picker.tap()
+    else await picker.click()
     await ring(picker)
+    await page.keyboard.press("Escape")
+    await shot(page, mobile ? "forced-mobile" : "forced-desktop")
     await page.emulateMedia({ forcedColors: "none" })
   }
 }

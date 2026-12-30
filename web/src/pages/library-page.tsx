@@ -188,6 +188,8 @@ export function LibraryPage() {
   useLoginOnAuthError(query.error)
 
   const books = collectBooks(query.data?.pages ?? [])
+  const showSubtitle = view.value.showSubtitle && books.some((book) => book.subtitle?.trim())
+  const showAuthors = view.value.showAuthors && books.some((book) => book.authors.length)
   const total = query.data?.pages[0]?.total ?? null
   const from = `${location.pathname}${location.search}`
   const pagesLoaded = query.data?.pages.length ?? 0
@@ -399,7 +401,8 @@ export function LibraryPage() {
               />
             ) : (
               <>
-                <LibraryResults books={books} viewKey={`${from}|${view.value.viewMode}`} loadingMore={query.isFetchingNextPage}>
+                <LibraryResults books={books} loadingMore={query.isFetchingNextPage}
+                  viewKey={JSON.stringify([from, view.value, showAuthors, showSubtitle])}>
                   {visible => view.value.viewMode === "grid" ? (
                     <div className="iread-book-grid">
                       {visible.map((book) => (
@@ -407,10 +410,10 @@ export function LibraryPage() {
                           key={book.bookId}
                           book={book}
                           from={from}
-                          showAuthors={view.value.showAuthors}
+                          showAuthors={showAuthors}
                           showProgress={view.value.showProgress}
                           showFormat={view.value.showFormat}
-                          showSubtitle={view.value.showSubtitle}
+                          showSubtitle={showSubtitle}
                           coverRatio={view.value.coverRatio}
                           selection={selecting ? selection.overlay(book) : undefined}
                           showActions={!selecting}
@@ -427,7 +430,7 @@ export function LibraryPage() {
                           key={book.bookId}
                           book={book}
                           from={from}
-                          showAuthors={view.value.showAuthors}
+                          showAuthors={showAuthors}
                           showProgress={view.value.showProgress}
                           coverRatio={view.value.coverRatio}
                           selection={selecting ? selection.overlay(book) : undefined}

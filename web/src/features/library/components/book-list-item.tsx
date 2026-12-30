@@ -76,8 +76,8 @@ export function BookListItem({
             </Link>
           </ItemTitle>
           {book.status !== "ready" ? <span className="iread-book-list__notice">{statusLabel}</span> : null}
-          {showAuthors && authors ? (
-            <ItemDescription className="iread-book-list__authors">{authors}</ItemDescription>
+          {showAuthors ? (
+            <ItemDescription className="iread-book-list__authors" aria-hidden={!authors || undefined}>{authors}</ItemDescription>
           ) : null}
         </div>
         {showProgress && (book.progress || book.finished) ? (

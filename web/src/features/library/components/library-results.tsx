@@ -75,7 +75,8 @@ export class LibraryResults extends Component<LibraryResultsProps, Layout, Visib
     const list = grid.classList.contains("iread-book-list")
     const width = list ? Number.parseFloat(style.getPropertyValue("--iread-list-cover-width")) : first.getBoundingClientRect().width
     if (!(width > 0)) return
-    const geometry = [this.props.viewKey, columns, width, gap, grid.clientWidth].join("|")
+    const ratio = first.querySelector("[data-cover-ratio]")?.getAttribute("data-cover-ratio") === "3:4" ? 3 / 4 : 2 / 3
+    const geometry = [this.props.viewKey, columns, width, gap, grid.clientWidth, ratio].join("|")
     const changed = geometry !== this.geometry
     if (changed) {
       this.heights.clear()
@@ -97,7 +98,7 @@ export class LibraryResults extends Component<LibraryResultsProps, Layout, Visib
     }
     let top = -container.getBoundingClientRect().top
     if (!this.offsets.length) {
-      this.offsets = rowOffsets(this.props.books, { columns, width, gap, list }, this.heights)
+      this.offsets = rowOffsets(count, { columns, width, gap, list, ratio }, this.heights)
       // 已挂载行上方的预估高度改变时，先按当前可见内容定位，再校正滚动位置。
       if (!changed && start && top >= this.state.above) {
         top += this.offsets[start / columns] - this.state.above

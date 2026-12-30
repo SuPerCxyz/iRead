@@ -1,25 +1,16 @@
-import type { BookSummary } from "../types"
+type RowGeometry = { columns: number; gap: number; width: number; list: boolean; ratio: number }
 
-type RowGeometry = { columns: number; gap: number; width: number; list: boolean }
-
-// 只为尚未进入视口的行估算高度。真实封面解码后由 ResizeObserver 修正。
+// 只为尚未进入视口的行估算高度。封面槽比例固定，标题与进度行等高度由 ResizeObserver 修正。
 export function rowOffsets(
-  books: Pick<BookSummary, "cover">[],
-  { columns, gap, width, list }: RowGeometry,
+  count: number,
+  { columns, gap, width, list, ratio }: RowGeometry,
   heights: ReadonlyMap<number, number>,
 ) {
   const offsets = [0]
-  for (let start = 0; start < books.length; start += columns) {
-    let height = heights.get(start)
-    if (height === undefined) {
-      height = 0
-      for (let i = start; i < Math.min(books.length, start + columns); i++) {
-        const cover = books[i].cover
-        const ratio = cover?.height && cover.width ? cover.height / cover.width : 1.5
-        const image = width * ratio
-        height = Math.max(height, list ? Math.max(44, image) + 20 : image + 76)
-      }
-    }
+  const image = width / ratio
+  const estimate = list ? Math.max(44, image) + 20 : image + 76
+  for (let start = 0; start < count; start += columns) {
+    const height = heights.get(start) ?? estimate
     offsets.push(offsets[offsets.length - 1] + height + gap)
   }
   return offsets

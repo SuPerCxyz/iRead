@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import { Heart } from "lucide-react"
 import { Link, useLocation } from "react-router-dom"
 
@@ -45,6 +45,7 @@ export function BookCard({
   onFeedback,
   variant = "standard",
 }: BookCardProps) {
+  const [imageSize, setImageSize] = useState<{ href: string; width: number; height: number } | null>(null)
   const authors = bookAuthorsFor(book).join("、")
   const subtitle = bookSubtitleFor(book)
   const location = useLocation()
@@ -86,12 +87,34 @@ export function BookCard({
     )
   }
 
+  const size = imageSize && imageSize.href === book.cover?.href ? imageSize : book.cover
+  const ratio = coverRatio === "3:4" ? 3 / 4 : 2 / 3
+  const width = size?.width && size.height ? size.width : ratio
+  const height = size?.width && size.height ? size.height : 1
+
   return (
     <article className="iread-book-card" data-book-card={book.bookId}>
       {selection}
-      <Link className="iread-book-card__cover-link" {...detailLink} tabIndex={selection ? -1 : undefined} aria-label={coverLabel}>
-        <BookCover book={book} variant="grid" ratio={coverRatio} />
-      </Link>
+      <div className="iread-book-card__frame">
+        <Link className="iread-book-card__cover-link" {...detailLink} tabIndex={selection ? -1 : undefined} aria-label={coverLabel}>
+          <BookCover book={book} variant="grid" ratio={coverRatio} onSize={setImageSize} />
+        </Link>
+        {showActions ? (
+          <div className="iread-book-card__anchor" data-fit={width / height > ratio ? "width" : "height"}>
+            {/* 空 SVG 只提供与实图一致的内在比例，菜单不嵌入链接，也无需监听窗口尺寸。 */}
+            <svg aria-hidden="true" viewBox={`0 0 ${width} ${height}`} />
+            <div className="iread-book-card__actions">
+              <BookActions
+                book={book}
+                detailFrom={from}
+                libraryDetail={libraryDetail}
+                onAddToShelf={onAddToShelf}
+                onFeedback={onFeedback}
+              />
+            </div>
+          </div>
+        ) : null}
+      </div>
       <div className="iread-book-card__information">
         <div className="iread-book-card__body">
           <Link className="iread-book-card__link" {...detailLink} tabIndex={selection ? -1 : undefined} aria-label={detailLabel}>
@@ -99,8 +122,8 @@ export function BookCard({
               {book.title}
             </h3>
           </Link>
-          {showSubtitle && subtitle ? <p className="iread-book-card__subtitle">{subtitle}</p> : null}
-          {showAuthors && authors ? <p className="iread-book-card__authors">{authors}</p> : null}
+          {showSubtitle ? <p className="iread-book-card__subtitle" aria-hidden={!subtitle || undefined}>{subtitle}</p> : null}
+          {showAuthors ? <p className="iread-book-card__authors" aria-hidden={!authors || undefined}>{authors}</p> : null}
           <div className="iread-book-card__badges">
             {showFormat ? <span>{FORMAT_LABELS[book.format]}</span> : null}
             <span data-status={book.status}>{BOOK_STATUS_LABELS[book.status]}</span>
@@ -132,17 +155,6 @@ export function BookCard({
           ) : null}
         </div>
       </div>
-      {showActions ? (
-        <div className="iread-book-card__actions">
-          <BookActions
-            book={book}
-            detailFrom={from}
-            libraryDetail={libraryDetail}
-            onAddToShelf={onAddToShelf}
-            onFeedback={onFeedback}
-          />
-        </div>
-      ) : null}
     </article>
   )
 }

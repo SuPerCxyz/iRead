@@ -1697,7 +1697,7 @@ async function main() {
     })
     assert.equal(listRestorePut.status, 200, "列表测试后应恢复视图设置")
 
-    logStep("卡片单行与封面自然比例：1920/1440/1024/768/390")
+    logStep("卡片单行与封面统一占位：1920/1440/1024/768/390")
     const equalBefore = await getSettings()
     const equalSettings = {
       ...equalBefore.value,
@@ -1717,7 +1717,7 @@ async function main() {
       baseRevision: equalBefore.revision,
       value: equalSettings,
     })
-    assert.equal(equalPut.status, 200, "自然比例测试前应保存视图设置")
+    assert.equal(equalPut.status, 200, "统一占位测试前应保存视图设置")
 
     const equalContext = await browser.newContext({
       baseURL: BASE_URL,
@@ -1784,7 +1784,7 @@ async function main() {
       .waitFor({ timeout: 15000 })
     await waitUntil(
       async () => (await equalPage.locator(".iread-book-card").count()) === 48,
-      "自然比例测试加载书库",
+      "统一占位测试加载书库",
     )
     await waitUntil(
       async () =>
@@ -1794,7 +1794,7 @@ async function main() {
         (await equalPage
           .locator(".iread-library")
           .getAttribute("data-cover-ratio")) === "original",
-      "自然比例测试视图设置生效",
+      "统一占位测试视图设置生效",
     )
 
     const widthChecks = [
@@ -1842,7 +1842,8 @@ async function main() {
               coverWidth: coverRect.width,
               coverHeight: coverRect.height,
               coverRatio: coverRect.height / coverRect.width,
-              imageRatio: img ? img.naturalHeight / img.naturalWidth : 1.5,
+              contained: !img || (getComputedStyle(img).objectFit === "contain" &&
+                getComputedStyle(img).objectPosition === "50% 50%"),
               emptyProgress: progress !== null && progress.childElementCount === 0,
               titleWrap: getComputedStyle(card.querySelector("h3")).whiteSpace,
             }
@@ -1864,7 +1865,7 @@ async function main() {
       const widths = metrics.row.map((card) => card.coverWidth)
       assert.ok(Math.max(...widths) - Math.min(...widths) <= 1)
       for (const card of metrics.row) {
-        assert.ok(Math.abs(card.coverRatio - card.imageRatio) < 0.02, "真实封面按原比例，无图回退 2:3")
+        assert.ok(card.contained && Math.abs(card.coverRatio - 1.5) < 0.02, "原始比例偏好使用 2:3 槽，图片完整居中")
         assert.ok(card.height >= card.coverHeight)
         assert.equal(card.emptyProgress, false)
         assert.equal(card.titleWrap, "nowrap")
@@ -1885,7 +1886,7 @@ async function main() {
       baseRevision: equalAfter.revision,
       value: equalBefore.value,
     })
-    assert.equal(equalRestore.status, 200, "自然比例测试后应恢复视图设置")
+    assert.equal(equalRestore.status, 200, "统一占位测试后应恢复视图设置")
 
     logStep("保存失败恢复与 revision 409 冲突")
     await page.goto(url("/settings?group=bookshelf"), {

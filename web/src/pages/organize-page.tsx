@@ -117,7 +117,9 @@ export function OrganizePage() {
         {items.map(item => <li key={item.bookId}>
           <label className="iread-excerpts__header">
             <input {...selection.input(item)} />
-            {item.coverHref?.startsWith("/api/") && <img loading="lazy" src={item.coverHref} alt="" width={40} />}
+            <span className="iread-organize__cover" aria-hidden="true">
+              {item.coverHref?.startsWith("/api/") && <img loading="lazy" src={item.coverHref} alt="" width={40} />}
+            </span>
             <span className="iread-excerpts__book"><strong title={item.title}>{item.title}</strong>
               {series ? hints.get(item.bookId) + " · " : ""}{item.format.toUpperCase()} · {item.finished ? "已读完" :
                 item.progressPercent != null ? formatProgressPercent(item.progressPercent) : "未读"}</span>

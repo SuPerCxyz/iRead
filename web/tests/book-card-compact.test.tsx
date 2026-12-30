@@ -109,3 +109,14 @@ describe("library book links", () => {
     }
   })
 })
+
+describe("library cover slots", () => {
+  it.each(["original", "2:3", "3:4"] as const)("keeps %s stable across cover shapes and missing art", (ratio) => {
+    const landscape = book({ cover: { ...book().cover!, width: 800, height: 300 } })
+    for (const item of [landscape, book(), book({ cover: null })]) {
+      const markup = render(<BookCard book={item} from="/library" coverRatio={ratio} />)
+      expect(markup).toContain(`data-cover-ratio="${ratio === "3:4" ? "3:4" : "2:3"}"`)
+      expect(markup).toContain(`data-cover-state="${item.cover ? "image" : "fallback"}"`)
+    }
+  })
+})

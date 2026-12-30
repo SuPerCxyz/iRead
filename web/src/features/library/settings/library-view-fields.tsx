@@ -159,7 +159,7 @@ export function LibraryViewFields({
           </SelectContent>
         </Select>
         <FieldDescription>
-          当前：{LIBRARY_COVER_RATIO_LABELS[value.coverRatio]}；仅设置缺图占位比例。真实封面始终等比展示，缺少原始尺寸时占位按 2:3 显示。
+          当前：{LIBRARY_COVER_RATIO_LABELS[value.coverRatio]}；网格和列表使用统一的封面占位。原始比例使用 2:3 占位，图片按原比例居中完整显示。
         </FieldDescription>
       </Field>
 

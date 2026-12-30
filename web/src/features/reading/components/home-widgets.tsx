@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "react-router-dom"
 
+import { useBottomNavigation } from "@/app/use-bottom-navigation"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -77,6 +78,7 @@ export function StreakWidget({
   isError: boolean
   today: string
 }) {
+  const days = useBottomNavigation() ? 30 : 365
   if (isPending) {
     return (
       <div className="iread-home-widget" aria-busy="true">
@@ -112,7 +114,7 @@ export function StreakWidget({
         </span>
         <span className="iread-home-widget__unit">天</span>
       </p>
-      <ReadingCalendar key={today} today={today} year={year} />
+      <ReadingCalendar key={today + days} today={today} year={year} days={days} />
     </WidgetFrame>
   )
 }
