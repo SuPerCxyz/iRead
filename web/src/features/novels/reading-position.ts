@@ -20,11 +20,11 @@ export function selectedQuote(stage: HTMLElement, view: Projection) {
   return Array.from(originalQuote(view, start, end).trim()).slice(0, 8192).join("")
 }
 
-export function readingAnchor(stage: HTMLElement, view: Projection) {
+export function readingAnchor(stage: HTMLElement, view: Projection, root = false) {
   const rect = stage.getBoundingClientRect()
   const x = rect.left + rect.width / 2
   for (const y of [72, 100, 128, 158, 208]) {
-    const top = rect.top + y
+    const top = (root ? 0 : rect.top) + y
     const line = document.elementFromPoint(x, top)?.closest<HTMLElement>("p[data-start]")
     if (!line || !stage.contains(line) || !line.textContent) continue
     const point = document.caretPositionFromPoint?.(x, top)
@@ -41,7 +41,7 @@ export function readingAnchor(stage: HTMLElement, view: Projection) {
   return ""
 }
 
-export function alignAnchor(stage: HTMLElement, view: Projection, original: number) {
+export function alignAnchor(stage: HTMLElement, view: Projection, original: number, root = false) {
   const { start } = displayRange(view, original, original + 1)
   const lines = stage.querySelectorAll<HTMLElement>("p[data-start]")
   let low = 0
@@ -67,6 +67,8 @@ export function alignAnchor(stage: HTMLElement, view: Projection, original: numb
     }
     offset -= length
   }
-  const delta = top - stage.getBoundingClientRect().top - 72
-  if (Math.abs(delta) > parseFloat(getComputedStyle(line).lineHeight)) stage.scrollTop += delta
+  const delta = top - (root ? 0 : stage.getBoundingClientRect().top) - 72
+  if (Math.abs(delta) <= parseFloat(getComputedStyle(line).lineHeight)) return
+  if (root) window.scrollBy({ top: delta, behavior: "instant" })
+  else stage.scrollTop += delta
 }

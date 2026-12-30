@@ -483,6 +483,49 @@ export class EpubEngine implements EpubReaderEngine {
     this.pan = null
   }
 
+  // foliate 在定位后的首轮滚动静止时可能不发 relocate。仅在同一文档
+  // 上发生真实单指纵滚且原生上报缺失时，补记可见原文的 CFI。
+  private observeTouchScroll(doc: Document, index: number) {
+    const renderer = this.view?.renderer
+    let pending: { epoch: number; location: ReaderLocation | null; from: number } | null = null
+    let timer = 0
+    const cancel = () => {
+      window.clearTimeout(timer)
+      pending = null
+    }
+    const settled = () => {
+      const before = pending
+      pending = null
+      if (!before || !renderer?.scrolled || renderer !== this.view?.renderer ||
+        before.epoch !== this.navigationEpoch || before.location !== this.lastLocation ||
+        this.disposed || !this.mounted || this.seekRequest || this.reflowLocation ||
+        doc !== this.currentContentDocument() || index !== this.currentIndex() ||
+        this.hasActiveContentSelection() || this.chapterErrors.has(index) ||
+        Math.abs(renderer.start - before.from) < 1) return
+      const visible = this.visibleReflowLocation(true)
+      if (!visible || visible === before.location) return
+      const location = this.scrollPosition(visible)
+      this.lastLocation = location
+      this.emitLocation(location)
+    }
+    const schedule = () => {
+      if (!pending) return
+      window.clearTimeout(timer)
+      // 等待分页器 250ms 防抖结束，优先使用它实际发布的位置。
+      timer = window.setTimeout(settled, 350)
+    }
+    renderer?.addEventListener("scroll", schedule)
+    return {
+      start: () => {
+        if (!renderer?.scrolled || this.horizontalScroll || doc !== this.currentContentDocument()) return
+        pending ??= { epoch: this.navigationEpoch, location: this.lastLocation, from: renderer.start }
+        schedule()
+      },
+      cancel,
+      cleanup: () => { cancel(); renderer?.removeEventListener("scroll", schedule) },
+    }
+  }
+
   private bindContentDocument(doc: Document, index: number): void {
     if (this.contentDocuments.has(doc)) return
     for (const entry of [...this.contentDocuments.values()]) {
@@ -585,7 +628,9 @@ export class EpubEngine implements EpubReaderEngine {
       this.pointerCount = Math.max(0, this.pointerCount - 1)
       this.pan = null
     }
+    const touchScroll = this.observeTouchScroll(doc, index)
     const touch = (event: TouchEvent) => {
+      if (event.touches.length > 1 || doc.getSelection()?.isCollapsed === false) touchScroll.cancel()
       if (event.touches.length > 1) {
         // 双指期间必须阻断 foliate paginator 自己的 touch 手势/吸附；
         // 捕获阶段处理，避免它的 doc 监听器先收到多指事件。
@@ -607,6 +652,7 @@ export class EpubEngine implements EpubReaderEngine {
         event.stopImmediatePropagation()
       } else if (event.type === "touchmove" && event.isTrusted) {
         this.cancelReflowRestore()
+        touchScroll.start()
       }
     }
     const focusLink = (event: FocusEvent) => {
@@ -621,6 +667,7 @@ export class EpubEngine implements EpubReaderEngine {
       }
     }
     const cleanup = () => {
+      touchScroll.cleanup()
       doc.removeEventListener("selectionchange", selectionChanged)
       doc.removeEventListener("selectstart", selectionStart, true)
       doc.removeEventListener("keydown", keydown)
@@ -688,6 +735,10 @@ export class EpubEngine implements EpubReaderEngine {
 
   getSeekOrigin(): ReaderLocation | null {
     const visible = this.visibleReflowLocation()
+    return visible ? this.scrollPosition(visible) : null
+  }
+
+  private scrollPosition(visible: ReaderLocation): ReaderLocation {
     const renderer = this.view?.renderer
     if (!renderer?.scrolled || !renderer.viewSize || visible?.locatorType !== "epub-cfi") return visible
     const index = visible.locatorPayload.spineIndex
@@ -2038,7 +2089,7 @@ export class EpubEngine implements EpubReaderEngine {
 
   // 滚动位置的 relocate 会延迟上报。设置变化前从首行取一个文字锚点，
   // 连续拖动期间复用首次锚点，避免从中间布局再次取样而逐步偏离。
-  private visibleReflowLocation(): ReaderLocation | null {
+  private visibleReflowLocation(scan = false): ReaderLocation | null {
     if (this.reflowLocation) return this.reflowLocation
     const renderer = this.view?.renderer
     if (!renderer?.scrolled || this.horizontalScroll) return this.lastLocation
@@ -2049,14 +2100,17 @@ export class EpubEngine implements EpubReaderEngine {
     if (renderer.start <= 0) return this.anchorLocation(index)
     const body = doc.body.getBoundingClientRect()
     const x = body.left + body.width / 2
-    const y = renderer.start + 1
-    const point = doc.caretPositionFromPoint?.(x, y)
-    const range = point ? doc.createRange() : doc.caretRangeFromPoint?.(x, y)
-    if (!range) return this.lastLocation
-    if (point) range.setStart(point.offsetNode, point.offset)
-    if (range.startContainer.nodeType !== Node.TEXT_NODE || !doc.body.contains(range.startContainer)) return this.lastLocation
-    range.collapse(true)
-    return this.locationForRange(index, range) ?? this.lastLocation
+    for (const delta of scan ? [1, 10, 22, 38, 64] : [1]) {
+      const y = renderer.start + delta
+      const point = doc.caretPositionFromPoint?.(x, y)
+      const range = point ? doc.createRange() : doc.caretRangeFromPoint?.(x, y)
+      if (!range) continue
+      if (point) range.setStart(point.offsetNode, point.offset)
+      if (range.startContainer.nodeType !== Node.TEXT_NODE || !doc.body.contains(range.startContainer)) continue
+      range.collapse(true)
+      return this.locationForRange(index, range) ?? this.lastLocation
+    }
+    return this.lastLocation
   }
 
   private cancelReflowRestore(): number {

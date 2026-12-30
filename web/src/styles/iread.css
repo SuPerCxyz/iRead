@@ -8124,6 +8124,13 @@ html[data-installed-pwa] :is(
 .iread-reader-pdf-search__snippet { color: var(--muted-foreground); white-space: normal; text-align: start; }
 .iread-reader-pdf-search__result[data-active="true"] { background: var(--accent); }
 
+/* 纵向阅读仅让引擎接管滚动，保留浏览器的原生纵向手势。 */
+.iread-reader-shell[data-browser-continuous],
+.iread-reader-shell[data-browser-continuous] :is(.iread-reader-shell__stage, .iread-pdf__viewport, .iread-comic-reader) {
+  overscroll-behavior-y: auto;
+}
+.iread-reader-shell[data-browser-continuous] .iread-reader-shell__stage { overflow: visible; }
+
 /* 移动阅读进度栏。浮层尺寸变化不参与阅读引擎的排版。 */
 .iread-reader-shell[data-installed-reader] {
   --iread-tools-edge: 6px;
@@ -9811,6 +9818,28 @@ html:not(.dark)[data-palette="pearl"] body:has(.iread-reader-shell, .iread-docum
 }
 .iread-novels textarea { resize: vertical; width: 100%; }
 .iread-novels fieldset { min-inline-size: 0; }
+.iread-novel-import { container-type: inline-size; }
+.iread-novel-import__modes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: .25rem;
+  gap: .25rem;
+  border-radius: var(--iread-panel-radius);
+  background: var(--muted);
+}
+.iread-novel-import__modes [data-slot="button"] {
+  padding-inline: .25rem;
+  min-height: 2.5rem;
+}
+.iread-novel-import__modes [aria-pressed="true"] {
+  background: var(--card);
+  color: var(--iread-active-text);
+  box-shadow: var(--shadow-sm);
+  font-weight: 600;
+}
+@container (width < 23rem) {
+  .iread-novel-import__modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .iread-novel-directory h2 { scroll-margin-top: 5rem; }
 .iread-novel-directory ul { list-style: none; padding: 0; }
 .iread-novel-directory li + li { border-top: 1px solid var(--border); }
@@ -9881,6 +9910,18 @@ html:not(.dark)[data-palette="pearl"] body:has(.iread-reader-shell, .iread-docum
   padding-inline: min(var(--novel-x, 6vw), max(0px, (100vw - 240px) / 2));
   padding-block: var(--novel-y, 4dvh);
 }
+/* 普通手机网页让浏览器滚动文档。地址栏伸缩不重新计算正文段首位置。 */
+.iread-novel-reader[data-root-scroll] {
+  position: relative;
+  height: auto;
+  min-height: 100dvh;
+  --novel-height-unit: 1svh;
+}
+.iread-novel-reader[data-root-scroll] .iread-novel-reader__body {
+  overflow: visible;
+  overscroll-behavior-y: auto;
+}
+.iread-novel-reader[data-root-scroll] > :is(.iread-novel-message, [role]) { position: fixed; }
 .iread-novel-reader__body > div { margin-inline: auto; max-width: var(--novel-width, 74ch); padding-block-end: 70px; }
 .iread-novel-reader__body h1 {
   font-size: 1.4em; font-weight: 650; line-height: 1.4; margin-block: 1em 1.25em; text-wrap: balance;
@@ -10047,19 +10088,19 @@ html:not(.dark)[data-palette="pearl"] body:has(.iread-reader-shell, .iread-docum
 .iread-novel-reader__body[data-x="10"] { --novel-x: 10vw; }
 .iread-novel-reader__body[data-x="11"] { --novel-x: 11vw; }
 .iread-novel-reader__body[data-x="12"] { --novel-x: 12vw; }
-.iread-novel-reader__body[data-y="0"] { --novel-y: 0dvh; }
-.iread-novel-reader__body[data-y="1"] { --novel-y: 1dvh; }
-.iread-novel-reader__body[data-y="2"] { --novel-y: 2dvh; }
-.iread-novel-reader__body[data-y="3"] { --novel-y: 3dvh; }
-.iread-novel-reader__body[data-y="4"] { --novel-y: 4dvh; }
-.iread-novel-reader__body[data-y="5"] { --novel-y: 5dvh; }
-.iread-novel-reader__body[data-y="6"] { --novel-y: 6dvh; }
-.iread-novel-reader__body[data-y="7"] { --novel-y: 7dvh; }
-.iread-novel-reader__body[data-y="8"] { --novel-y: 8dvh; }
-.iread-novel-reader__body[data-y="9"] { --novel-y: 9dvh; }
-.iread-novel-reader__body[data-y="10"] { --novel-y: 10dvh; }
-.iread-novel-reader__body[data-y="11"] { --novel-y: 11dvh; }
-.iread-novel-reader__body[data-y="12"] { --novel-y: 12dvh; }
+.iread-novel-reader__body[data-y="0"] { --novel-y: calc(0 * var(--novel-height-unit, 1dvh)); }
+.iread-novel-reader__body[data-y="1"] { --novel-y: calc(1 * var(--novel-height-unit, 1dvh)); }
+.iread-novel-reader__body[data-y="2"] { --novel-y: calc(2 * var(--novel-height-unit, 1dvh)); }
+.iread-novel-reader__body[data-y="3"] { --novel-y: calc(3 * var(--novel-height-unit, 1dvh)); }
+.iread-novel-reader__body[data-y="4"] { --novel-y: calc(4 * var(--novel-height-unit, 1dvh)); }
+.iread-novel-reader__body[data-y="5"] { --novel-y: calc(5 * var(--novel-height-unit, 1dvh)); }
+.iread-novel-reader__body[data-y="6"] { --novel-y: calc(6 * var(--novel-height-unit, 1dvh)); }
+.iread-novel-reader__body[data-y="7"] { --novel-y: calc(7 * var(--novel-height-unit, 1dvh)); }
+.iread-novel-reader__body[data-y="8"] { --novel-y: calc(8 * var(--novel-height-unit, 1dvh)); }
+.iread-novel-reader__body[data-y="9"] { --novel-y: calc(9 * var(--novel-height-unit, 1dvh)); }
+.iread-novel-reader__body[data-y="10"] { --novel-y: calc(10 * var(--novel-height-unit, 1dvh)); }
+.iread-novel-reader__body[data-y="11"] { --novel-y: calc(11 * var(--novel-height-unit, 1dvh)); }
+.iread-novel-reader__body[data-y="12"] { --novel-y: calc(12 * var(--novel-height-unit, 1dvh)); }
 .iread-novel-reader__body[data-width="40"] { --novel-width: 40ch; }
 .iread-novel-reader__body[data-width="50"] { --novel-width: 50ch; }
 .iread-novel-reader__body[data-width="60"] { --novel-width: 60ch; }

@@ -85,6 +85,42 @@ try {
   assert.deepEqual((await page.evaluate(readVisible, "catalog")).data.chapters.map(c => c.title), ["甲", "乙"])
   assert.ok((await page.evaluate(readVisible, "chapter")).error)
   console.log("PASS 目录、复制限制、验证与订阅、空白与过量、字形异常保护")
+  // 原生工具栏需在隔离显示器上人工或系统级触发。此处只测弹窗逻辑，不写宿主剪贴板。
+  const panel = await context.newPage()
+  panel.setDefaultTimeout(3000)
+  await panel.route("https://clipper.invalid/*", route => {
+    const name = new URL(route.request().url()).pathname.slice(1)
+    if (!["popup.html", "popup.css", "popup.js", "extract.js"].includes(name)) return route.abort()
+    return route.fulfill({ path: fileURLToPath(new URL(name, folder)) })
+  })
+  await panel.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: {
+      writeText: async text => {
+        if (window.deny) throw Error("blocked")
+        window.copied = text
+      },
+    } })
+    window.chrome.tabs = { query: async () => [{ id: 1 }] }
+    window.chrome.scripting = { executeScript: async () => [{ result: { data: {
+      schemaVersion: 1, title: "潮汐来信", author: "", partial: true, url: "https://ixdzs8.com/read/121/p1.html",
+      chapters: [{ title: "潮水", url: "https://ixdzs8.com/read/121/p1.html", text: "船帆。\n海灯。" }],
+    } } }] }
+  })
+  await panel.goto("https://clipper.invalid/popup.html")
+  await panel.locator("#readChapter").click()
+  await panel.locator("#chapter").fill("第一章 潮水")
+  await panel.locator("#chapter").press("Enter")
+  assert.equal(await panel.evaluate(() => window.copied), undefined)
+  await panel.locator("#copy").click()
+  await panel.getByText(/已复制 JSON/).waitFor()
+  const copied = await panel.evaluate(() => JSON.parse(window.copied))
+  assert.equal(copied.chapters[0].title, "第一章 潮水")
+  await panel.evaluate(() => { window.deny = true })
+  await panel.locator("#copy").click()
+  await panel.getByText(/无法写入剪贴板/).waitFor()
+  const [download] = await Promise.all([panel.waitForEvent("download"), panel.locator("#download").click()])
+  assert.deepEqual(JSON.parse(readFileSync(await download.path(), "utf8")), copied)
+  console.log("PASS 主动复制及拒绝后的文件回退（模拟剪贴板）")
 } finally {
   await context.close()
 }

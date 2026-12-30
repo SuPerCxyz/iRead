@@ -70,9 +70,9 @@ func novelFailure(err error) (int, string, string) {
 	case errors.Is(err, novelsource.ErrInvalid):
 		return 422, "novel_unsupported", "请核对站点、作品和章节链接。"
 	case errors.Is(err, novelsource.ErrRestricted):
-		return 403, "novel_restricted", "请在原站确认阅读权限。"
+		return 403, "novel_restricted", "原站拒绝访问，请在原站确认阅读权限。"
 	case errors.Is(err, novelsource.ErrVerification):
-		return 403, "novel_verification", "原站要求验证，请使用浏览器打开原站。"
+		return 403, "novel_verification", "原站要求验证。请用浏览器打开原站，手动导入有权保存的可见内容。"
 	case errors.Is(err, novelsource.ErrEncoding):
 		return 422, "novel_encoding", "编码或字形异常，请手动提供可读文本。"
 	case errors.Is(err, errNovelUnavailable):

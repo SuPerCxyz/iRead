@@ -9,7 +9,7 @@ import { ReaderPanelFrame } from "@/features/reader/shell/reader-panel"
 import { fetchReaderGlobalSettings } from "@/features/reader/shell/reader-api"
 import { readerQueryKeys } from "@/features/reader/shell/query-keys"
 import { useInstalledPwa } from "@/pwa/install-mode"
-import { getMarks, key, loadChapter, message, tocOptions, useNovel } from "./api"
+import { canAssist, getMarks, key, loadChapter, message, tocOptions, useNovel } from "./api"
 import { findAnchor, type Entry, linkOf, names, originalLink, type Chapter, type Novel, type Preferences } from "./model"
 import { useAuth } from "@/features/auth/context"
 import { ChapterPaste } from "./chapter-paste"
@@ -50,7 +50,7 @@ function Reader({ book }: { book: Novel }) {
   })
   const [local, setLocal] = useState<boolean | null>(null)
   const [savingChapter, setSavingChapter] = useState(false)
-  const [paste, setPaste] = useState<{ entry: Entry; source: string } | null>(null)
+  const [paste, setPaste] = useState<{ entry: Entry; source: string; assist?: boolean } | null>(null)
   const cleanup = local ?? clean
   const [search] = useSearchParams()
   const { state } = useLocation()
@@ -69,6 +69,7 @@ function Reader({ book }: { book: Novel }) {
   const restore = useRef<HTMLElement | null>(null)
   const stage = useRef<HTMLElement | null>(null)
   const full = useReaderFullscreen(mobile, setNotice)
+  const rootScroll = mobile && !installed && !full.fullscreen
   const sync = useNovelProgress(book)
   const prefs = usePreferences(book)
   const global = useQuery({ queryKey: readerQueryKeys.globalSettings(), queryFn: ({ signal }) => fetchReaderGlobalSettings(signal), retry: false })
@@ -187,29 +188,55 @@ function Reader({ book }: { book: Novel }) {
     if (target && page >= 0) jump({ sourceId: view?.position.sourceId ?? book.sourceId, chapterId: target.id, offset: 0, anchor: "" })
   }
 
-  const { position: readPosition } = sync
+  const { position: readPosition, record } = sync
   const restoring = useRef<number | null>(null)
   const layout = JSON.stringify(values)
-  useLayoutEffect(() => {
+  const restorePosition = useCallback(() => {
     const el = stage.current
     if (!el || !view || text.isPending) return
+    const surface = rootScroll ? document.documentElement : el
     const position = readPosition()
     const saved = position.chapterId === view.chapter.id ? position : view.position
     const index = findAnchor(view.chapter.text, saved.anchor)
-    el.scrollTop = saved.offset * (el.scrollHeight - el.clientHeight)
-    if (index !== null && projected) alignAnchor(el, projected, index)
-    restoring.current = el.scrollTop
-  }, [view, projected, text.isPending, layout, readPosition])
-  const scroll = () => {
+    const top = saved.offset * (surface.scrollHeight - surface.clientHeight)
+    if (rootScroll) window.scrollTo({ top, behavior: "instant" })
+    else el.scrollTop = top
+    if (index !== null && projected) alignAnchor(el, projected, index, rootScroll)
+    restoring.current = surface.scrollTop
+  }, [rootScroll, view, projected, text.isPending, readPosition])
+  useLayoutEffect(() => {
+    restorePosition()
+    if (!rootScroll) return
+    // 地址栏与软键盘仅改变可见高度；只在宽度改变导致重排时恢复原文锚点。
+    let width = document.documentElement.clientWidth
+    const resize = () => {
+      if (document.documentElement.clientWidth === width) return
+      width = document.documentElement.clientWidth
+      restorePosition()
+    }
+    window.addEventListener("resize", resize)
+    return () => window.removeEventListener("resize", resize)
+  }, [layout, restorePosition, rootScroll])
+
+  const blocked = busy || !!panel || !!sync.conflict || !!sync.attempt || text.isPending
+  const scroll = useCallback(() => {
     const el = stage.current
-    if (!el || !view || !projected || text.isPending || busy || sync.conflict || sync.attempt) return
-    if (restoring.current === el.scrollTop) return
+    if (!el || !view || !projected || blocked) return
+    const surface = rootScroll ? document.documentElement : el
+    if (restoring.current === surface.scrollTop) return
     restoring.current = null
-    const ratio = Math.min(1, Math.max(0, el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight)))
-    const anchor = ratio > 0 ? readingAnchor(el, projected) : ""
-    sync.record({ ...view.position, offset: ratio, anchor })
+    const distance = surface.scrollHeight - surface.clientHeight
+    if (distance <= 0) return
+    const ratio = Math.min(1, Math.max(0, surface.scrollTop / distance))
+    const anchor = ratio > 0 ? readingAnchor(el, projected, rootScroll) : ""
+    record({ ...view.position, offset: ratio, anchor })
     setOffset(ratio); hide()
-  }
+  }, [blocked, hide, projected, record, rootScroll, view])
+  useLayoutEffect(() => {
+    if (!rootScroll) return
+    window.addEventListener("scroll", scroll, { passive: true })
+    return () => window.removeEventListener("scroll", scroll)
+  }, [rootScroll, scroll])
   const current = view?.position ?? book.progress
   const failure = opening.error ?? toc.error
   const problem = failure ? message(failure) : sync.error || notice
@@ -220,6 +247,12 @@ function Reader({ book }: { book: Novel }) {
     {!toc.data?.length && toc.isSuccess && <p role="alert">暂无章节，请在原站确认或手动导入。</p>}
     {problem && !sync.conflict && <div className="iread-novel-message" role="alert">{problem}
       {failure && failedEntry && <a href={originalLink(failedEntry.url)} target="_blank" rel="noreferrer">打开原站</a>}
+      {canAssist(opening.error) && failedEntry && opening.variables && (!panel || panel === "toc") && <Button
+        variant="outline" size="sm" disabled={dirtyNote || savingChapter}
+        onClick={e => {
+          setPaste({ entry: failedEntry, source: opening.variables!.target.sourceId, assist: true })
+          openPanel("paste", e.currentTarget)
+        }}>辅助导入</Button>}
       {opening.isError && failedEntry && opening.variables && !panel && <Button variant="outline" size="sm"
         onClick={e => { setPaste({ entry: failedEntry, source: opening.variables!.target.sourceId }); openPanel("paste", e.currentTarget) }}>补录此章</Button>}
       {opening.isError && !sync.conflict && opening.variables && <Button size="sm" onClick={() => opening.mutate(opening.variables!)}>重试</Button>}
@@ -248,7 +281,7 @@ function Reader({ book }: { book: Novel }) {
     {busy && <span role="status">加载章节中…</span>}
     {panel === "toc" && prefs.update && <p role="status">{prefs.update}</p>}
   </>
-  return <main className="iread-novel-reader" data-toolbars={shown ? "visible" : "hidden"} data-mobile={mobile} data-theme={values.theme}>
+  return <main className="iread-novel-reader" data-toolbars={shown ? "visible" : "hidden"} data-mobile={mobile} data-root-scroll={rootScroll || undefined} data-theme={values.theme}>
     <header data-reader-toolbar="" hidden={!shown}>
       <Button asChild variant="ghost" size="icon" aria-label="返回小说详情"><Link to={"/novels/" + id}><ArrowLeft /></Link></Button>
       <div><strong>{book.title}</strong><small>{names[book.sources.find(s => s.id === current.sourceId)?.site ?? ""]} · {book.sources.length} 个书源</small></div>
@@ -269,7 +302,7 @@ function Reader({ book }: { book: Novel }) {
       data-size={values.fontSize} data-weight={values.fontWeight} data-line-height={values.lineHeight}
       data-font={values.fontFamily} data-indent={values.textIndent} data-space={values.paragraphSpacing}
       data-x={values.horizontalMargin} data-y={values.verticalMargin} data-align={values.align} data-width={values.maxWidth}
-      onScroll={scroll} onKeyDown={e => {
+      onScroll={rootScroll ? undefined : scroll} onKeyDown={e => {
         if (e.key === "ArrowLeft") step(-1)
         if (e.key === "ArrowRight") step(1)
       }}
@@ -293,7 +326,7 @@ function Reader({ book }: { book: Novel }) {
       onOpenChange={open => { if (!open) close() }} description="本书来源、章节与个人阅读偏好">
       <div className="iread-novels iread-novel-drawer" data-vaul-no-drag="">
         {panel !== "paste" && ui}
-        {panel === "paste" && paste && <ChapterPaste saving={setSavingChapter} id={id} entry={paste.entry} source={paste.source} dirty={setDirtyNote}
+        {panel === "paste" && paste && <ChapterPaste assist={paste.assist} saving={setSavingChapter} id={id} entry={paste.entry} source={paste.source} dirty={setDirtyNote}
           saved={chapter => {
             updated(chapter)
             setPanel(null); setNotice("已保存章节正文。")

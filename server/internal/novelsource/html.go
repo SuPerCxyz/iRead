@@ -140,7 +140,7 @@ func parsePage(body []byte, contentType string) (page, error) {
 			return ErrInvalid
 		}
 		if n.Type == html.ElementNode {
-			if has(n, "captcha", "cf-challenge-running", "cf-chl-widget", "verify-page", "geetest_panel", "challenge-form") {
+			if has(n, "captcha", "cf-chl-running", "cf-chl-block", "cf-challenge-running", "cf-chl-widget", "verify-page", "geetest_panel", "challenge-form") {
 				return ErrVerification
 			}
 			if has(n, "paywall", "vip-cover", "pay-wall", "subscribe-mask", "vip-mask", "chapter-pay", "need-subscribe", "login-mask", "paywall-mask", "reader-paywall") {
@@ -182,8 +182,23 @@ func parsePage(body []byte, contentType string) (page, error) {
 	return doc, nil
 }
 
-var verify = regexp.MustCompile(`(?i)人机验证|安全验证|验证您是人类|完成验证|验证码|访问验证|captcha|just a moment|checking your browser|security check`)
+var verify = regexp.MustCompile(`(?i)人机验证|安全验证|验证您是人类|完成验证|验证码|访问验证|captcha|just a moment|checking your browser|verify (?:that )?you are (?:a )?human|security check`)
 var denied = regexp.MustCompile(`(?i)(?:请)?登录后(继续|方可|即可|才可|可)?(免费)?(阅读|查看)|请先登录|需要登录|订阅本章|请先订阅|订阅后(方可|可|继续)?(阅读|查看)|购买本章|章节未购买|付费章节|本章为(vip|付费)|解锁本章|本章已锁定|下载.{0,10}(app|客户端).{0,6}(继续|查看|阅读)|该章节已屏蔽|无权访问|访问受限`)
+
+// IsVerificationPage 复用页面编码、验证控件及提示识别，不把脚本中的关键字当成验证。
+func IsVerificationPage(prefix []byte, contentType string) bool {
+	doc, err := parsePage(prefix, contentType)
+	if err != nil {
+		return err == ErrVerification
+	}
+	// 评论区也可能放置验证组件，仅在错误页将其作为拒绝访问的依据。
+	for _, node := range doc.nodes {
+		if has(node, "cf-turnstile", "g-recaptcha", "h-captcha") {
+			return true
+		}
+	}
+	return doc.problem() == ErrVerification
+}
 
 func (doc page) problem() error {
 	for _, n := range doc.nodes {

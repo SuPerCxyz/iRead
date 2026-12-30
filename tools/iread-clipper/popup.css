@@ -8,6 +8,7 @@ p { margin: 6px 0; text-wrap: pretty; }
 button, input, textarea { width: 100%; box-sizing: border-box; border: 1px solid GrayText; border-radius: 8px; padding: 8px; font: inherit; }
 label:not([hidden]) { display: block; margin-bottom: 8px; }
 button { cursor: pointer; }
-button[type="submit"] { background: #245b58; color: white; }
+#copy { background: #245b58; color: white; }
 textarea { display: block; font-size: 13px; resize: vertical; }
+#result:empty { display: none; }
 [role=status] { font-weight: 600; overflow-wrap: anywhere; }

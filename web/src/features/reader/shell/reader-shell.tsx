@@ -2323,6 +2323,10 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     !preview && "书签",
     !preview && annotations.supported && "标注",
   ].filter(Boolean).join("、")
+  const browserContinuous = isMobile && !installed && !fullscreen && engineReady &&
+    (isEpubReaderEngine(engine) ? epubSettings.pagination === "scroll"
+      : isPdfReaderEngine(engine) ? effectivePdfView?.layoutMode === "continuous"
+      : isComicReaderEngine(engine) && (comicSettings.mode === "continuous" || comicSettings.mode === "webtoon"))
   const activeNotice = offline ? notice ?? progressSyncMessage : progressSyncMessage ?? notice
   const restartBodyError = bookQuery.isError || manifestQuery.isError || manifest?.readingCapabilities.canRead === false ||
     engineError !== null || chapterFailure !== null || pdfOpenFailed
@@ -2333,6 +2337,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
         className="iread-reader-shell"
         data-toolbars={shell.toolbars}
         data-reader-mini-space={miniSpace || undefined}
+        data-browser-continuous={browserContinuous || undefined}
         data-installed-reader={installed && isMobile || undefined}
         data-panel={shell.panel ?? (tocOpen ? "toc" : "none")}
         data-reader-toc-docked={dockedToc || undefined}

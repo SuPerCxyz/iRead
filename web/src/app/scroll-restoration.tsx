@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react"
-import { useLocation, useNavigationType } from "react-router-dom"
+import { SHELL_PATHS } from "@/lib/path"
+import { matchPath, useLocation, useNavigationType } from "react-router-dom"
 
 const STORAGE_KEY = "iread.scroll-positions.v1"
 
@@ -48,6 +49,8 @@ function readRestoreScroll(state: unknown): number | null {
 
 export function ScrollRestoration() {
   const location = useLocation()
+  // 小说阅读器按章节和原文恢复，历史条目的像素值会覆盖跨设备位置。
+  const readingNovel = !!matchPath(SHELL_PATHS.novelReader, location.pathname)
   const navigationType = useNavigationType()
   const positions = useRef<ScrollPositions>(loadPositions())
   const activeKey = useRef(location.key)
@@ -58,6 +61,7 @@ export function ScrollRestoration() {
   }, [])
 
   useLayoutEffect(() => {
+    if (readingNovel) return
     const key = location.key
     const savedPositions = positions.current
     activeKey.current = key
@@ -83,9 +87,10 @@ export function ScrollRestoration() {
       savedPositions[key] = window.scrollY
       persistPositions(savedPositions)
     }
-  }, [location.key])
+  }, [location.key, readingNovel])
 
   useLayoutEffect(() => {
+    if (readingNovel) return
     const requested = readRestoreScroll(location.state)
     const saved = positions.current[location.key]
     const target =
@@ -100,7 +105,7 @@ export function ScrollRestoration() {
     })
 
     return () => window.cancelAnimationFrame(restoreFrame)
-  }, [location.key, location.state, navigationType])
+  }, [location.key, location.state, navigationType, readingNovel])
 
   return null
 }

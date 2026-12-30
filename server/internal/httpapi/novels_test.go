@@ -429,3 +429,85 @@ func TestNovelSourceTextCacheAndManualLines(t *testing.T) {
 		t.Fatal("manual chapter changed", current.Text, calls)
 	}
 }
+
+func TestNovelUpstreamFailures(t *testing.T) {
+	e := newAuthenticatedTestEnv(t)
+	var status int
+	var content, marker string
+	calls := 0
+	e.server.novelNet.client = &http.Client{Transport: novelTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Header.Get("Cookie")+r.Header.Get("Authorization")+r.Header.Get("Referer") != "" {
+			t.Fatal("unexpected credentials")
+		}
+		resp := novelResponse(status, content)
+		resp.Header.Set("Cf-Mitigated", marker)
+		resp.Header.Set("Set-Cookie", "secret=upstream-only")
+		return resp, nil
+	})}
+	for i, tc := range []struct {
+		status       int
+		body, marker string
+		expected     int
+		code         string
+	}{
+		{403, "Denied", "", 403, "novel_restricted"},
+		{403, "Forbidden", "blocked", 403, "novel_restricted"},
+		{403, "", " challenge ", 403, "novel_verification"},
+		{403, "<title>Just a moment...</title>", "", 403, "novel_verification"},
+		{403, "<script>const captcha = true</script>Access denied", "", 403, "novel_restricted"},
+		{429, "Too Many Requests", "", 429, "novel_busy"},
+		{429, "<form id=challenge-form></form>", "", 403, "novel_verification"},
+		{503, "Temporarily unavailable", "", 502, "novel_unavailable"},
+		{503, "<body>请完成人机验证</body>", "", 403, "novel_verification"},
+		{503, "<title>人机验证</title>" + strings.Repeat("页", 24000), "", 403, "novel_verification"},
+		{503, strings.Repeat("x", 64<<10) + "人机验证", "", 502, "novel_unavailable"},
+		{202, "", "", 502, "novel_unavailable"},
+		{202, "<div class=cf-chl-running></div>", "", 403, "novel_verification"},
+		{200, "", "CHALLENGE", 403, "novel_verification"},
+		{200, "<title>安全验证</title>", "", 403, "novel_verification"},
+	} {
+		status, content, marker = tc.status, tc.body, tc.marker
+		resp := e.request("POST", novelPath+"/preview", `{"url":"https://www.69shuba.com/book/79419.htm"}`, "application/json")
+		var result struct{ Error struct{ Code string } }
+		if resp.Code != tc.expected || json.Unmarshal(resp.Body.Bytes(), &result) != nil || result.Error.Code != tc.code || calls != i+1 || strings.Contains(resp.Body.String(), "upstream-only") || strings.Contains(resp.Header().Get("Set-Cookie"), "upstream-only") {
+			t.Fatalf("case %d: HTTP %d code %s, calls %d", i, resp.Code, result.Error.Code, calls)
+		}
+	}
+}
+
+func TestNovelChallengeKeepsCachedAndManualChapters(t *testing.T) {
+	e := newAuthenticatedTestEnv(t)
+	calls := 0
+	e.server.novelNet.client = &http.Client{Transport: novelTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		switch calls {
+		case 1:
+			return novelResponse(200, `<h1>潮声</h1><div class="chapter"><a href="p1.html">离岸</a><a href="p2.html">来信</a></div>`), nil
+		case 2:
+			return novelResponse(200, `<div class="page-content">风起。</div>`), nil
+		default:
+			return novelResponse(403, `<title>人机验证</title>`), nil
+		}
+	})}
+	n := novelCall[store.Novel](t, e, "POST", "", map[string]any{"url": novelFixture}, 200)
+	path := "/" + n.ID
+	rows := novelChapters(t, e, path, n.SourceID)
+	load := func(i int, status int) string {
+		return novelCall[store.NovelEntry](t, e, "POST", path+"/chapters/"+rows[i].ID, map[string]any{}, status).Text
+	}
+	if load(0, 200) != "风起。" {
+		t.Fatal("uncached")
+	}
+	novelCall[any](t, e, "POST", path+"/refresh", map[string]any{"sourceId": n.SourceID}, 403)
+	if load(0, 200) != "风起。" || calls != 3 {
+		t.Fatal("cached text lost")
+	}
+	load(1, 403)
+	chapter := path + "/chapters/" + rows[1].ID
+	novelCall[any](t, e, "GET", chapter, nil, 404)
+	novelCall[store.NovelEntry](t, e, "POST", chapter, map[string]any{"text": "灯亮。"}, 200)
+	if load(1, 200) != "灯亮。" || calls != 4 {
+		t.Fatal("manual chapter lost or fetched again")
+	}
+}

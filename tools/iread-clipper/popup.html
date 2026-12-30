@@ -21,8 +21,12 @@
     <label>作者（可选）<input id="author" maxlength="128"></label>
     <label id="chapterLabel">章节名<input id="chapter" maxlength="256"></label>
     <label>导出预览<textarea rows="4" readonly id="preview"></textarea></label>
-    <button type="submit">保存 JSON 文件</button>
+    <div class="actions">
+      <button type="submit" id="copy">复制 JSON</button>
+      <button type="submit" id="download">保存 JSON 文件</button>
+    </div>
+    <p role="status" id="result"></p>
   </form>
-  <p>保存后，在 iRead 的「网络小说」中选择「导入文件」。</p>
+  <p>在 iRead 的「网络小说」中选择「粘贴 JSON」或「导入文件」，预览确认后导入。</p>
 </body>
 </html>

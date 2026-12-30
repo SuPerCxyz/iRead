@@ -47,8 +47,9 @@ export const savePrefs = (id: string, prefs: Preferences) => apiPut<Preferences>
 const messages: Record<string, string> = {
   novel_offline: "内容离线模式已启用。请在设置的「内容服务联网权限」中关闭离线模式，或使用已缓存和手动录入的章节。",
   novel_homepage: "这是网站首页。请在原站选书后粘贴详情、目录或章节链接。",
-  novel_restricted: "本章访问受限。请在原站确认阅读权限。",
-  novel_verification: "原站需要人工验证。请在原站完成验证后，手动导入可见内容。",
+  novel_restricted: "原站拒绝访问。请在原站确认阅读权限。",
+  novel_busy: "请求过于频繁，请稍后再试。",
+  novel_verification: "原站需要人工验证。请在原站完成验证后，用辅助扩展导入可见内容，或手动补录。",
   novel_encoding: "文字编码异常，无法可靠识别正文。请粘贴清晰的原文。",
   novel_unavailable: "书源暂不可用，请稍后重试或更换书源。",
   novel_unsupported: "暂不支持此链接。请使用支持站点的小说链接。",
@@ -60,6 +61,19 @@ const messages: Record<string, string> = {
   preferences_conflict: "其他设备已更改偏好。请重新载入后再调整。",
   annotation_conflict: "标注已在另一台设备更新，请重新选择。",
 }
+export function needsVerification(reason: unknown) {
+  const code = reason instanceof ApiError ? reason.code : reason
+  return code === "novel_verification" || code === "novel_restricted"
+}
+
+export function sourceError(code: string) {
+  return messages[code] ?? "目录刷新未完成，请稍后重试。"
+}
+
+export function canAssist(e: unknown) {
+  return e instanceof ApiError && ["novel_verification", "novel_restricted", "novel_busy", "novel_unavailable", "novel_encoding", "novel_incomplete"].includes(e.code)
+}
+
 export function message(e: unknown) {
   if (e instanceof ApiError) return messages[e.code] || e.message || "请求未完成，请重试。"
   return e instanceof Error && !(e instanceof TypeError) ? e.message : "无法连接服务，请检查网络后重试。"

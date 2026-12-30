@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"iread/server/internal/novelsource"
 	"iread/server/internal/store"
@@ -149,16 +150,14 @@ func (s *Server) fetchNovel(ctx context.Context, site, raw string) ([]byte, stri
 		return nil, "", errNovelUnavailable
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case 401, 402, 451:
-		return nil, "", novelsource.ErrRestricted
-	case 403, 429, 503:
+	// 状态码本身不能证明存在人机验证。拒绝页只检查有限前缀，不回传原站内容。
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Cf-Mitigated")), "challenge") {
 		return nil, "", novelsource.ErrVerification
-	case 200:
-	default:
-		return nil, "", errNovelUnavailable
 	}
 	content := resp.Header.Get("Content-Type")
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", novelResponseError(resp.StatusCode, content, resp.Body)
+	}
 	media, _, _ := mime.ParseMediaType(content)
 	if media != "text/html" && media != "application/xhtml+xml" && media != "text/plain" {
 		return nil, "", errNovelUnavailable
@@ -175,6 +174,35 @@ func (s *Server) fetchNovel(ctx context.Context, site, raw string) ([]byte, stri
 		return nil, "", errNovelIncomplete
 	}
 	return body, content, nil
+}
+
+func novelResponseError(status int, contentType string, body io.Reader) error {
+	switch status {
+	case http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusAccepted:
+		const maxErrorPage = 64 << 10
+		prefix, _ := io.ReadAll(io.LimitReader(body, maxErrorPage))
+		if len(prefix) == maxErrorPage {
+			// 截断中文页面时保留最后一个完整字符，避免丢掉前部明确的验证提示。
+			last := len(prefix) - 1
+			for last > len(prefix)-utf8.UTFMax && !utf8.RuneStart(prefix[last]) {
+				last--
+			}
+			if !utf8.FullRune(prefix[last:]) {
+				prefix = prefix[:last]
+			}
+		}
+		if novelsource.IsVerificationPage(prefix, contentType) {
+			return novelsource.ErrVerification
+		}
+	}
+	switch status {
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusUnavailableForLegalReasons:
+		return novelsource.ErrRestricted
+	case http.StatusTooManyRequests:
+		return errNovelBusy
+	default:
+		return errNovelUnavailable
+	}
 }
 
 func (s *Server) novelText(ctx context.Context, site, book, raw string) (string, error) {

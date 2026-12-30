@@ -3,7 +3,7 @@ import { useLocation } from "react-router-dom"
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query"
 import { ExternalLink, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { key, message, refreshSource, remove, shelfKey, tocOptions, urlOf } from "./api"
+import { canAssist, sourceError, key, message, refreshSource, remove, shelfKey, tocOptions, urlOf } from "./api"
 import { Directory } from "./directory"
 import { readPending } from "./progress"
 import { ImportForm } from "./import-form"
@@ -22,11 +22,17 @@ export function Sources({ novel, open, busy, progress, updated, dirty, saving }:
   const [candidate, setCandidate] = useState(start?.id ?? progress.sourceId)
   const source = novel.sources.find(s => s.id === candidate) ?? novel.sources.find(s => s.id === novel.sourceId)
   const another = !!source && source.id !== novel.sourceId
-  const [adding, setAdding] = useState(false)
+  const [adding, setAdding] = useState<false | "link" | "json">(false)
+  const [importing, setImporting] = useState(false)
+  const [unsaved, setUnsaved] = useState(false)
+  const changeDirty = (value: boolean) => { setUnsaved(value); dirty?.(value) }
   const [hint, setHint] = useState("")
   const current = useQuery(tocOptions(novel.id, novel.sourceId))
   const currentTitle = current.data?.find(c => c.id === progress.chapterId)?.title
   const task = useMutation({
+    onError: (_error, variables) => {
+      if (variables.action === "refresh") void client.invalidateQueries({ queryKey: key(novel.id), exact: true })
+    },
     mutationFn: async ({ s, action }: { s: Source; action: "refresh" | "remove" | "switch" }) => {
       setHint("")
       if (action === "switch") {
@@ -50,15 +56,20 @@ export function Sources({ novel, open, busy, progress, updated, dirty, saving }:
     },
   })
   const [editing, setEditing] = useState(false)
-  const locked = busy || task.isPending || editing
+  const locked = busy || task.isPending || editing || !!adding
   return <>
     <section id="sources" className="iread-novel-sources">
       <div className="iread-novel-row">
         <h2>书源 · {novel.sources.length}</h2>
-        <Button size="sm" variant="outline" disabled={locked} onClick={() => setAdding(!adding)}>
+        <Button size="sm" variant="outline" disabled={importing || busy || task.isPending || editing} onClick={() => {
+          if (unsaved && !confirm("放弃尚未导入的内容？")) return
+          changeDirty(false); setAdding(adding ? false : "link")
+        }}>
           <Plus />{adding ? "取消添加" : "添加书源"}</Button>
       </div>
-      {adding && <ImportForm novelId={novel.id} done={() => { setAdding(false); setHint("已保存，可选择新书源。") }} />}
+      {adding && <ImportForm assist={adding === "json"} novelId={novel.id} onDirty={changeDirty}
+        onPending={value => { setImporting(value); saving?.(value) }}
+        done={() => { task.reset(); setAdding(false); setHint("已保存，可在目录核对本次导入。") }} />}
       {novel.sources.map(s => <div className="iread-novel-source" key={s.id}>
         <div className="iread-novel-row">
           <strong>{names[s.site]} · {s.id === novel.sourceId ? "当前书源" : "备选书源"}</strong>
@@ -66,7 +77,14 @@ export function Sources({ novel, open, busy, progress, updated, dirty, saving }:
         </div>
         <p>{s.title} · {s.count} 章 · {s.partial ? "目录不完整" : "已读取目录"}{s.manual && " · 手动导入"}</p>
         {s.latestTitle && <p>最新 · {s.latestTitle}</p>}
-        {s.lastError && <p role="alert">{s.lastError}</p>}
+        {(s.lastError || (task.isError && task.variables?.s.id === s.id && task.variables.action === "refresh")) && <>
+          <p role="alert">{task.isError && task.variables?.s.id === s.id ? message(task.error) : sourceError(s.lastError)}</p>
+          {!adding && (s.lastError || canAssist(task.error)) && <Button size="sm" variant="outline" disabled={locked}
+            onClick={() => {
+              setAdding("json")
+              requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".iread-novel-import textarea")?.focus())
+            }}>辅助导入</Button>}
+        </>}
         <div className="iread-novel-row">
           <Button size="sm" variant={s.id === source?.id ? "secondary" : "outline"} disabled={locked}
             onClick={() => {
@@ -85,10 +103,10 @@ export function Sources({ novel, open, busy, progress, updated, dirty, saving }:
         </div>
       </div>)}
       {task.isPending && <p role="status">正在处理…</p>}
-      {task.isError && <p role="alert">{message(task.error)}</p>}
+      {task.isError && task.variables.action !== "refresh" && <p role="alert">{message(task.error)}</p>}
       {hint && <p role="status">{hint}</p>}
     </section>
-    {source && <Directory savingChanged={saving} editingChanged={setEditing} dirty={dirty} updated={updated} id={novel.id} key={source.id} source={source.id} busy={busy || task.isPending || adding}
+    {source && <Directory savingChanged={saving} editingChanged={setEditing} dirty={dirty} updated={updated} id={novel.id} key={source.id} source={source.id} busy={busy || task.isPending || !!adding}
       start={start?.id === source.id ? state?.start : undefined}
       current={another ? undefined : progress.chapterId} targetTitle={another ? currentTitle ?? "尚未开始" : undefined}
       onOpen={entry => open({ sourceId: source.id, chapterId: entry.id, offset: 0, anchor: "" })} />}
