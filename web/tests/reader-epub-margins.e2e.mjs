@@ -115,13 +115,13 @@ function near(value, expected, label) {
   assert.ok(Math.abs(value - expected) <= 1, label + ": " + value + " vs " + expected)
 }
 
-async function checkText(page, horizontal, waitSaved, double = false) {
+async function checkText(page, horizontal, waitSaved, double = false, minimum = 0) {
   const steps = []
   for (const [key, percent] of [["Home", 0], ["ArrowRight", 1], ["ArrowRight", 2], ["End", 12]]) {
     await horizontal.press(key)
     await waitSaved()
     const m = await measuredText(page)
-    const expected = Math.min(m.host * percent / 100, (m.host - 240) / 2)
+    const expected = Math.max(minimum, Math.min(m.host * percent / 100, (m.host - 240) / 2))
     near(m.left, expected, "段落左边距")
     near(m.right, expected, "段落右边距")
     near(m.glyph, expected, "文字起点")
@@ -362,7 +362,7 @@ try {
       await waitSaved()
       assertInsets(await geometry(page), 0)
       if (!fixture) {
-        await checkText(page, horizontal, waitSaved)
+        await checkText(page, horizontal, waitSaved, false, width === 382 ? 6 : 0)
         const spacing = page.getByRole("slider", { name: "段间距" })
         await spacing.press("ArrowRight")
         await waitSaved()

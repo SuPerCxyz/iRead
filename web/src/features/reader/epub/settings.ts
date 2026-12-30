@@ -182,16 +182,19 @@ export function computeLayout(
   settings: EpubReaderSettings,
   width: number,
   height: number,
+  mobile = false,
 ): EpubLayout {
   const viewportWidth = Math.max(1, Math.round(width))
   const viewportHeight = Math.max(0, Math.round(height))
   const margin = Math.round(viewportHeight * settings.verticalMargin / 100)
-  const available = Math.round(viewportWidth * (1 - 2 * settings.horizontalMargin / 100))
+  // 复用外层留白。iOS 仍可能在内层滚动容器右侧显示系统指示条。
+  const safeWidth = mobile && settings.pagination === "scroll" ? Math.max(1, viewportWidth - 12) : viewportWidth
+  const available = Math.min(safeWidth, Math.round(viewportWidth * (1 - 2 * settings.horizontalMargin / 100)))
   const limit = settings.maxWidth === "auto"
     ? MAX_INLINE_WIDTH
     : Math.min(MAX_INLINE_WIDTH, Number(settings.maxWidth) * settings.fontSize)
   // 狭小视口宁可减少留白，也不把正文挤到最小宽度以下或撑出视口。
-  const span = clamp(Math.min(available, limit), Math.min(viewportWidth, MIN_TEXT_WIDTH), viewportWidth)
+  const span = clamp(Math.min(available, limit), Math.min(safeWidth, MIN_TEXT_WIDTH), safeWidth)
   const columns =
     settings.columns === "2" && settings.pagination === "pagination" &&
     viewportWidth >= TWO_COLUMN_MIN_WIDTH && viewportWidth > viewportHeight &&

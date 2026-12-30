@@ -131,6 +131,7 @@ import {
   ReaderTopToolbar,
 } from "./reader-toolbar"
 import { useReaderGestures } from "./use-reader-gestures"
+import { ReaderScrollbar } from "./reader-scrollbar"
 import { useReaderViewport } from "./use-reader-viewport"
 import {
   fetchBookReaderOverrides,
@@ -606,7 +607,10 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
       : [...(currentBookmarks ?? []), ...oldBookmarks]
   const title = book?.title || "阅读器"
 
-  const metrics = useReaderViewport(stageRef)
+  // 连续漫画按实际宿主排版。外层舞台还包括手势区、安全区和轨道。
+  const mobileComicScroll = isMobile && (format === "cbz" || format === "cbr") &&
+    (comicSettings.mode === "continuous" || comicSettings.mode === "webtoon")
+  const metrics = useReaderViewport(engineReady && mobileComicScroll ? comicHostRef : stageRef)
   const mini = useMiniStatus()
   // 只在本机开启时预留空间。分页已有的下边距按 8px 分档抵扣，
   // 使用宿主高度而不是会随开关变化的内层排版高度，避免反复重排。
@@ -618,7 +622,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     shell.panel === "settings" && manifest?.format === "epub",
   )
   const epubWidthCapped = epubViewport.width > 0 &&
-    computeLayout(defaultSettings(epubSettings), epubViewport.width, epubViewport.height).inlineWidthCapped
+    computeLayout(defaultSettings(epubSettings), epubViewport.width, epubViewport.height, isMobile).inlineWidthCapped
 
   const progressPdfView = useMemo<PdfViewState | null>(
     () =>
@@ -2323,10 +2327,10 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     !preview && "书签",
     !preview && annotations.supported && "标注",
   ].filter(Boolean).join("、")
-  const browserContinuous = isMobile && !installed && !fullscreen && engineReady &&
+  const mobileContinuous = isMobile && engineReady &&
     (isEpubReaderEngine(engine) ? epubSettings.pagination === "scroll"
       : isPdfReaderEngine(engine) ? effectivePdfView?.layoutMode === "continuous"
-      : isComicReaderEngine(engine) && (comicSettings.mode === "continuous" || comicSettings.mode === "webtoon"))
+      : isComicReaderEngine(engine) && mobileComicScroll)
   const activeNotice = offline ? notice ?? progressSyncMessage : progressSyncMessage ?? notice
   const restartBodyError = bookQuery.isError || manifestQuery.isError || manifest?.readingCapabilities.canRead === false ||
     engineError !== null || chapterFailure !== null || pdfOpenFailed
@@ -2337,7 +2341,10 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
         className="iread-reader-shell"
         data-toolbars={shell.toolbars}
         data-reader-mini-space={miniSpace || undefined}
-        data-browser-continuous={browserContinuous || undefined}
+        data-reader-mobile={isMobile || undefined}
+        data-reader-comic-scroll={mobileComicScroll || undefined}
+        data-reader-continuous={mobileContinuous || undefined}
+        data-browser-continuous={mobileContinuous && !installed && !fullscreen || undefined}
         data-installed-reader={installed && isMobile || undefined}
         data-panel={shell.panel ?? (tocOpen ? "toc" : "none")}
         data-reader-toc-docked={dockedToc || undefined}
@@ -2394,6 +2401,10 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
         />
 
         <div className="iread-reader-shell__content">
+          {mobileContinuous && isEpubReaderEngine(engine) && epubSettings.background &&
+            <svg className="iread-reader-paper" aria-hidden="true" width="100%" height="100%">
+              <rect width="100%" height="100%" fill={epubSettings.background} />
+            </svg>}
           <ReaderPanelFrame
             kind="toc"
             open={tocOpen}
@@ -2529,6 +2540,16 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
             </div>
           </div>
 
+          {mobileContinuous && <ReaderScrollbar
+            label={isEpubReaderEngine(engine) ? "本章滚动进度" : "文档滚动进度"}
+            ink={isEpubReaderEngine(engine) ? epubSettings.textColor : null}
+            paper={isEpubReaderEngine(engine) ? epubSettings.background : null}
+            paused={toolsPaused}
+            resolve={() => isEpubReaderEngine(engine) ? engine.verticalScrollTarget()
+              : stageRef.current?.querySelector<HTMLElement>(".iread-pdf__viewport, .iread-comic-reader") ?? null}
+            seek={isEpubReaderEngine(engine) ? (_, top) => engine.seekVerticalOffset(top) : undefined}
+            onRead={hide}
+          />}
           <ReaderPanelFrame
             kind="settings"
             open={shell.panel === "settings"}

@@ -109,6 +109,8 @@ export interface EpubReaderEngine extends ReaderEngine {
   navigateToChapter(location: ReaderLocation): Promise<ReaderEngineResult>
   verifyChapterTarget(location: ReaderLocation): Promise<ReaderEngineResult>
   getSeekOrigin(): ReaderLocation | null
+  verticalScrollTarget(): HTMLElement | null
+  seekVerticalOffset(top: number): void
   getVisibleTocId(): string | null
   seekPercent(percent: number): Promise<ReaderEngineResult>
   getRestartPosition(): ReaderLocation | null

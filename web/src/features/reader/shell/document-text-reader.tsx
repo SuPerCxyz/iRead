@@ -16,6 +16,7 @@ import { useReaderSidebars } from "./use-reader-panels"
 import { ApiError } from "@/lib/api"
 import { createReaderCacheRuntime } from "../session/reader-cache-runtime"
 import { INITIAL_READER_SHELL_STATE, readerShellReducer } from "../session/reader-session"
+import { ReaderScrollbar } from "./reader-scrollbar"
 import { useMobileReader, useMobileTools } from "./use-mobile-tools"
 import { useReaderGestures } from "./use-reader-gestures"
 import { useReaderFullscreen } from "./use-reader-fullscreen"
@@ -29,7 +30,7 @@ const readingInset = 16
 
 type LinePosition = Extract<DocumentPosition, { kind: "line" }>
 type WindowMove = "prepend" | "append" | "jump"
-type ScrollPlan = { chunk: number; top: number } | { chunk: number; line: number; offset?: number; focus?: boolean }
+type ScrollPlan = { chunk: number; top: number } | { chunk: number; line: number; offset?: number; focus?: boolean; fractional?: boolean }
 
 function readingViewportTop(toolbar: HTMLElement | null): number {
   if (!toolbar) return readingInset
@@ -131,7 +132,7 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
   })
   const [opened, setOpened] = useState<DocumentTextWindow[] | null>(null)
   const windows = useMemo(() => opened ?? (initial.data ? [initial.data] : []), [initial.data, opened])
-  const [failure, setFailure] = useState<{ error: unknown; target: DocumentTextTarget; move: WindowMove } | null>(null)
+  const [failure, setFailure] = useState<{ error: unknown; target: DocumentTextTarget; move: WindowMove; plan?: ScrollPlan } | null>(null)
   const [pending, setPending] = useState(false)
   const sidebars = useReaderSidebars()
   const [open, setOpen] = useState(false)
@@ -234,8 +235,8 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
       if (controller.signal.aborted) return
       if (move === "jump") {
         const line = target.mode === "line" ? target.number : result.firstLine
-        scrollPlan.current = { chunk: result.chunk, line, focus: true }
-        setJumped(line)
+        scrollPlan.current = restorePlan ?? { chunk: result.chunk, line, focus: true }
+        setJumped(restorePlan ? null : line)
         setOpened([result])
       } else {
         const visible = visiblePosition()
@@ -249,7 +250,7 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
         setOpened(next)
       }
     } catch (error) {
-      if (!controller.signal.aborted) setFailure({ error, target, move })
+      if (!controller.signal.aborted) setFailure({ error, target, move, plan: restorePlan })
     } finally {
       if (navigation.current === controller) {
         navigation.current = null
@@ -274,7 +275,7 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
       else {
         if (plan.focus) content.focus({ preventScroll: true })
         const box = element.getBoundingClientRect()
-        const destination = plan.offset !== undefined && (!plain || chunk.firstLine === chunk.lastLine)
+        const destination = plan.offset !== undefined && (plan.fractional || !plain || chunk.firstLine === chunk.lastLine)
           ? box.top + plan.offset * box.height : sourceLineTop(element, chunk, plan.line, plain) ?? box.top
         const delta = destination - readingViewportTop(toolbarRef.current)
         const start = window.scrollY
@@ -346,6 +347,19 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
     void request({ mode: "line", number: line }, "jump")
   }
 
+  const measureText = useCallback(() => {
+    const first = windows[0]
+    const last = windows.at(-1)
+    if (!first || !last) return { visible: 1, value: 0 }
+    const root = document.documentElement
+    const position = visiblePosition(false)
+    const atEnd = last.chunk + 1 === last.chunks && root.scrollHeight - window.innerHeight - window.scrollY < 2
+    // 同一原文行可能跨越多个分段，不能用行号单独推算进度。
+    const visible = windows.length / first.chunks * Math.min(1, window.innerHeight / root.scrollHeight)
+    const at = position ? position.chunk + position.offset : first.chunk
+    return { visible, value: atEnd ? 1 : at / first.chunks }
+  }, [visiblePosition, windows])
+
   if (initial.isError) return <QueryError title="无法打开文档内容" error={initial.error} onRetry={() => {
     refresh()
     void initial.refetch()
@@ -361,12 +375,22 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
   )
 
   return (
-    <div className="iread-document-preview__text" onKeyDown={event => {
+    <div className="iread-document-preview__text" data-reader-mobile={mobile || undefined} onKeyDown={event => {
       if (sidebars && open && !event.defaultPrevented && event.key === "Escape") {
         event.preventDefault()
         changeOpen(false)
       }
     }}>
+      {mobile && <ReaderScrollbar label="文档滚动进度" paused={paused} onRead={hide}
+        resolve={() => document.documentElement}
+        windowed={first.chunks > windows.length ? {
+          measure: measureText,
+          jump: value => {
+            const at = value * first.chunks
+            const chunk = Math.min(first.chunks - 1, Math.floor(at))
+            void request({ mode: "chunk", number: chunk }, "jump", { chunk, offset: at - chunk, line: 1, fractional: true })
+          },
+        } : undefined} />}
       <ReaderFullscreenGuide message={guide} close={() => setGuide(null)} />
       <div className="iread-document-preview__text-toolbar" ref={toolbarRef} data-reader-toolbar
         data-toolbars={visible ? "visible" : "hidden"} inert={!visible} aria-hidden={!visible}>
@@ -419,7 +443,7 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
           ))}
           {pending ? <p role="status">正在读取文档…</p> : null}
           {failure ? <QueryError title="无法读取这段内容" error={failure.error}
-            onRetry={() => void request(failure.target, failure.move)} /> : null}
+            onRetry={() => void request(failure.target, failure.move, failure.plan)} /> : null}
           {last.chunk + 1 < last.chunks ? <Button type="button" size="sm" variant="ghost" disabled={pending}
             onClick={() => void request({ mode: "chunk", number: last.chunk + 1 }, "jump")}>下一段</Button> : null}
         </div>

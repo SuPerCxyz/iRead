@@ -9753,3 +9753,112 @@ html:not(.dark)[data-palette="pearl"] body:has(.iread-reader-shell, .iread-docum
 [data-installed-pwa] [data-reader-panel="settings"] .iread-reader-settings__control > [data-slot="slider"] {
   margin-inline: 0;
 }
+
+/* 右侧轨道复用正文外缘，显隐和抓握均不改变滚动视口。 */
+[data-reader-continuous] :is(.iread-pdf__viewport, .iread-comic-reader),
+html:has(.iread-document-preview__text[data-reader-mobile]) {
+  scrollbar-width: none;
+  scrollbar-gutter: auto;
+}
+
+[data-reader-continuous] :is(.iread-pdf__viewport, .iread-comic-reader)::-webkit-scrollbar,
+html:has(.iread-document-preview__text[data-reader-mobile])::-webkit-scrollbar {
+  display: none;
+}
+
+.iread-reader-paper {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+[data-reader-continuous] .iread-reader-shell__surface:has([data-reader-pdf]),
+[data-reader-comic-scroll] .iread-reader-shell__surface:has([data-reader-comic]) {
+  padding-inline: 20px;
+}
+
+[data-reader-continuous] .iread-reader-shell__content {
+  background: var(--iread-scroll-paper, var(--background));
+}
+
+[data-reader-continuous]:has(.iread-comic-reader[data-background="paper"]) {
+  --iread-scroll-paper: #f6efe2;
+  --iread-scroll-ink: #3d352a;
+}
+[data-reader-continuous]:has(.iread-comic-reader[data-background="white"]) {
+  --iread-scroll-paper: #fff;
+  --iread-scroll-ink: #1f2937;
+}
+[data-reader-continuous]:has(.iread-comic-reader[data-background="gray"]) {
+  --iread-scroll-paper: #3f3f46;
+  --iread-scroll-ink: #f4f4f5;
+}
+[data-reader-continuous]:has(.iread-comic-reader[data-background="midnight"]) {
+  --iread-scroll-paper: #0b1220;
+  --iread-scroll-ink: #dbeafe;
+}
+[data-reader-continuous]:has(.iread-pdf[data-background="paper"]) {
+  --iread-scroll-paper: var(--color-stone-100);
+  --iread-scroll-ink: var(--color-stone-900);
+}
+[data-reader-continuous]:has(.iread-pdf[data-background="white"]) { --iread-scroll-paper: var(--card); }
+[data-reader-continuous]:has(.iread-pdf[data-background="gray"]) { --iread-scroll-paper: var(--muted); }
+[data-reader-continuous]:has(.iread-pdf[data-background="midnight"]) {
+  --iread-scroll-paper: var(--color-slate-950);
+  --iread-scroll-ink: var(--color-slate-100);
+}
+
+[data-reader-continuous] .iread-pdf__viewport {
+  padding-inline: 4px;
+}
+
+.iread-document-preview:has(.iread-document-preview__text[data-reader-mobile]) {
+  --iread-doc-gutter: max(20px, clamp(1rem, 4vw, 3rem));
+  padding-inline: calc(var(--iread-doc-gutter) + env(safe-area-inset-left)) calc(var(--iread-doc-gutter) + env(safe-area-inset-right));
+}
+
+[data-reader-scrollbar] {
+  position: absolute;
+  z-index: 12;
+  inset-block: calc(8px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-bottom));
+  right: env(safe-area-inset-right);
+  width: 20px;
+  opacity: 0;
+  transition: opacity 160ms ease;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.iread-document-preview__text [data-reader-scrollbar] {
+  position: fixed;
+  z-index: 1;
+}
+
+[data-reader-mini-space] [data-reader-scrollbar] { bottom: calc(26px + env(safe-area-inset-bottom)); }
+[data-reader-scrollbar][aria-hidden="true"] { visibility: hidden; }
+[data-reader-scrollbar]:is([data-active="true"], :focus-visible) { opacity: 1; }
+[data-reader-scrollbar]:focus-visible { outline: 1px solid var(--ring); outline-offset: -2px; }
+[data-reader-scrollbar][data-dragging="true"] { cursor: grabbing; }
+[data-reader-scrollbar] svg { display: block; pointer-events: none; }
+[data-reader-scroll-thumb] {
+  x: 12px;
+  width: 3px;
+  fill-opacity: 0.6;
+  transition: width 120ms ease, x 120ms ease;
+}
+[data-dragging="true"] [data-reader-scroll-thumb] {
+  x: 3px;
+  width: 14px;
+  fill-opacity: 0.94;
+}
+[data-reader-scroll-feedback] {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-reader-scrollbar], [data-reader-scroll-thumb] { transition: none; }
+}

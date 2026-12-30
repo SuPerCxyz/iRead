@@ -181,7 +181,7 @@ export class EpubEngine implements EpubReaderEngine {
   private viewport: ReaderViewportMetrics | null = null
   private listeners = new Set<(location: ReaderLocation) => void>()
   private contentListeners = new Set<(input: EpubContentInput) => void>()
-  private contentDocuments = new Map<Document, { index: number; cleanup: () => void }>()
+  private contentDocuments = new Map<Document, { index: number; cleanup: () => void; startScroll: () => void }>()
   private selectionListeners = new Set<(selection: ReaderSelection | null) => void>()
   private annotations: ReaderAnnotation[] = []
   private annotationKeys = new WeakMap<object, Set<string>>()
@@ -628,6 +628,7 @@ export class EpubEngine implements EpubReaderEngine {
       this.pointerCount = Math.max(0, this.pointerCount - 1)
       this.pan = null
     }
+    this.syncNativeIndicator(doc)
     const touchScroll = this.observeTouchScroll(doc, index)
     const touch = (event: TouchEvent) => {
       if (event.touches.length > 1 || doc.getSelection()?.isCollapsed === false) touchScroll.cancel()
@@ -688,7 +689,7 @@ export class EpubEngine implements EpubReaderEngine {
       doc.defaultView?.removeEventListener("pagehide", cleanup)
       this.contentDocuments.delete(doc)
     }
-    this.contentDocuments.set(doc, { index, cleanup })
+    this.contentDocuments.set(doc, { index, cleanup, startScroll: touchScroll.start })
     doc.addEventListener("selectstart", selectionStart, true)
     doc.addEventListener("keydown", keydown)
     // 滚轮在 iframe 内部不冒泡到父文档，必须在内容文档里监听；
@@ -1400,6 +1401,29 @@ export class EpubEngine implements EpubReaderEngine {
     this.wheelLockUntil = now + EPUB_WHEEL_LOCK_MS
     this.cancelReflowRestore()
     void this.pageStep(direction)
+  }
+
+  private syncNativeIndicator(doc: Document) {
+    const container = doc.defaultView?.frameElement?.parentElement?.parentElement
+    if (container) {
+      // 分页器在封闭的 shadow root 内，应用样式无法直接选中此节点。
+      container.style.scrollbarWidth = this.settings.pagination === "scroll" &&
+        this.host?.closest("[data-reader-mobile]") && !this.horizontalScroll ? "none" : ""
+    }
+  }
+
+  verticalScrollTarget(): HTMLElement | null {
+    return this.view?.renderer?.scrolled && !this.horizontalScroll ? this.paginatorContainer() : null
+  }
+
+  seekVerticalOffset(top: number) {
+    const container = this.verticalScrollTarget()
+    const doc = this.currentContentDocument()
+    if (!container || !doc || this.hasActiveContentSelection()) return
+    this.cancelReflowRestore()
+    this.contentDocuments.get(doc)?.startScroll()
+    this.wheelTargetIndex = -1
+    container.scrollTop = top
   }
 
   /** iframe → #view → paginator 的 #container（closed shadow root 内）。 */
@@ -2160,6 +2184,7 @@ export class EpubEngine implements EpubReaderEngine {
       this.settings,
       hostWidth > 0 ? hostWidth : 720,
       hostHeight > 0 ? hostHeight : 960,
+      !!this.host?.closest('[data-reader-mobile]'),
     )
   }
 
@@ -2195,6 +2220,7 @@ export class EpubEngine implements EpubReaderEngine {
     // 此属性会让 foliate 立即测量布局，应在栏数、间隙和边距全部就位后写入。
     renderer.setAttribute("max-inline-size", `${layout.maxInlineSize}px`)
     for (const doc of this.contentDocuments.keys()) {
+      this.syncNativeIndicator(doc)
       this.applyContentTouchAction(doc)
     }
   }
