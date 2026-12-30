@@ -435,9 +435,9 @@ SW 预缓存仅包含版本化 Shell 静态资产、本地安装图标及阅读�
 
 ### 15.2 阅读会话与会话校验
 
-- `POST /api/v1/reading/sessions`，JSON `{bookId,profile,startedAt,endedAt,durationSeconds,pagesDelta?}`；成功 `201 {data:{sessionId,bookId,profile,startedAt,endedAt,durationSeconds,pagesDelta,createdAt}}`。
+- `POST /api/v1/reading/sessions`，JSON `{bookId,profile,startedAt,endedAt,durationSeconds,pagesDelta?,runId?,startPage?,endPage?}`；成功 `201 {data:{sessionId,bookId,profile,startedAt,endedAt,durationSeconds,pagesDelta,createdAt,runId,startPage,endPage}}`。
 - 认证 + CSRF/Origin 必须有；`bookId` 非 32 位 hex 或不存在 → 404；`profile` 非 `web|mobile` → 422；时间非 RFC3339 → 422；`endedAt <= startedAt` → 422；`durationSeconds` 不在 0–1800 → 422；未知 JSON 字段/类型不符 → 422；JSON 语法错误 → 400；非 JSON Content-Type → 415；超过 64 KiB → 413。错误 `details` 只含 `field`/`reason`，不含 SQL 或表名。
-- `sessionId` 与 `createdAt` 由服务端生成；客户端不能指定。服务端不因会话重叠或重复提交做去重，本期不提供幂等键。
+- `sessionId` 与 `createdAt` 由服务端生成；客户端不能指定。未提供 runId 的旧请求沿用原行为，重叠或重复提交不去重。
 
 ### 15.3 统计口径与连续天数
 
@@ -627,3 +627,7 @@ SW 预缓存仅包含版本化 Shell 静态资产、本地安装图标及阅读�
 ## 书摘结果总数
 
 `GET /api/v1/reading-entries` 的首批响应在原有 `counts` 增加整数 `total`，统计应用当前图书、标签、检索词、视图、类型和颜色后的全部条目，空集为 0。同一条目同时有划线、笔记、收藏时在总数中只计一次。每批最多 100 条，带 `before` 的后续响应仍省略 `counts`。旧服务未提供总数时只能报告已加载数量，直到读完末页。
+
+## 0035 阅读片段与日志
+
+上报可选 runId（单次打开生成，1 至 64 位 ASCII 字母、数字、下划线、连字符），startPage、endPage（分别可空，1 至 2147483647 的整数，允许逆序）。同书同 runId 和起止时间重报原样返回 201，旧上报保持兼容。阅读日志 items 和上报结果增加这三个可空字段。日志在日期筛选、汇总、排序、分页前合并，同次打开取最早一段的起页和最后一段的末页，秒数与 pagesDelta 逐段求和。单段仍限 1800 秒，合并后的时长可更长。旧数据不回填页码。首页原统计口径不变。

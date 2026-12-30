@@ -535,8 +535,9 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
   const { markInteraction: markReadingInteraction } = useReadingSession({
     bookId,
     enabled: readingPositionReady,
+    engine,
     location,
-    preview: readOnlyTools,
+    preview,
   })
 
   useEffect(() => {

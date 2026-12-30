@@ -76,7 +76,8 @@ func TestSchema0034UpgradeAndBackup(t *testing.T) {
 	if err := migrateFS(ctx, db, old); err == nil || tableExists(t, db, "session_profiles") || migrationCount(t, db) != 33 {
 		t.Fatal("故障未回滚")
 	}
-	if err := migrate(ctx, db); err != nil {
+	old[filename] = &fstest.MapFile{Data: body}
+	if err := migrateFS(ctx, db, old); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := st.GetSession(ctx, id); err != nil || !found || countRows(t, db, "session_profiles") != 0 {

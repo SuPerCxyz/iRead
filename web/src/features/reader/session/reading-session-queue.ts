@@ -1,33 +1,21 @@
-import { isRecord } from "@/lib/api"
+import { ApiError, isRecord } from "@/lib/api"
 
-import type { ReaderProfile } from "../types"
+import type { ReadingSessionReport, ReadingSessionTransport } from "./reading-session-api"
 
-/**
- * 离线阅读会话队列。
- *
- * 服务端不提供幂等键且 sessionId 由服务端生成，因此这里只保存
- * “尚未发送过”的会话：补报前先整体取出并清空队列，再逐个发送；
- * 发送失败直接记录并丢弃，绝不重新入队。这样同一段阅读最多发送
- * 一次，不会因为重试而重复计时。
- */
-
+// 每分钟结算，容纳约一天的离线阅读。旧片段没有幂等键，仍只尝试一次。
 export const READING_SESSION_QUEUE_KEY = "iread.reading-session-outbox.v1"
-export const READING_SESSION_QUEUE_LIMIT = 20
+export const READING_SESSION_QUEUE_LIMIT = 1440
+const queueListeners = new Set<() => void>()
 
-export interface QueuedReadingSession {
+export interface QueuedReadingSession extends ReadingSessionReport {
   clientSessionId: string
   queuedAt: string
-  bookId: string
-  profile: ReaderProfile
-  startedAt: string
-  endedAt: string
-  durationSeconds: number
-  pagesDelta: number
 }
 
 export interface ReadingSessionQueue {
   add(record: QueuedReadingSession): boolean
-  takeAll(): QueuedReadingSession[]
+  pending(): QueuedReadingSession[]
+  remove(ids: Set<string>): boolean
 }
 
 export function newClientSessionId(): string {
@@ -55,6 +43,9 @@ function parseQueuedSession(value: unknown): QueuedReadingSession | null {
     endedAt,
     durationSeconds,
     pagesDelta,
+    runId,
+    startPage,
+    endPage,
   } = value
   if (
     typeof clientSessionId !== "string" ||
@@ -76,7 +67,12 @@ function parseQueuedSession(value: unknown): QueuedReadingSession | null {
   ) {
     return null
   }
+  const knownPage = (page: unknown) =>
+    typeof page === "number" && Number.isInteger(page) && page > 0 && page <= 2147483647 ? page : null
   return {
+    ...(typeof runId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(runId)
+      ? { runId, startPage: knownPage(startPage), endPage: knownPage(endPage) }
+      : {}),
     clientSessionId,
     queuedAt,
     bookId,
@@ -166,16 +162,104 @@ export function createLocalReadingSessionQueue(
         return true
       }
       records.push(record)
-      return write(records)
+      const saved = write(records)
+      if (saved) for (const notify of queueListeners) notify()
+      return saved
     },
-    takeAll() {
-      const records = read()
-      if (records.length === 0) {
-        write([])
-        return records
+    pending: read,
+    remove(ids) {
+      return write(read().filter(item => !ids.has(item.clientSessionId)))
+    },
+  }
+}
+
+// 每批串行补发，按已确认 ID 一次清理，保留补发期间新增的片段。
+const batchSize = 10
+export async function replayReadingSessions(
+  queue: ReadingSessionQueue,
+  transport: ReadingSessionTransport,
+  active: () => boolean,
+  confirmed: (records: QueuedReadingSession[]) => void,
+) {
+  const records = queue.pending().slice(0, batchSize)
+  const completed = new Set<string>()
+  const accepted: QueuedReadingSession[] = []
+  let failed = false
+  for (const record of records) {
+    if (!active()) break
+    // 旧数据无法幂等重发，先成功移除再尝试一次。
+    if (!record.runId && !queue.remove(new Set([record.clientSessionId]))) {
+      failed = true
+      break
+    }
+    try {
+      await transport.send(record)
+      accepted.push(record)
+    } catch (error) {
+      if (!(error instanceof ApiError && [400, 404, 422].includes(error.status))) {
+        failed = true
+        break
       }
-      // 先清空再返回：清空失败时不能发送，否则下次启动会重复上报。
-      return write([]) ? records : []
+    }
+    if (record.runId) completed.add(record.clientSessionId)
+  }
+  if (completed.size && !queue.remove(completed)) failed = true
+  if (accepted.length) confirmed(accepted)
+  return failed ? "retry" : records.length === batchSize ? "more" : "done"
+}
+
+// 读页与书架共用补发策略。服务暂不可用时退避四次，再等联网、重开或新片段。
+export function startSessionReplay(
+  queue: ReadingSessionQueue,
+  transport: ReadingSessionTransport,
+  online: () => boolean,
+  confirmed: (records: QueuedReadingSession[]) => void,
+) {
+  let active = true
+  let running = false
+  let requested = false
+  let failures = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const ready = () => active && online()
+  const schedule = (delay: number) => {
+    clearTimeout(timer)
+    if (ready()) timer = setTimeout(() => void run(), delay)
+  }
+  async function run() {
+    if (!ready()) return
+    if (running) {
+      requested = true
+      return
+    }
+    running = true
+    const result = await replayReadingSessions(queue, transport, ready, confirmed)
+    running = false
+    if (result === "retry") {
+      if (failures < 4) schedule(2000 * 2 ** failures++)
+    } else {
+      failures = 0
+      if (result === "more" || requested) schedule(1000)
+    }
+    requested = false
+  }
+  const notify = () => {
+    failures = 0
+    if (running) requested = true
+    else schedule(2000)
+  }
+  const resume = () => {
+    clearTimeout(timer)
+    failures = 0
+    void run()
+  }
+  queueListeners.add(notify)
+  resume()
+  return {
+    resume,
+    stop() {
+      active = false
+      clearTimeout(timer)
+      queueListeners.delete(notify)
     },
   }
 }

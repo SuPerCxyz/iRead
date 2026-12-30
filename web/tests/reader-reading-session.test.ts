@@ -8,6 +8,8 @@ import {
 } from "../src/features/reader/session/reading-session-api"
 import {
   READING_SESSION_QUEUE_KEY,
+  READING_SESSION_QUEUE_LIMIT,
+  startSessionReplay,
   createLocalReadingSessionQueue,
 } from "../src/features/reader/session/reading-session-queue"
 import {
@@ -411,6 +413,43 @@ describe("reading session pagesDelta", () => {
   })
 })
 
+describe("reading session page bounds", () => {
+  it("keeps one run across midnight and heartbeats, reopening starts a new run", async () => {
+    const h = createHarness({ heartbeatMs: 2000 })
+    h.now = Date.parse("2026-12-31T15:59:59Z")
+    h.tracker.start()
+    h.tracker.observeLocation(pageLocation(68))
+    h.advance(1000)
+    h.tracker.observeLocation(pageLocation(32))
+    h.advance(1000)
+    h.advance(1000)
+    await h.tracker.dispose()
+    const runId = h.sent[0]!.report.runId
+    expect(runId).toMatch(/^[A-Za-z0-9_-]{1,64}$/)
+    expect(h.sent[0]!.report).toMatchObject({ startPage: 68, endPage: 32, pagesDelta: 36 })
+    expect(h.sent[1]!.report).toMatchObject({ runId, startPage: 32, endPage: 32 })
+    const next = h.createTracker("book-1")
+    next.start()
+    next.observeLocation(pageLocation(32))
+    h.advance(1000)
+    await next.dispose()
+    expect(h.sent[2]!.report.runId).not.toBe(runId)
+  })
+
+  it("uses virtual page observations without inventing pages from percentages", async () => {
+    const h = createHarness({ heartbeatMs: 2000 })
+    h.tracker.start()
+    h.tracker.observeLocation(epubLocation(1, 50))
+    h.advance(2000)
+    expect(h.sent[0]!.report).toMatchObject({ startPage: null, endPage: null })
+    h.tracker.observePage(12)
+    h.tracker.observeLocation(epubLocation(1, 64), 18)
+    h.advance(1000)
+    await h.tracker.dispose()
+    expect(h.sent[1]!.report).toMatchObject({ startPage: 12, endPage: 18, pagesDelta: 0 })
+  })
+})
+
 describe("reading session profile", () => {
   it("reports the profile supplied at report time", async () => {
     const harness = createHarness({
@@ -588,16 +627,20 @@ describe("reading session failure handling", () => {
     const queue = createLocalReadingSessionQueue(storage)
     const offline = createHarness({ queue, online: false, heartbeatMs: 3_600_000 })
     offline.tracker.start()
+    offline.tracker.observeLocation(pageLocation(4))
     offline.advance(30_000)
+    offline.tracker.observeLocation(pageLocation(2))
     await offline.tracker.dispose()
     expect(offline.sent).toHaveLength(0)
     expect(storage.getItem(READING_SESSION_QUEUE_KEY)).toContain("book-1")
 
+    const runId = queue.pending()[0]?.runId
+    expect(runId).toBeTruthy()
     const online = createHarness({ queue, online: true, heartbeatMs: 3_600_000 })
     online.tracker.start()
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(online.sent).toHaveLength(1)
-    expect(online.sent[0]?.report.durationSeconds).toBe(30)
+    expect(online.sent[0]?.report).toMatchObject({ runId, startPage: 4, endPage: 2, durationSeconds: 30 })
     expect(storage.getItem(READING_SESSION_QUEUE_KEY)).toBeNull()
 
     // 再次启动不会重复补报。
@@ -608,7 +651,7 @@ describe("reading session failure handling", () => {
     expect(again.sent).toHaveLength(0)
   })
 
-  it("drops failed reports instead of retrying and double counting", async () => {
+  it("retains idempotent fragments across network failures", async () => {
     const storage = memoryStorage()
     const queue = createLocalReadingSessionQueue(storage)
     const harness = createHarness({
@@ -622,7 +665,67 @@ describe("reading session failure handling", () => {
     harness.advance(30_000)
     await expect(harness.tracker.dispose()).resolves.toBeUndefined()
     expect(harness.sent).toHaveLength(0)
-    expect(storage.getItem(READING_SESSION_QUEUE_KEY)).toBeNull()
+    const [record] = queue.pending()
+    expect(record?.runId).toBeTruthy()
+    const retry = createHarness({ queue })
+    retry.tracker.start()
+    await Promise.resolve()
+    expect(retry.sent[0]?.report).toMatchObject({ runId: record!.runId, startedAt: record!.startedAt, endedAt: record!.endedAt })
+    expect(queue.pending()).toEqual([])
+    await retry.tracker.dispose()
+  })
+
+  it("keeps newest fragments at the bound and does not block reading when storage fails", async () => {
+    const storage = memoryStorage()
+    const row = { bookId: "book-1", profile: "mobile" as const, queuedAt: new Date().toISOString(),
+      startedAt: "2026-01-01T00:00:00Z", endedAt: "2026-01-01T00:00:01Z",
+      runId: "run", durationSeconds: 1, pagesDelta: 0 }
+    storage.setItem(READING_SESSION_QUEUE_KEY, JSON.stringify(Array.from({ length: READING_SESSION_QUEUE_LIMIT },
+      (_, i) => ({ ...row, clientSessionId: String(i) }))))
+    const queue = createLocalReadingSessionQueue(storage)
+    expect(queue.add({ ...row, clientSessionId: "latest" })).toBe(true)
+    const records = queue.pending()
+    expect(records).toHaveLength(READING_SESSION_QUEUE_LIMIT)
+    expect(records[0]?.clientSessionId).toBe("1")
+    expect(records.at(-1)?.clientSessionId).toBe("latest")
+    storage.setItem = () => { throw new Error("quota") }
+    const offline = createHarness({ queue, online: false })
+    offline.tracker.start()
+    offline.advance(5000)
+    await expect(offline.tracker.dispose()).resolves.toBeUndefined()
+    expect(queue.pending().at(-1)?.clientSessionId).toBe("latest")
+  })
+
+  it("plays ordered batches, backs off at a temporary failure and resumes without duplicates", async () => {
+    vi.useFakeTimers()
+    const queue = createLocalReadingSessionQueue(memoryStorage())
+    const offline = createHarness({ queue, online: false, heartbeatMs: 1000 })
+    offline.tracker.start()
+    offline.advance(15000)
+    await offline.tracker.dispose()
+    const expected = queue.pending().map(r => r.startedAt)
+    const sent: string[] = []
+    const confirmed: string[] = []
+    const replay = startSessionReplay(queue, {
+      async send(report) {
+        sent.push(report.startedAt)
+        if (sent.length === 3) throw new Error("temporary")
+      },
+    }, () => true, records => confirmed.push(...records.map(r => r.startedAt)))
+    try {
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(confirmed).toEqual(expected.slice(0, 2))
+      expect(queue.pending()).toHaveLength(13)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(sent[2]).toBe(sent[3])
+      expect(confirmed).toEqual(expected.slice(0, 12))
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(confirmed).toEqual(expected)
+      expect(queue.pending()).toHaveLength(0)
+    } finally {
+      replay.stop()
+      vi.useRealTimers()
+    }
   })
 
   it("ignores corrupted queue entries", () => {
@@ -635,6 +738,6 @@ describe("reading session failure handling", () => {
       ]),
     )
     const queue = createLocalReadingSessionQueue(storage)
-    expect(queue.takeAll()).toEqual([])
+    expect(queue.pending()).toEqual([])
   })
 })

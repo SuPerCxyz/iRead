@@ -8,7 +8,7 @@ import type { ReaderProfile } from "../types"
 
 /**
  * 阅读会话上报。字段必须与服务端 `POST /api/v1/reading/sessions` 的
- * 严格 JSON 结构完全一致：服务端拒绝未知字段，因此本机会话 ID 只留在
+ * 严格 JSON 结构完全一致：服务端拒绝未知字段，因此本机队列 ID 只留在
  * 本地队列里，不进入请求体。
  *
  * 这里不复用统一 API 入口的 401 通知：阅读统计属于后台尽力上报，
@@ -25,6 +25,9 @@ export interface ReadingSessionReport {
   endedAt: string
   durationSeconds: number
   pagesDelta: number
+  runId?: string
+  startPage?: number | null
+  endPage?: number | null
 }
 
 export interface ReadingSessionSendOptions {
@@ -53,6 +56,9 @@ function requestBody(report: ReadingSessionReport): string {
     endedAt: report.endedAt,
     durationSeconds: report.durationSeconds,
     pagesDelta: report.pagesDelta,
+    runId: report.runId,
+    startPage: report.startPage,
+    endPage: report.endPage,
   })
 }
 

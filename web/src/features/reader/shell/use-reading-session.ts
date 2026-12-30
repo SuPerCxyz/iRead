@@ -4,9 +4,11 @@ import { useQueryClient } from "@tanstack/react-query"
 import { AuthContext } from "@/features/auth/context"
 import { libraryQueryKeys } from "@/features/library/query-keys"
 import type { ReaderLocation } from "../types"
+import type { ReaderEngine } from "./engine"
 import { readerProfileFromViewport } from "../settings/reader-profile"
 
 import { createReadingSessionTransport } from "../session/reading-session-api"
+import { ReadingRunContext } from "../session/reading-run"
 import { ReadingSessionTracker } from "../session/reading-session-tracker"
 import { readingQueryKeys } from "@/features/reading/query-keys"
 
@@ -21,6 +23,7 @@ import { readingQueryKeys } from "@/features/reading/query-keys"
 export interface UseReadingSessionOptions {
   bookId: string
   enabled: boolean
+  engine: ReaderEngine | null
   location: ReaderLocation | null
   preview?: boolean
 }
@@ -30,7 +33,7 @@ export interface UseReadingSessionResult {
   markInteraction: () => void
 }
 
-/** 与会话归属一致：上报时按当前视口解析 web/mobile。 */
+/** 与一次阅读保持相同归属：打开时按视口解析 web/mobile。 */
 function currentProfile(): ReturnType<typeof readerProfileFromViewport> {
   if (typeof window === "undefined") {
     return "web"
@@ -41,16 +44,17 @@ function currentProfile(): ReturnType<typeof readerProfileFromViewport> {
 export function useReadingSession({
   bookId,
   enabled,
+  engine,
   location,
   preview,
 }: UseReadingSessionOptions): UseReadingSessionResult {
   const auth = useContext(AuthContext)
+  const runId = useContext(ReadingRunContext)
   const queryClient = useQueryClient()
   const csrfTokenRef = useRef<string | null>(
     auth?.status?.csrfToken ?? null,
   )
   const trackerRef = useRef<ReadingSessionTracker | null>(null)
-  const locationRef = useRef<ReaderLocation | null>(location)
 
   useEffect(() => {
     const token = auth?.status?.csrfToken ?? null
@@ -65,17 +69,18 @@ export function useReadingSession({
     const tracker = new ReadingSessionTracker({
       bookId,
       profile: currentProfile,
+      runId,
       transport: createReadingSessionTransport({
         getCsrfToken: () => csrfTokenRef.current,
       }),
-      onEvent: (event) => {
+      onEvent: (event, detail) => {
         if (event === "sent" || event === "backfilled") {
           // 首页统计查询可能仍在 30s staleTime 内；标记失效让用户回到
           // 首页时读到刚上报的时长。不改变首页组件与布局。
           void queryClient.invalidateQueries({
             queryKey: readingQueryKeys.statsRoot,
           })
-          void queryClient.invalidateQueries({ queryKey: libraryQueryKeys.book(bookId) })
+          void queryClient.invalidateQueries({ queryKey: libraryQueryKeys.book(typeof detail?.bookId === "string" ? detail.bookId : bookId) })
         }
       },
     })
@@ -86,28 +91,27 @@ export function useReadingSession({
       }
       void tracker.dispose()
     }
-  }, [bookId, preview, queryClient])
+  }, [bookId, preview, queryClient, runId])
 
   useEffect(() => {
-    if (!enabled) {
+    const tracker = trackerRef.current
+    if (!enabled || !tracker || !engine) return
+    tracker.start()
+    // 首次恢复与 React 状态可能在同一帧就绪，不能读上一帧的占位首页。
+    const position = engine.getLocation?.() ?? location
+    if (!position) return
+    if (position.locatorType !== "epub-cfi" && position.locatorType !== "epub-anchor") {
+      tracker.observeLocation(position)
       return
     }
-    // start() 幂等：enabled 反复变化也只开始一次。
-    trackerRef.current?.start()
-    // 计时开始时已知的当前位置作为页数基线，避免第一次翻页漏算。
-    if (locationRef.current !== null) {
-      trackerRef.current?.observeLocation(locationRef.current)
-    }
-  }, [enabled, bookId])
-
-  // 位置变化（翻页/滚动/章节切换）只更新 tracker 的内部计数。
-  useEffect(() => {
-    locationRef.current = location
-    if (location === null) {
-      return
-    }
-    trackerRef.current?.observeLocation(location)
-  }, [location])
+    // 复用实际正文的虚拟页映射。排版/插图就绪可能晚于定位事件。
+    const visiblePage = () => engine.getReadingCoverageSample?.()?.ranges[0]?.[0] ?? null
+    tracker.observeLocation(position, visiblePage())
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") tracker.observePage(visiblePage())
+    }, 500)
+    return () => window.clearInterval(timer)
+  }, [bookId, enabled, engine, location, preview, runId])
 
   const markInteraction = useCallback(() => {
     trackerRef.current?.markInteraction()

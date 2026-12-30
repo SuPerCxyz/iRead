@@ -152,7 +152,7 @@ func (h *LibraryHandlers) getBookReadingLog(w http.ResponseWriter, r *http.Reque
 	if cursor := values.Get("cursor"); cursor != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(cursor)
 		var token readingLogCursor
-		if err != nil || len(cursor) > 512 || json.Unmarshal(raw, &token) != nil || token.BookID != bookID || token.Filter != scope || token.Duration < 0 || token.Duration > store.MaxReadingSessionSeconds {
+		if err != nil || len(cursor) > 512 || json.Unmarshal(raw, &token) != nil || token.BookID != bookID || token.Filter != scope || token.Duration < 0 {
 			writeLibraryError(w, r, http.StatusBadRequest, "invalid_cursor", "阅读日志游标无效", nil)
 			return
 		}

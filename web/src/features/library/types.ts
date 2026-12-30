@@ -121,7 +121,15 @@ export interface BookReadingLog {
     averageSeconds: number
   }
   trend?: Array<{ date: string; totalSeconds: number; sessions: number }>
-  items: Array<{ sessionId: string; startedAt: string; endedAt: string; durationSeconds: number; pagesDelta: number }>
+  items: Array<{
+    sessionId: string
+    startedAt: string
+    endedAt: string
+    durationSeconds: number
+    pagesDelta: number
+    startPage: number | null
+    endPage: number | null
+  }>
   nextCursor: string | null
 }
 
@@ -396,6 +404,10 @@ function parseBookReadingActivity(value: unknown): BookReadingActivity {
   return { totalSeconds, lastCompletion: { at: readString(raw, "at", "完成时间"), source: raw.source } }
 }
 
+function loggedPage(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null
+}
+
 export function parseBookReadingLog(value: unknown): BookReadingLog {
   if (!isRecord(value) || !Array.isArray(value.items)) protocolError("服务器返回的阅读日志无效。")
   const summary = value.summary
@@ -429,6 +441,8 @@ export function parseBookReadingLog(value: unknown): BookReadingLog {
       endedAt: readString(entry, "endedAt", "阅读结束时间"),
       durationSeconds: readFiniteNumber(entry, "durationSeconds", "本次阅读时长"),
       pagesDelta: readFiniteNumber(entry, "pagesDelta", "本次阅读页数"),
+      startPage: loggedPage(entry.startPage),
+      endPage: loggedPage(entry.endPage),
     }
   }) }
 }

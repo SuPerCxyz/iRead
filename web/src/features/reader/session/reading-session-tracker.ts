@@ -4,11 +4,11 @@ import {
   type ReaderProfile,
 } from "../types"
 
-import type { ReadingSessionTransport } from "./reading-session-api"
+import type { ReadingSessionReport, ReadingSessionTransport } from "./reading-session-api"
 import {
   createLocalReadingSessionQueue,
   newClientSessionId,
-  type QueuedReadingSession,
+  startSessionReplay,
   type ReadingSessionQueue,
 } from "./reading-session-queue"
 
@@ -50,6 +50,7 @@ export interface ReadingSessionVisibilityTarget {
 }
 
 export interface ReadingSessionTrackerOptions {
+  runId?: string
   bookId: string
   profile: () => ReaderProfile
   transport: ReadingSessionTransport
@@ -113,7 +114,10 @@ function defaultWindowTarget(): NonNullable<
 
 export class ReadingSessionTracker {
   readonly #bookId: string
-  readonly #profile: () => ReaderProfile
+  readonly #profile: ReaderProfile
+  readonly #runId: string
+  #startPage: number | null = null
+  #endPage: number | null = null
   readonly #transport: ReadingSessionTransport
   readonly #queue: ReadingSessionQueue
   readonly #now: () => number
@@ -140,7 +144,7 @@ export class ReadingSessionTracker {
   #epubMoved = false
   #lastPage: number | null = null
   #lastSpineIndex: number | null = null
-  #draining = false
+  #replay: ReturnType<typeof startSessionReplay> | null = null
   #bound = false
 
   #onVisibility: (() => void) | null = null
@@ -151,7 +155,8 @@ export class ReadingSessionTracker {
 
   constructor(options: ReadingSessionTrackerOptions) {
     this.#bookId = options.bookId
-    this.#profile = options.profile
+    this.#runId = options.runId ?? newClientSessionId()
+    this.#profile = options.profile()
     this.#transport = options.transport
     this.#queue = options.queue ?? createLocalReadingSessionQueue()
     this.#now = options.now ?? defaultNow
@@ -196,8 +201,12 @@ export class ReadingSessionTracker {
     this.#reportStartAt = this.#lastTickAt
     this.#visible = this.#visibilityTarget?.visibilityState !== "hidden"
     this.#timer = this.#setInterval(() => this.#tick(), READING_SESSION_TICK_MS)
-    // 上次离线留下的会话只补报未发送过的那部分；发送失败即丢弃。
-    void this.#drainQueue()
+    // 恢复上次尚未确认的离线片段。
+    this.#replay = startSessionReplay(this.#queue, this.#transport, this.#onlineState, records => {
+      for (const bookId of new Set(records.map(record => record.bookId))) {
+        this.#emit("backfilled", { bookId })
+      }
+    })
     this.#emit("start", { visible: this.#visible })
   }
 
@@ -214,12 +223,13 @@ export class ReadingSessionTracker {
    * - PDF/漫画累计页码差绝对值；
    * - EPUB 只折算 0/1，避免用百分比伪造页数。
    */
-  observeLocation(location: ReaderLocation): void {
+  observeLocation(location: ReaderLocation, virtualPage?: number | null): void {
     if (!this.#started || this.#disposed) {
       return
     }
     this.markInteraction()
     const page = locatorPage(location)
+    this.observePage(page ?? virtualPage ?? null)
     if (page !== null) {
       if (this.#lastPage !== null && page !== this.#lastPage) {
         this.#pagesAccumulated += Math.abs(page - this.#lastPage)
@@ -237,6 +247,13 @@ export class ReadingSessionTracker {
       this.#epubMoved = true
     }
     this.#lastSpineIndex = spineIndex
+  }
+
+  /** 采样不计作用户操作，避免定时读取 EPUB 令计时器永不空闲。 */
+  observePage(page: number | null): void {
+    if (!this.#started || this.#disposed || page === null || !Number.isSafeInteger(page) || page < 1) return
+    this.#startPage ??= page
+    this.#endPage = page
   }
 
   /** 结算当前有效时长并发起上报；返回是否真的产生了上报。 */
@@ -260,7 +277,10 @@ export class ReadingSessionTracker {
     const pagesDelta = this.#epubDelta()
     const report = {
       bookId: this.#bookId,
-      profile: this.#profile(),
+      profile: this.#profile,
+      runId: this.#runId,
+      startPage: this.#startPage,
+      endPage: this.#endPage,
       startedAt: new Date(startedAtMs).toISOString(),
       endedAt: new Date(endedAtMs).toISOString(),
       durationSeconds: seconds,
@@ -269,6 +289,7 @@ export class ReadingSessionTracker {
     const consumedMs = seconds * 1000
     this.#accruedMs = Math.max(0, this.#accruedMs - consumedMs)
     this.#reportStartAt = now
+    this.#startPage = this.#endPage
     this.#pagesAccumulated = 0
     this.#epubMoved = false
     this.#emit("flush", {
@@ -293,8 +314,8 @@ export class ReadingSessionTracker {
       })
       return true
     } catch (error) {
-      // 后端没有幂等键：发送失败不能重试，否则会重复计时。
-      this.#log(`发送失败，已丢弃：${errorMessage(error)}`)
+      this.#enqueue(report)
+      this.#log(`发送失败：${errorMessage(error)}`)
       this.#emit("failed", {
         reason,
         durationSeconds: seconds,
@@ -316,6 +337,7 @@ export class ReadingSessionTracker {
       this.#timer = null
     }
     this.#unbind()
+    this.#replay?.stop()
     const keepalive = this.#visibilityTarget?.visibilityState === "hidden"
     try {
       await this.flush("dispose", { keepalive })
@@ -374,66 +396,13 @@ export class ReadingSessionTracker {
     )
   }
 
-  #enqueue(report: {
-    bookId: string
-    profile: ReaderProfile
-    startedAt: string
-    endedAt: string
-    durationSeconds: number
-    pagesDelta: number
-  }): void {
-    const record: QueuedReadingSession = {
+  #enqueue(report: ReadingSessionReport): void {
+    if (!this.#queue.add({
       ...report,
       clientSessionId: newClientSessionId(),
       queuedAt: new Date(this.#now()).toISOString(),
-    }
-    if (!this.#queue.add(record)) {
+    })) {
       this.#log("本机阅读会话队列不可用，本次上报已丢弃。")
-    }
-  }
-
-  async #drainQueue(): Promise<void> {
-    if (this.#draining || this.#disposed) {
-      return
-    }
-    this.#draining = true
-    try {
-      const records = this.#queue.takeAll()
-      for (let index = 0; index < records.length; index += 1) {
-        const record = records[index]
-        if (this.#disposed) {
-          // 页面在补报前被销毁：未发送的记录放回队列，下次继续。
-          for (const pending of records.slice(index)) {
-            this.#queue.add(pending)
-          }
-          return
-        }
-        if (!this.#onlineState()) {
-          // 仍然离线：按原顺序放回，下次在线再补报。
-          for (const pending of records.slice(index)) {
-            this.#queue.add(pending)
-          }
-          return
-        }
-        try {
-          await this.#transport.send({
-            bookId: record.bookId,
-            profile: record.profile,
-            startedAt: record.startedAt,
-            endedAt: record.endedAt,
-            durationSeconds: record.durationSeconds,
-            pagesDelta: record.pagesDelta,
-          })
-          this.#emit("backfilled", {
-            clientSessionId: record.clientSessionId,
-            durationSeconds: record.durationSeconds,
-          })
-        } catch (error) {
-          this.#log(`补报失败，已丢弃：${errorMessage(error)}`)
-        }
-      }
-    } finally {
-      this.#draining = false
     }
   }
 
@@ -464,12 +433,12 @@ export class ReadingSessionTracker {
         this.#lastTickAt = now
         this.#lastInteractionAt = now
         this.#reportStartAt = now
-        void this.#drainQueue()
+        this.#replay?.resume()
         this.#emit("resume")
       }
       target.addEventListener("pageshow", this.#onPageShow)
       this.#onOnline = () => {
-        void this.#drainQueue()
+        this.#replay?.resume()
       }
       target.addEventListener("online", this.#onOnline)
       this.#onInteraction = () => this.markInteraction()

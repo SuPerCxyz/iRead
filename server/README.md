@@ -179,7 +179,7 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 
 | 路径 | 方法 | 行为 |
 | --- | --- | --- |
-| `/api/v1/books/{id}/reading-log` | GET | 按结束日筛选会话，首屏提供全量统计和逐日趋势 |
+| `/api/v1/books/{id}/reading-log` | GET | 先合并同次打开的片段，再按结束日筛选、排序和分页，保留首批统计与趋势字段 |
 | `/api/v1/books/batch` | POST | 可选 `series` 约束所选图书，系列冲突时返回 409 并回滚 |
 | `/api/v1/books/{id}/annotations` | GET、PUT | 读取本书标注，按原件版本和选区设置高亮或收藏 |
 | `/api/v1/books/{id}/annotations/{annotationId}` | PUT | 独立变更已有标注的一项状态 |
@@ -206,7 +206,9 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 
 迁移 `0006_reading_stats_shelves.sql` 新增 `reading_sessions`、`collections`、`collection_books`、`smart_scopes`、`reading_goals`，并给 `book_metadata` 增加 `series`/`series_index`（`ALTER TABLE ADD COLUMN`，旧行保持 `NULL`）。以下端点均要求有效会话；写操作还需要 `X-CSRF-Token` 与同源校验。**服务端只保存客户端上报的阅读会话并聚合，不采集心跳、不回溯升级前的历史阅读，也不伪造时长**。
 
-- `POST /api/v1/reading/sessions`：JSON `{bookId,profile:"web"|"mobile",startedAt,endedAt,durationSeconds,pagesDelta?}`，成功 `201` 返回含服务端 `sessionId`/`createdAt` 的会话。`durationSeconds` 限 0–1800，`endedAt` 必须晚于 `startedAt`；未知书籍 404，字段/枚举/时间越界 422，语法错误 400，非 JSON 415，超 64 KiB 413。
+- `POST /api/v1/reading/sessions`：JSON `{bookId,profile:"web"|"mobile",startedAt,endedAt,durationSeconds,pagesDelta?,runId?,startPage?,endPage?}`，成功 `201` 返回含服务端 `sessionId`/`createdAt` 的会话。`durationSeconds` 限 0–1800，`endedAt` 必须晚于 `startedAt`；未知书籍 404，字段/枚举/时间越界 422，语法错误 400，非 JSON 415，超 64 KiB 413。
+- 0035 起，`runId` 是每次打开时新生成的 1 至 64 位英文字母、数字、下划线或连字符。同书、同 `runId` 和相同起止时间的重传返回已保存片段，仍为 201。旧客户端可省略新增字段，未提供 `runId` 的请求不去重。可空的 `startPage` 和 `endPage` 各为 1 至 2147483647 的整数，允许反向跳页。
+- 上报响应和日志条目都包含这三个可空字段。日志按一次打开的最早片段与最后片段取起止页。旧片段仅在同书、同 `profile`、前段至少 60 秒、时间严格相接且不重叠时合并。先合并再按结束日、时区、排序条件和游标分页，合并总时长可超过 1800 秒。首页仍使用原始片段。
 - `GET /api/v1/reading/stats?range=week|month|year&tz=Asia/Shanghai`：返回 `{readingDays,totalSeconds,currentStreak,longestStreak,finishedBooks,inProgressBooks,byDay:[{date,seconds}],byBook:[{bookId,title,seconds}],yearGoal:null|{target,finished,percent},range,tz}`。区间为本地自然周（周一起）/月/年至今；`byDay` 用本地日期，`byBook` 按区间时长降序最多 10 本。`durationSeconds=0` 的会话可保存但不计入阅读天数/时长/连续天数。**连续天数基于全部已上报会话的本地日期**：今天有阅读从今天倒数，否则从昨天开始（当天结束前不清零）；`longestStreak` 为历史最长连续段。`finishedBooks/inProgressBooks` 是实时全量书架口径（`progressPercent>=99.5` 或 PDF/漫画页到达 `pageCount` 即已完成）。`tz` 默认 `Asia/Shanghai`，可用 IANA 名称覆盖。
 - `GET/PUT /api/v1/reading/goals`：年度目标存 `reading_goals(year,target_books)`。GET 支持 `?year=`，无记录返回 `{data:null}`；PUT JSON `{year,targetBooks}`，`year` 1970–9999、`targetBooks` 0–100000，`targetBooks=0` 删除目标（首页 widget 显示“设置目标”）。统计响应里的 `yearGoal.finished` 使用 `reading_progress.updated_at` 落在当年的已完成书籍数——进度表没有独立完成时间，这是本期已知近似；`percent` 四舍五入，可能超过 100。
 - `GET /api/v1/shelves`：`{system:[{key,label,count}]×6, collections:[CollectionDTO], series:[{name,count}]}`。`system` 固定顺序 `reading/unread/finished/recent/quick/metadata_missing`，数量实时联表统计。规则：`reading` 有进度且 `0<p<99.5` 未完成；`unread` 无进度或 `p=0`；`finished` 同完成表达式；`recent` 创建于最近 30 天；`quick` `page_count` 为 1–300，或页数未知/为 0 且 `byte_size<5 MiB`；`metadata_missing` 无封面或作者数组为空或系列为空。
@@ -328,7 +330,7 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 
 ## SQLite 与原件
 
-服务启动时执行未登记的迁移。`0034` 新增 `session_profiles`，通过外键和撤销触发器清理会话资料。`0033` 的六张历史表仅为兼容旧库和快照保留，仍参与健康检查。`0032` 增加四种标注颜色，旧记录默认黄色。`0031` 增加 Kobo 同步，`0030` 保存扫描身份，`0029` 扩展原件类型，`0028` 新增书签分类。`0027` 持久保存外部封面，旧版升级时保留 cache/covers 供启动迁移。`0026` 保存跨端动态书架。`0025` 为进度重置保留一次可撤销的状态。`0024` 记录思源授权目标摘要，`0023` 分离设备权限并存储 KOReader 进度，`0022` 保存回收状态，`0021` 新增书籍标签，`0020` 新增本地全文索引。详见[部署及检索限制](../docs/deployment.md#全文搜索)。`0019` 保存阅读设备口令摘要。`0018` 保存内容隐私策略和访问记录。`0017` 按原件和派生版本保存文档位置。`0016` 统一两类书摘的创建序号，历史记录保留旧顺序，新增记录带 UTC 时间。`0015` 保留既有书目关系并接入文字文档类型。读取和写入基于同一当前原件版本，版本为原件的 SHA-256。改名和刷新索引保留原件字节，已失效的阅读位置不应用于新版本。
+服务启动时执行未登记的迁移。`0035` 给阅读片段增加运行标识、起止页和重传去重索引，不回填旧记录。`0034` 新增 `session_profiles`，通过外键和撤销触发器清理会话资料。`0033` 的六张历史表仅为兼容旧库和快照保留，仍参与健康检查。`0032` 增加四种标注颜色，旧记录默认黄色。`0031` 增加 Kobo 同步，`0030` 保存扫描身份，`0029` 扩展原件类型，`0028` 新增书签分类。`0027` 持久保存外部封面，旧版升级时保留 cache/covers 供启动迁移。`0026` 保存跨端动态书架。`0025` 为进度重置保留一次可撤销的状态。`0024` 记录思源授权目标摘要，`0023` 分离设备权限并存储 KOReader 进度，`0022` 保存回收状态，`0021` 新增书籍标签，`0020` 新增本地全文索引。详见[部署及检索限制](../docs/deployment.md#全文搜索)。`0019` 保存阅读设备口令摘要。`0018` 保存内容隐私策略和访问记录。`0017` 按原件和派生版本保存文档位置。`0016` 统一两类书摘的创建序号，历史记录保留旧顺序，新增记录带 UTC 时间。`0015` 保留既有书目关系并接入文字文档类型。读取和写入基于同一当前原件版本，版本为原件的 SHA-256。改名和刷新索引保留原件字节，已失效的阅读位置不应用于新版本。
 
 每个实例使用独立的数据库、原件和派生缓存目录。由一个服务进程写入同一数据库。冷备包含完整 DB 目录和图书原件。WAL 或 SHM 文件存在时一起保留。可删除的派生缓存使用独立路径，Office 预览可从原件重建。[升级与恢复步骤](../docs/deployment.md#备份升级和恢复)
 

@@ -112,6 +112,26 @@ go test -count=1 ./internal/httpapi ./internal/store -run 'Retired|Schema0033|Kn
 
 定向回归覆盖 54 本样书的书架切换及创建、改名、删除，离线编辑与恢复，划线筛选、变色与原文跳转，以及模拟万条书摘的 200 页导出。书库搜索在同一导航实现上单独复测。未运行全量端到端测试。
 
+### 单次阅读日志与升级
+
+在 `server/` 运行以下定向测试，使用合成书库和隔离 HTTP 服务。
+
+```sh
+go test -count=1 ./internal/store ./internal/httpapi -run 'Test(BookReadingLog|ReadingSession|ReadingStats|Schema003[45]|BookDetails|ShelfRoutesRequireAuth|Backup)'
+go vet ./internal/store ./internal/httpapi
+```
+
+- 0034 合成库中保留六个片段，注入迁移错误后版本和记录不变，重试及从旧快照升级均通过。三条连续片段在列表合为一次，重叠或间隔的记录单列，旧页码为空。
+- 模拟跨月逆序补发、相同片段重传、第 31 页返回第 3 页和同一时刻重开。合并后的 2,400 秒记录可按时长继续分页。按北京时间与 UTC 分别筛选，日志归入结束日，首页按各片段开始时间统计。
+
+在 `web/` 运行以下脚本，每次将 `IREAD_BOOK_DETAIL_BASE` 设为独立空库的回环地址。
+
+- `node tests/book-detail-page.e2e.mjs` 在 1440 和 390px 复核详情、排序和 23 条日志分页。
+- `node tests/reading-log.e2e.mjs` 使用 Chromium 模拟安装窗口，核对分组、跨月选择、取消、重置、确认和反向页码。PDF 断网冷开，第 1 页到第 8 页等待一次真实 60 秒心跳，再返回第 3 页。重连后日志合为 1 → 3，重开后的 3 → 2 单列。漫画为 1 → 2，EPUB 虚拟页为 1 → 191，首页周时长与接口均为 69 秒。模拟 320 × 568 下方 34px、740 × 320 下方 21px 及两侧 44px 安全区，确认按钮可见。
+- `IREAD_BROWSER=webkit node tests/reading-log.e2e.mjs --calendar-only` 单独复验日历。此次在临时副本中引用与 WebKit 2311 配套的驱动。浏览器模拟不代替实体设备验证。
+
+补发每批最多十条，批次间隔一秒，暂时失败按 2、4、8、16 秒退避。另测已下载 PDF 断网冷开后从第 1 页读到第 5 页，阅读中重连仍只计一次。重开产生新标识，退出时模拟首次请求延迟返回 503，重试沿用原标识和时间，最终只显示两行。前端通过 29 项定向单测、类型和样式检查、相关文件 ESLint 与生产构建。
+
 ### 阅读日志、标注颜色与书库操作
 
 含 0032 的源码通过 23 项定向 Go 测试，另在 `store`、`httpapi`、`metadata` 与 `metadataservice` 运行 `go vet`。这些结果仅覆盖本次改动相关路径。

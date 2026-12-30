@@ -2,6 +2,9 @@ import { useEffect } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { matchPath, useLocation } from "react-router-dom"
 
+import { libraryQueryKeys } from "@/features/library/query-keys"
+import { createReadingSessionTransport } from "@/features/reader/session/reading-session-api"
+import { createLocalReadingSessionQueue, startSessionReplay } from "@/features/reader/session/reading-session-queue"
 import { useAuth } from "@/features/auth/context"
 import { isReaderPreview } from "@/lib/path"
 
@@ -9,10 +12,30 @@ import { readingQueryKeys } from "./query-keys"
 import { acknowledgeReadingCloses, onReadingClosesChange, pendingReadingCloses, sendReadingClose, type ReadingClose } from "./reading-closes"
 
 export function ReadingCloseSync() {
-  const { phase } = useAuth()
+  const { phase, status } = useAuth()
   const queryClient = useQueryClient()
   const { pathname, search } = useLocation()
   const previewBookId = isReaderPreview(search) ? matchPath("/read/:id", pathname)?.params.id : undefined
+
+  // 离线阅读后可直接返回书架，联网时无需重开阅读器即可补报。
+  const inReader = !!matchPath("/read/:id", pathname)
+  useEffect(() => {
+    if (phase !== "authenticated" || inReader) return
+    const transport = createReadingSessionTransport({ getCsrfToken: () => status?.csrfToken ?? null })
+    const replay = startSessionReplay(createLocalReadingSessionQueue(), transport, () => navigator.onLine, records => {
+      void queryClient.invalidateQueries({ queryKey: readingQueryKeys.statsRoot })
+      for (const id of new Set(records.map(record => record.bookId))) {
+        void queryClient.invalidateQueries({ queryKey: libraryQueryKeys.book(id) })
+      }
+    })
+    window.addEventListener("online", replay.resume)
+    window.addEventListener("pageshow", replay.resume)
+    return () => {
+      replay.stop()
+      window.removeEventListener("online", replay.resume)
+      window.removeEventListener("pageshow", replay.resume)
+    }
+  }, [inReader, phase, queryClient, status?.csrfToken])
 
   useEffect(() => {
     if (phase !== "authenticated") return

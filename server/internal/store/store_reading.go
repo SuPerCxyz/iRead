@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"time"
 )
@@ -33,6 +34,9 @@ var (
 // ReadingSession 是 reading_sessions 的持久化投影。
 type ReadingSession struct {
 	SessionID       string
+	RunID           *string
+	StartPage       *int64
+	EndPage         *int64
 	BookID          string
 	Profile         string
 	StartedAt       time.Time
@@ -45,6 +49,9 @@ type ReadingSession struct {
 // CreateReadingSessionParams 是新建会话的输入；SessionID/Now 由服务端生成。
 type CreateReadingSessionParams struct {
 	SessionID       string
+	RunID           *string
+	StartPage       *int64
+	EndPage         *int64
 	BookID          string
 	Profile         string
 	StartedAt       time.Time
@@ -87,14 +94,14 @@ type ReadingGoal struct {
 }
 
 const readingSessionColumns = `session_id, book_id, profile, started_at, ended_at,
-	duration_seconds, pages_delta, created_at`
+	duration_seconds, pages_delta, created_at, run_id, start_page, end_page`
 
 func scanReadingSession(row rowScanner) (ReadingSession, error) {
 	var session ReadingSession
 	var startedAt, endedAt, createdAt string
 	if err := row.Scan(
 		&session.SessionID, &session.BookID, &session.Profile, &startedAt, &endedAt,
-		&session.DurationSeconds, &session.PagesDelta, &createdAt,
+		&session.DurationSeconds, &session.PagesDelta, &createdAt, &session.RunID, &session.StartPage, &session.EndPage,
 	); err != nil {
 		return ReadingSession{}, err
 	}
@@ -127,6 +134,12 @@ func (s *Store) BookExists(ctx context.Context, bookID string) (bool, error) {
 	return true, nil
 }
 
+var readingRunID = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
+
+func validReadingPage(page *int64) bool {
+	return page == nil || (*page >= 1 && *page <= 2147483647)
+}
+
 // CreateReadingSession 在单事务内校验书籍存在并写入会话；书籍不存在返回 ErrBookNotFound。
 func (s *Store) CreateReadingSession(ctx context.Context, p CreateReadingSessionParams) (ReadingSession, error) {
 	if !validStoreID(p.SessionID) || !validStoreID(p.BookID) {
@@ -138,7 +151,8 @@ func (s *Store) CreateReadingSession(ctx context.Context, p CreateReadingSession
 	if p.DurationSeconds < 0 || p.DurationSeconds > MaxReadingSessionSeconds {
 		return ReadingSession{}, ErrReadingSessionInvalid
 	}
-	if !p.EndedAt.After(p.StartedAt) {
+	if !p.EndedAt.After(p.StartedAt) || !validReadingPage(p.StartPage) || !validReadingPage(p.EndPage) ||
+		(p.RunID != nil && !readingRunID.MatchString(*p.RunID)) {
 		return ReadingSession{}, ErrReadingSessionInvalid
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -156,21 +170,28 @@ func (s *Store) CreateReadingSession(ctx context.Context, p CreateReadingSession
 		return ReadingSession{}, fmt.Errorf("store: 检查阅读会话书籍失败: %w", err)
 	}
 	now := p.Now.UTC()
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO reading_sessions (
-			session_id, book_id, profile, started_at, ended_at,
-			duration_seconds, pages_delta, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.SessionID, p.BookID, p.Profile, formatStoreTime(p.StartedAt),
-		formatStoreTime(p.EndedAt), p.DurationSeconds, p.PagesDelta,
-		formatStoreTime(now)); err != nil {
+	// 断线后重传可能来自另一个标签页。只对已声明身份且起止时间相同的片段去重。
+	start, end := formatStoreTime(p.StartedAt), formatStoreTime(p.EndedAt)
+	result, err := tx.ExecContext(ctx, `INSERT INTO reading_sessions (`+readingSessionColumns+`)
+ VALUES (?,?,?,?,?,?,?,?,?,?,?)
+ ON CONFLICT(book_id,run_id,started_at,ended_at) WHERE run_id IS NOT NULL DO NOTHING`,
+		p.SessionID, p.BookID, p.Profile, start, end, p.DurationSeconds, p.PagesDelta, formatStoreTime(now), p.RunID, p.StartPage, p.EndPage)
+	if err != nil {
 		return ReadingSession{}, fmt.Errorf("store: 写入阅读会话失败: %w", err)
 	}
-	session, err := scanReadingSession(tx.QueryRowContext(ctx,
-		`SELECT `+readingSessionColumns+` FROM reading_sessions WHERE session_id = ?`,
-		p.SessionID))
+	affected, err := result.RowsAffected()
 	if err != nil {
-		return ReadingSession{}, fmt.Errorf("store: 读取新阅读会话失败: %w", err)
+		return ReadingSession{}, err
+	}
+	q := `SELECT ` + readingSessionColumns + ` FROM reading_sessions WHERE session_id=?`
+	args := []any{p.SessionID}
+	if affected == 0 {
+		q = `SELECT ` + readingSessionColumns + ` FROM reading_sessions WHERE book_id=? AND run_id=? AND started_at=? AND ended_at=?`
+		args = []any{p.BookID, p.RunID, start, end}
+	}
+	session, err := scanReadingSession(tx.QueryRowContext(ctx, q, args...))
+	if err != nil {
+		return ReadingSession{}, fmt.Errorf("store: 读取阅读会话失败: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return ReadingSession{}, fmt.Errorf("store: 提交阅读会话事务失败: %w", err)

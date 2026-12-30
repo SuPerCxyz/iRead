@@ -1,5 +1,5 @@
-import { lazy } from "react"
-import { Route, Routes, useLocation } from "react-router-dom"
+import { lazy, useMemo } from "react"
+import { Route, Routes, useLocation, useMatch } from "react-router-dom"
 
 import { AppShell } from "./app-shell"
 import { AuthGate } from "@/features/auth/auth-gate"
@@ -7,7 +7,10 @@ import { DownloadedBooksPage } from "@/pages/downloaded-books-page"
 import { HomePage } from "@/pages/home-page"
 import { LibraryPage } from "@/pages/library-page"
 import { NotFoundPage } from "@/pages/not-found-page"
-import { isShellPath, SHELL_PATHS } from "@/lib/path"
+import { useAuth } from "@/features/auth/context"
+import { newClientSessionId } from "@/features/reader/session/reading-session-queue"
+import { ReadingRunContext } from "@/features/reader/session/reading-run"
+import { isReaderPreview, isShellPath, SHELL_PATHS } from "@/lib/path"
 import { isDownloadedLibrary } from "@/features/offline/routes"
 
 const OrganizePage = lazy(() => import("@/pages/organize-page").then(module => ({ default: module.OrganizePage })))
@@ -28,12 +31,17 @@ function LibraryRoute() {
 
 export function AppRoutes() {
   // React Router 会解码路径后再匹配。先校验原始段，再为已知页面选择元素。
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
+  const { phase } = useAuth()
+  const reader = useMatch(SHELL_PATHS.reader)
+  const readingBook = phase === "login" || phase === "setup" || isReaderPreview(search)
+    ? undefined : reader?.params.id
+  const runId = useMemo(() => readingBook ? newClientSessionId() : undefined, [readingBook])
   const knownPath = isShellPath(pathname)
 
   return (
     <Routes>
-      <Route element={<AuthGate />}>
+      <Route element={<ReadingRunContext.Provider value={runId}><AuthGate /></ReadingRunContext.Provider>}>
         <Route element={<AppShell />}>
           {knownPath ? <>
             <Route caseSensitive path={SHELL_PATHS.home} element={<HomePage />} />

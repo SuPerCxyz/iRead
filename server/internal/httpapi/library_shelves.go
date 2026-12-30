@@ -30,18 +30,24 @@ const (
 // ---------- DTO ----------
 
 type readingSessionDTO struct {
-	SessionID       string `json:"sessionId"`
-	BookID          string `json:"bookId"`
-	Profile         string `json:"profile"`
-	StartedAt       string `json:"startedAt"`
-	EndedAt         string `json:"endedAt"`
-	DurationSeconds int64  `json:"durationSeconds"`
-	PagesDelta      int64  `json:"pagesDelta"`
-	CreatedAt       string `json:"createdAt"`
+	RunID           *string `json:"runId"`
+	StartPage       *int64  `json:"startPage"`
+	EndPage         *int64  `json:"endPage"`
+	SessionID       string  `json:"sessionId"`
+	BookID          string  `json:"bookId"`
+	Profile         string  `json:"profile"`
+	StartedAt       string  `json:"startedAt"`
+	EndedAt         string  `json:"endedAt"`
+	DurationSeconds int64   `json:"durationSeconds"`
+	PagesDelta      int64   `json:"pagesDelta"`
+	CreatedAt       string  `json:"createdAt"`
 }
 
 func readingSessionDTOFrom(session store.ReadingSession) readingSessionDTO {
 	return readingSessionDTO{
+		RunID:           session.RunID,
+		StartPage:       session.StartPage,
+		EndPage:         session.EndPage,
 		SessionID:       session.SessionID,
 		BookID:          session.BookID,
 		Profile:         session.Profile,
@@ -161,6 +167,9 @@ func (h *LibraryHandlers) registerShelfRoutes(mux *http.ServeMux) {
 // ---------- 阅读会话 ----------
 
 type createReadingSessionRequest struct {
+	RunID           *string `json:"runId"`
+	StartPage       *int64  `json:"startPage"`
+	EndPage         *int64  `json:"endPage"`
 	BookID          *string `json:"bookId"`
 	Profile         *string `json:"profile"`
 	StartedAt       *string `json:"startedAt"`
@@ -256,6 +265,9 @@ func (h *LibraryHandlers) createReadingSession(w http.ResponseWriter, r *http.Re
 		return
 	}
 	session, err := h.store.CreateReadingSession(r.Context(), store.CreateReadingSessionParams{
+		RunID:           request.RunID,
+		StartPage:       request.StartPage,
+		EndPage:         request.EndPage,
 		SessionID:       sessionID,
 		BookID:          bookID,
 		Profile:         profile,

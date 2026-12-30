@@ -43,6 +43,7 @@ try {
   const path = "/api/v1" + detail
   const log = await api.post("/api/v1/reading/sessions", {
     bookId: book.bookId, profile: "web", durationSeconds: 95, pagesDelta: 3,
+    runId: randomUUID(), startPage: 9, endPage: 6,
     startedAt: new Date(Date.now() - 180_000).toISOString(),
     endedAt: new Date(Date.now() - 60_000).toISOString(),
   })
@@ -166,29 +167,17 @@ try {
         await page.unroute(logPath, failLog)
         await activity.getByRole("button", { name: "重试", exact: true }).click()
       }
-      await activity.getByText(/翻阅 3 页/).waitFor()
-      const metrics = activity.locator(".iread-log__metrics")
-      await metrics.getByText("2 次").waitFor()
-      await metrics.getByText("2 天").waitFor()
       const records = activity.locator(".iread-book__reading-log li")
       const days = activity.locator(".iread-book__reading-log h3")
+      await records.nth(1).waitFor()
       assert.equal(await days.count(), 2)
-      const recentDay = await days.first().innerText()
-      const earlier = await days.last().innerText()
-      assert.equal(await activity.locator(".iread-log__day").count(), 3)
-      assert.equal(await activity.locator(".iread-log__bars button").count(), 2)
-      assert.equal(await records.getByRole("progressbar").count(), 2)
-      await activity.locator(".iread-log__bars button").first().click()
-      await activity.locator(".iread-log__trend p").filter({ hasText: earlier }).waitFor()
+      assert.equal(await activity.locator(".iread-log__metrics, .iread-log__trend, .iread-log__facts, [role=progressbar]").count(), 0)
+      await records.first().locator("strong").filter({ hasText: /9.*6/ }).waitFor()
+      await records.last().locator("strong").filter({ hasText: /—/ }).waitFor()
       if (process.env.IREAD_LAYOUT_SHOTS) await page.screenshot({ path: process.env.IREAD_LAYOUT_SHOTS + "/log-" + width + ".png" })
       await activity.getByLabel("排序").selectOption("duration")
-      await records.first().getByText("翻阅 5 页").waitFor()
-      await activity.getByLabel("起始日期").fill(recentDay)
-      await metrics.getByText("1 次").waitFor()
-      assert.equal(await records.count(), 1)
-      await activity.getByRole("button", { name: "重置条件" }).click()
-      await metrics.getByText("2 次").waitFor()
-      await records.first().getByText("翻阅 3 页").waitFor()
+      await records.first().locator("strong").filter({ hasText: /—/ }).waitFor()
+      await records.last().locator("strong").filter({ hasText: /9.*6/ }).waitFor()
 
       const more = page.getByRole("button", { name: "更多操作《" + book.title + "》" })
       await more.click()
@@ -243,7 +232,7 @@ try {
       await verifyTab("详情")
       await tab("阅读日志").click()
       await verifyTab("阅读日志")
-      await page.getByText("暂无阅读会话", { exact: true }).waitFor()
+      await page.getByText("暂无阅读记录", { exact: true }).waitFor()
       await tab("划线与收藏").click()
       await verifyTab("划线与收藏")
       await page.getByText("暂无划线与收藏。", { exact: true }).waitFor()
@@ -259,6 +248,7 @@ try {
     const endedAt = Date.now() - day * 2 * 86400000
     const session = await historyApi.post("/api/v1/reading/sessions", {
       bookId: empty.bookId, profile: "web", durationSeconds: day, pagesDelta: day,
+      runId: randomUUID(), startPage: day, endPage: 2 * day,
       startedAt: new Date(endedAt - day * 1000).toISOString(), endedAt: new Date(endedAt).toISOString(),
     })
     assert.equal(session.status, 201)
@@ -268,26 +258,25 @@ try {
   await page.goto("/books/" + empty.bookId + "?tab=log")
   const logPanel = page.locator(".iread-log")
   const records = logPanel.locator(".iread-book__reading-log li")
-  await logPanel.getByText("仅显示有阅读记录的日期").waitFor()
-  assert.equal(await logPanel.locator(".iread-log__bars button").count(), 14)
+  await records.nth(19).waitFor()
+  assert.equal(await records.count(), 20)
+  const firstPage = () => records.first().locator("strong")
+  await firstPage().filter({ hasText: /\b1\D+2\b/ }).waitFor()
   if (process.env.IREAD_LAYOUT_SHOTS) await page.screenshot({ path: process.env.IREAD_LAYOUT_SHOTS + "/log-many.png" })
-  await logPanel.getByRole("button", { name: "更早" }).click()
-  assert.equal(await logPanel.locator(".iread-log__bars button").count(), 9)
-  await logPanel.getByRole("button", { name: "更近" }).click()
   await logPanel.getByLabel("排序").selectOption("oldest")
-  await records.first().getByText("翻阅 23 页").waitFor()
+  await firstPage().filter({ hasText: /23\D+46/ }).waitFor()
   await logPanel.getByLabel("排序").selectOption("duration")
-  await records.first().getByText("翻阅 23 页").waitFor()
+  await firstPage().filter({ hasText: /23\D+46/ }).waitFor()
   await logPanel.getByRole("button", { name: "加载更多阅读日志" }).click()
-  await records.last().getByText("翻阅 1 页").waitFor()
-  const pages = await records.locator("span:last-child").allTextContents()
-  assert.deepEqual(pages, Array.from({ length: 23 }, (_, i) => "翻阅 " + (23 - i) + " 页"))
-  assert.equal(await logPanel.locator(".iread-log__metrics").getByText("23 次").count(), 1)
+  await records.nth(22).waitFor()
+  const pages = (await records.locator("strong").allTextContents()).map(text => text.match(/\d+/g).map(Number))
+  assert.deepEqual(pages, Array.from({ length: 23 }, (_, i) => [23 - i, 2 * (23 - i)]))
+  assert.equal(await records.locator("h3").count(), 23)
   for (const width of [320, 390, 768, 1024]) {
     await page.setViewportSize({ width, height: 740 })
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
   }
-  console.log("PASS 跨 46 天的 23 条会话、14 日分页、时长和日期排序、窄屏与续页统计")
+  console.log("PASS 跨 46 天的 23 条会话、时长和日期排序、窄屏和分页无重复")
   await history.close()
 } finally {
   await browser.close()
