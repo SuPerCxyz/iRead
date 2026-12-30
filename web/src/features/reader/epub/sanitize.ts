@@ -4,7 +4,7 @@ import {
   type EpubResourceClient,
   type EpubResourceEntry,
 } from "./resources"
-import { buildBaselineCss } from "./settings"
+import { buildBaselineCss, PROSE_SPAN } from "./settings"
 
 const XHTML_NS = "http://www.w3.org/1999/xhtml"
 const MAX_STYLESHEETS = 16
@@ -154,7 +154,46 @@ function appendBaselineStyle(doc: Document): void {
   const style = createHtmlElement(doc, "style")
   style.setAttribute("data-iread-baseline", "")
   style.textContent = buildBaselineCss()
-  head.append(style)
+  head.insertBefore(style, head.querySelector(":scope > style, :scope > link"))
+}
+
+// 不增删正文节点，以免改变 CFI。只接管段落盒和普通内联文本的排版，
+// 章节包装、插图、表格与代码等特殊结构保留原有盒模型。
+const STRUCTURE = "figure, figcaption, picture, table, pre, nav, svg, math, [role=img]"
+const NON_PROSE = `${STRUCTURE}, image, canvas, object, hr, p, div, section, article, header, footer,
+  aside, ul, ol, dl, blockquote, h1, h2, h3, h4, h5, h6`
+
+function prepareReadingStyles(doc: Document): void {
+  for (const node of doc.querySelectorAll("[data-iread-paragraph], [data-iread-media]")) {
+    node.removeAttribute("data-iread-paragraph")
+    node.removeAttribute("data-iread-media")
+  }
+  for (const block of doc.querySelectorAll("body p, body div")) {
+    // 普通图文段可包含内联小图；纯插画没有正文文本，不标记。
+    if (block.closest(STRUCTURE) || block.querySelector(NON_PROSE) || !block.textContent?.trim()) continue
+    block.setAttribute("data-iread-paragraph", "")
+  }
+  for (const box of doc.querySelectorAll("body > :is(div, p, section, article)")) {
+    if (!box.hasAttribute("data-iread-paragraph") && !box.querySelector("[data-iread-paragraph]") &&
+      box.querySelector("img, svg, table, pre")) box.setAttribute("data-iread-media", "")
+  }
+  // 行内 !important 高于任何样式表。只清除用户控件直接管理的强制声明，
+  // 无覆盖时仍可使用出版方字体，不改无关的装饰和资源引用。
+  for (const node of doc.querySelectorAll<HTMLElement>(
+    `body[style], [data-iread-paragraph][style], ${PROSE_SPAN}[style]`,
+  )) {
+    if (!node.style) continue
+    for (const property of Array.from(node.style)) {
+      if (node.style.getPropertyPriority(property) !== "important") continue
+      if (property === "font-family") {
+        // 原值改为普通优先级，供“出版方字体”使用。
+        node.style.fontFamily = node.style.getPropertyValue(property)
+      } else if (/^(font-(size|weight)|line-height|color|text-(indent|align))$/.test(property) ||
+        (node.localName !== "span" && /^(padding|margin)(-|$)/.test(property))) {
+        node.style.removeProperty(property)
+      }
+    }
+  }
 }
 
 async function replaceAsync(
@@ -564,6 +603,7 @@ export async function sanitizeChapter(
   await processStyleElements(doc, context, input.publisherCssMode)
   if (input.textOnly && input.capturePreviewImages) capturePreviewImages(doc, context)
   await sanitizeAttributes(doc, context, input.publisherCssMode)
+  if (!input.textOnly) prepareReadingStyles(doc)
   insertCspMeta(doc)
   appendBaselineStyle(doc)
   const html = xml

@@ -3445,6 +3445,11 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
   background: var(--background);
 }
 
+.iread-document-preview__text-toolbar[data-toolbars="hidden"] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .iread-document-preview__text-columns {
   min-width: 0;
 }
@@ -5693,21 +5698,169 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
   padding-bottom: calc(var(--spacing) * 4);
 }
 
-[data-reader-pwa-settings] .iread-reader-panel__heading {
-  justify-content: center;
+html:has(.iread-reader-shell, .iread-document-preview) { min-width: 0; }
+
+/* 阅读设置在浏览器和安装模式下使用同一列边界，滚动条放在右侧留白内。 */
+[data-reader-panel="settings"] {
+  --iread-settings-inset: 16px;
+  --iread-settings-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-[data-reader-pwa-settings] .iread-reader-panel__heading-text {
+[data-reader-panel="settings"] .iread-reader-panel__header {
+  padding: 10px calc(var(--iread-settings-inset) + max(env(safe-area-inset-left), env(safe-area-inset-right)));
+}
+
+[data-reader-panel="settings"] .iread-reader-panel__heading {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 40px;
   align-items: center;
+  gap: 0;
+}
+
+[data-reader-panel="settings"] .iread-reader-panel__heading-text {
+  grid-column: 2;
   text-align: center;
 }
 
-[data-reader-pwa-settings] [data-slot="scroll-area-scrollbar"] {
-  display: none;
+[data-reader-panel="settings"] .iread-reader-panel__heading-actions > button {
+  width: 40px;
+  height: 40px;
 }
 
-[data-reader-pwa-settings] .iread-reader-settings__content {
-  padding-inline-end: 0;
+[data-reader-panel="settings"] .iread-reader-panel__body {
+  padding: 12px var(--iread-settings-inset) calc(14px + var(--iread-settings-bottom));
+  padding-inline-start: calc(var(--iread-settings-inset) + env(safe-area-inset-left));
+  padding-inline-end: calc(var(--iread-settings-inset) + env(safe-area-inset-right));
+}
+
+[data-reader-pwa-settings] [data-slot="scroll-area-scrollbar"] { display: none; }
+
+[data-reader-panel="settings"] .iread-reader-settings__scroll-area {
+  margin-inline-end: -12px;
+}
+
+[data-reader-panel="settings"] [data-slot="scroll-area-viewport"] {
+  scroll-padding-block: 8px;
+}
+
+[data-reader-panel="settings"] .iread-reader-settings__content {
+  padding: 2px 12px 16px 0;
+}
+
+[data-reader-panel="settings"] .iread-reader-settings__tabs-list {
+  width: 100%;
+}
+
+[data-reader-panel="settings"] .iread-reader-settings__tabs-list > button {
+  width: 100%;
+  min-width: 0;
+}
+
+[data-reader-panel="settings"] .iread-reader-settings__fields {
+  gap: 0;
+  padding-bottom: 0;
+}
+
+[data-reader-panel="settings"] .iread-reader-settings__field {
+  padding-block: 14px;
+}
+
+[data-reader-panel="settings"] .iread-reader-settings__field:first-child { padding-top: 0; }
+[data-reader-panel="settings"] .iread-reader-settings__field + .iread-reader-settings__field {
+  border-block-start: 1px solid var(--border);
+}
+
+[data-reader-panel="settings"] .iread-reader-settings__field-head {
+  justify-content: flex-start;
+  gap: 10px;
+  min-height: 24px;
+}
+
+[data-reader-panel="settings"] .iread-reader-settings__field-head [data-slot="field-label"] {
+  min-width: 0;
+  flex: 1;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+[data-reader-panel="settings"] [data-source] {
+  font-size: .6875rem;
+  font-weight: 500;
+}
+
+[data-reader-panel="settings"] .iread-reader-settings__control > [data-slot="slider"] {
+  margin-inline-start: 2px;
+}
+
+[data-reader-panel="settings"] .iread-reader-settings__value {
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+[data-reader-panel="settings"] .iread-reader-settings__control [data-slot="select-trigger"] {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+}
+
+[data-reader-panel="settings"] [data-slot="select-value"] {
+  display: block;
+  min-width: 0;
+  text-align: start;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.iread-setting-options {
+  max-width: calc(100vw - 32px);
+  overflow-wrap: anywhere;
+}
+
+.iread-setting-options [data-slot="select-item"] { white-space: normal; }
+
+.iread-reader-settings__feedback {
+  display: grid;
+  gap: 8px;
+  max-height: 22dvh;
+  overflow: auto;
+}
+
+.iread-reader-settings__feedback:empty { display: none; }
+.iread-reader-settings__conflict > button { height: auto; white-space: normal; }
+[data-reader-panel="settings"] .iread-reader-settings__sync,
+[data-reader-panel="settings"] .iread-reader-panel__alert {
+  flex-shrink: 0;
+  max-height: 24dvh;
+  overflow: auto;
+}
+
+@media (max-height: 480px) {
+  .iread-reader-panel--drawer[data-reader-panel="settings"] {
+    height: calc(100dvh - 8px - env(safe-area-inset-top));
+    max-height: calc(100dvh - 8px - env(safe-area-inset-top));
+    margin-top: 0;
+  }
+
+  .iread-reader-panel--drawer[data-reader-panel="settings"] > :first-child {
+    margin-top: 6px;
+    height: 4px;
+  }
+
+  [data-reader-panel="settings"] .iread-reader-panel__header { padding-block: 0; }
+  [data-reader-panel="settings"] .iread-reader-panel__body {
+    padding-block: 6px calc(10px + var(--iread-settings-bottom));
+  }
+  [data-reader-panel="settings"] .iread-reader-settings,
+  [data-reader-panel="settings"] .iread-reader-settings__tabs { gap: 6px; }
+  [data-reader-panel="settings"] .iread-reader-settings__footer { padding-top: 6px; }
+  [data-reader-panel="settings"] .iread-reader-settings__feedback { max-height: 15dvh; }
+  [data-reader-panel="settings"] .iread-reader-settings__sync {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    max-height: 14dvh;
+    align-items: start;
+  }
 }
 
 .iread-reader-settings__fields {
@@ -7959,7 +8112,7 @@ html[data-installed-pwa] :is(
 .iread-reader-pdf-search__result[data-active="true"] { background: var(--accent); }
 
 /* 手机沉浸阅读：悬浮工具栏、正文全高与双指整体缩放。 */
-@media (max-width: 767.98px) {
+@media (max-width: 767.98px), (pointer: coarse) and (max-height: 500px) and (max-width: 1023px) {
   .iread-reader-shell__topbar,
   .iread-reader-shell__bottombar {
     position: absolute;

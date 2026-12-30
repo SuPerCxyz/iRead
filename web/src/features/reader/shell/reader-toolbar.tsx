@@ -92,6 +92,7 @@ interface ReaderTopToolbarProps {
   settingsTriggerRef: RefObject<HTMLButtonElement | null>
   searchTriggerRef: RefObject<HTMLButtonElement | null>
   canFullscreen: boolean
+  fullscreenHelp?: boolean
   fullscreen: boolean
   onToggleFullscreen: () => void
 }
@@ -119,6 +120,7 @@ export function ReaderTopToolbar({
   settingsTriggerRef,
   searchTriggerRef,
   canFullscreen,
+  fullscreenHelp,
   fullscreen,
   onToggleFullscreen,
 }: ReaderTopToolbarProps) {
@@ -129,6 +131,7 @@ export function ReaderTopToolbar({
   return (
     <header
       className="iread-reader-shell__topbar"
+      data-reader-toolbar
       inert={!visible}
       aria-hidden={!visible}
     >
@@ -263,7 +266,7 @@ export function ReaderTopToolbar({
                 type="button"
                 variant="ghost"
                 size="icon"
-                aria-label={fullscreen ? "退出全屏" : "进入全屏"}
+                aria-label={fullscreenHelp ? "全屏说明" : fullscreen ? "退出全屏" : "进入全屏"}
                 onClick={onToggleFullscreen}
               >
                 {fullscreen ? (
@@ -274,7 +277,7 @@ export function ReaderTopToolbar({
               </Button>
             </TooltipTrigger>
             <TooltipContent>
-              {fullscreen ? "退出全屏（F）" : "进入全屏（F）"}
+              {fullscreenHelp ? "全屏说明" : fullscreen ? "退出全屏（F）" : "进入全屏（F）"}
             </TooltipContent>
           </Tooltip>
         ) : null}
@@ -427,6 +430,7 @@ export function ReaderBottomToolbar({
   return (
     <footer
       className="iread-reader-shell__bottombar"
+      data-reader-toolbar
       inert={!visible}
       aria-hidden={!visible}
       aria-busy={!failed && !engineReady}

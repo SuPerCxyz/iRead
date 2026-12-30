@@ -19,7 +19,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { useInstalledPwa } from "@/pwa/install-mode"
-import { useIsMobile } from "@/hooks/use-mobile"
+import { useMobileReader } from "./use-mobile-tools"
 
 import type { ReaderPanelId } from "../session/reader-session"
 
@@ -60,7 +60,7 @@ export function ReaderPanelFrame({
   useReaderViewport(contentRef, mobile && open)
   const placement = useRef(sidebar)
   const installed = useInstalledPwa()
-  const isMobile = useIsMobile()
+  const isMobile = useMobileReader()
   const mobilePwaSettings = installed && mobile && isMobile && kind === "settings"
 
   useLayoutEffect(() => {
@@ -114,16 +114,16 @@ export function ReaderPanelFrame({
           ) : mobile ? (
             <>
               <DrawerTitle>{title}</DrawerTitle>
-              <DrawerDescription>{description}</DrawerDescription>
+              <DrawerDescription className={kind === "settings" ? "iread-sr-only" : undefined}>{description}</DrawerDescription>
             </>
           ) : (
             <>
               <SheetTitle>{title}</SheetTitle>
-              <SheetDescription>{description}</SheetDescription>
+              <SheetDescription className={kind === "settings" ? "iread-sr-only" : undefined}>{description}</SheetDescription>
             </>
           )}
         </div>
-        {!mobilePwaSettings ? <div className="iread-reader-panel__heading-actions">
+        <div className="iread-reader-panel__heading-actions">
           {pin ? <Button type="button" variant={pin.pinned ? "secondary" : "ghost"} size="icon-sm"
             aria-label={pin.pinned ? "取消固定目录" : "固定目录"} aria-pressed={pin.pinned}
             title={pin.pinned ? "取消固定目录" : "固定目录"} onClick={pin.onToggle}>
@@ -133,7 +133,7 @@ export function ReaderPanelFrame({
             onClick={() => handleOpenChange(false)}>
             <X aria-hidden="true" />
           </Button>
-        </div> : null}
+        </div>
       </div>
     </>
   )

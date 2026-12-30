@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react"
+import { useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { CheckCircle2, ChevronDown, RotateCcw, Globe2 } from "lucide-react"
 
@@ -150,6 +150,27 @@ export function ReaderSettingsPanel({
       : READER_REFLOW_TABS[0]?.id ?? "font"
     : "single"
   const scrollRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    // 横屏时错误信息、冲突操作会暂时压缩表单，聚焦的滑块应保留完整焦点环。
+    const viewport = scrollRef.current?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')
+    if (!viewport) return
+    const reveal = () => {
+      const active = document.activeElement
+      if (!active?.matches('[role="slider"]') || !viewport.contains(active)) return
+      const box = viewport.getBoundingClientRect()
+      const thumb = active.getBoundingClientRect()
+      if (thumb.top < box.top + 6 || thumb.bottom > box.bottom - 6) {
+        viewport.scrollTop += (thumb.top + thumb.bottom - box.top - box.bottom) / 2
+      }
+    }
+    const observer = new ResizeObserver(reveal)
+    observer.observe(viewport)
+    viewport.addEventListener("focusin", reveal)
+    return () => {
+      observer.disconnect()
+      viewport.removeEventListener("focusin", reveal)
+    }
+  }, [format])
   const selectTab = (next: string) => {
     setTab(next)
     window.requestAnimationFrame(() => {
@@ -403,10 +424,10 @@ export function ReaderSettingsPanel({
           handleFieldChange(group, field, next)
         }}
       >
-        <SelectTrigger id={id} className="iread-reader-settings__select">
+        <SelectTrigger id={id} className="iread-reader-settings__select" title={formatSettingValue(field, value)}>
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className="iread-setting-options">
           {(field.options ?? []).map((option) => (
             <SelectItem key={option.value} value={option.value}>
               {option.label}
@@ -455,13 +476,18 @@ export function ReaderSettingsPanel({
           >
             {sourceText(source)}
           </Badge>
+          {field.control === "switch" && renderControl(group, displayField, value, unavailable || saving)}
         </div>
-        <div className="iread-reader-settings__control">
-          {renderControl(group, displayField, value, unavailable || saving)}
-          <span className="iread-reader-settings__value">
-            {formatSettingValue(displayField, value)}
-          </span>
-        </div>
+        {field.control !== "switch" && (
+          <div className="iread-reader-settings__control">
+            {renderControl(group, displayField, value, unavailable || saving)}
+            {field.control === "slider" && (
+              <span className="iread-reader-settings__value">
+                {formatSettingValue(displayField, value)}
+              </span>
+            )}
+          </div>
+        )}
         <FieldDescription id={`${id}-description`} className="iread-reader-settings__description">
           {widthLimitApplies
             ? "当前正文宽度受上限限制。留白使可用宽度低于上限时，正文才会收窄。"
@@ -596,7 +622,7 @@ export function ReaderSettingsPanel({
                     value={item.id}
                     className="iread-reader-settings__tab-content"
                   >
-                    <div className="iread-reader-settings__group-description">
+                    <div className="iread-sr-only">
                       {item.description}
                     </div>
                     {renderTabFields(reflowGroup, item.fieldKeys)}
@@ -630,41 +656,42 @@ export function ReaderSettingsPanel({
       ) : null}
 
       <div className="iread-reader-settings__footer">
-        {autoSave.status === "conflict" && conflict === null ? (
-          <div className="iread-reader-settings__conflict">
-            <Button type="button" size="sm" variant="outline" onClick={() => { void autoSave.loadServer().catch(() => {}) }}>载入服务器设置</Button>
-            <Button type="button" size="sm" onClick={() => { void autoSave.keepLocal().catch(() => {}) }}>保留本机选择并重新保存</Button>
-          </div>
-        ) : null}
-        {unavailable || status.kind !== "idle" || conflict !== null ? (
-          <p
-            className="iread-reader-settings__status"
-            role="status"
-            aria-live="polite"
-            data-status={unavailable ? "error" : status.kind}
-          >
-            {status.kind === "saved" && !unavailable ? (
-              <CheckCircle2 aria-hidden="true" />
-            ) : null}
-            {unavailable
-              ? pendingCount > 0
-                ? "设置服务不可用；本机草稿已保留，尚未保存。"
-                : "设置服务不可用，当前不能保存。"
-              : status.message}
-          </p>
-        ) : null}
+        <div className="iread-reader-settings__feedback">
+          {autoSave.status === "conflict" && conflict === null ? (
+            <div className="iread-reader-settings__conflict">
+              <Button type="button" size="sm" variant="outline" onClick={() => { void autoSave.loadServer().catch(() => {}) }}>载入服务器设置</Button>
+              <Button type="button" size="sm" onClick={() => { void autoSave.keepLocal().catch(() => {}) }}>保留本机选择并重新保存</Button>
+            </div>
+          ) : null}
+          {unavailable || status.kind !== "idle" || conflict !== null ? (
+            <p
+              className="iread-reader-settings__status"
+              role="status"
+              aria-live="polite"
+              data-status={unavailable ? "error" : status.kind}
+            >
+              {status.kind === "saved" && !unavailable ? (
+                <CheckCircle2 aria-hidden="true" />
+              ) : null}
+              {unavailable
+                ? pendingCount > 0
+                  ? "设置服务不可用；本机草稿已保留，尚未保存。"
+                  : "设置服务不可用，当前不能保存。"
+                : status.message}
+            </p>
+          ) : null}
 
-        {conflict === null ? null : (
-          <div className="iread-reader-settings__conflict">
-            <Button type="button" size="sm" variant="outline" onClick={handleLoadServer}>
-              载入服务器设置
-            </Button>
-            <Button type="button" size="sm" onClick={handleKeepLocal}>
-              保留本机选择并重新保存
-            </Button>
-          </div>
-        )}
-
+          {conflict === null ? null : (
+            <div className="iread-reader-settings__conflict">
+              <Button type="button" size="sm" variant="outline" onClick={handleLoadServer}>
+                载入服务器设置
+              </Button>
+              <Button type="button" size="sm" onClick={handleKeepLocal}>
+                保留本机选择并重新保存
+              </Button>
+            </div>
+          )}
+        </div>
         <div className="iread-reader-settings__actions">
           <Button
             type="button"

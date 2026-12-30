@@ -10,6 +10,8 @@ import { pinchDistance, pinchMidpoint } from "./pinch"
 
 interface ReaderGestureOptions {
   enabled: boolean
+  tapAnywhere?: boolean
+  onRead?: () => void
   onNavigate: (direction: "previous" | "next") => void
   onToggleToolbars: () => void
   onPinchStart?: (center: { x: number; y: number }) => void
@@ -131,6 +133,11 @@ export function useReaderGestures(options: ReaderGestureOptions) {
       return
     }
     pointers.current.set(sample.pointerId, { ...previous, x: sample.x, y: sample.y })
+    const start = candidate.current
+    if (start && Math.abs(sample.y - start.y) > DEFAULT_READER_GESTURE_CONFIG.maxMovementPx) {
+      candidate.current = null
+      if (!selected(start.document)) currentOptions.current.onRead?.()
+    }
     const state = pinch.current
     if (state === null) {
       return
@@ -184,6 +191,10 @@ export function useReaderGestures(options: ReaderGestureOptions) {
       if (interactive(sample.target) || selected(sample.document)) {
         return
       }
+      if (nextOptions.tapAnywhere) {
+        nextOptions.onToggleToolbars()
+        return
+      }
       const zones = defaultReaderGestureAdapter.computeZones(start.rect)
       const zone = defaultReaderGestureAdapter.resolveZone(
         zones,
@@ -203,6 +214,9 @@ export function useReaderGestures(options: ReaderGestureOptions) {
     (id: number) => {
       const wasPinching = pinch.current !== null
       pointers.current.delete(id)
+      if (candidate.current && !selected(candidate.current.document)) {
+        currentOptions.current.onRead?.()
+      }
       candidate.current = null
       if (wasPinching && pointers.current.size < 2) {
         endPinch(false)

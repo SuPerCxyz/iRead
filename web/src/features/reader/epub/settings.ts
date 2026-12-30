@@ -17,10 +17,12 @@ export interface EpubLayout {
   margin: number
   columns: number
   gapPercent: number
+  outerPadding: number
 }
 
 const MIN_TEXT_WIDTH = 240
 const TWO_COLUMN_MIN_WIDTH = 900
+const COLUMN_GUTTER = 24
 const MAX_INLINE_WIDTH = 1600
 
 function clamp(value: number, min: number, max: number): number {
@@ -181,41 +183,32 @@ export function computeLayout(
   width: number,
   height: number,
 ): EpubLayout {
-  const safeWidth = Math.max(MIN_TEXT_WIDTH, Math.round(width))
+  const viewportWidth = Math.max(1, Math.round(width))
   const viewportHeight = Math.max(0, Math.round(height))
-  const safeHeight = Math.max(MIN_TEXT_WIDTH, viewportHeight)
-  const horizontal = (safeWidth * settings.horizontalMargin) / 100
-  const vertical = (viewportHeight * settings.verticalMargin) / 100
-  const available = Math.max(
-    MIN_TEXT_WIDTH,
-    safeWidth - horizontal * 2,
-  )
-  let inline = available
-  if (settings.maxWidth !== "auto") {
-    const chars = Number(settings.maxWidth)
-    if (Number.isFinite(chars) && chars > 0) {
-      inline = Math.min(available, chars * settings.fontSize)
-    }
-  }
-  inline = clamp(Math.round(inline), MIN_TEXT_WIDTH, MAX_INLINE_WIDTH)
-  const inlineWidthCapped = inline < Math.round(available)
-  const canUseTwoColumns =
-    settings.columns === "2" &&
-    settings.pagination === "pagination" &&
-    safeWidth >= TWO_COLUMN_MIN_WIDTH
-  if (canUseTwoColumns) {
-    inline = Math.max(MIN_TEXT_WIDTH, Math.floor(inline / 2))
-  }
+  const margin = Math.round(viewportHeight * settings.verticalMargin / 100)
+  const available = Math.round(viewportWidth * (1 - 2 * settings.horizontalMargin / 100))
+  const limit = settings.maxWidth === "auto"
+    ? MAX_INLINE_WIDTH
+    : Math.min(MAX_INLINE_WIDTH, Number(settings.maxWidth) * settings.fontSize)
+  // 狭小视口宁可减少留白，也不把正文挤到最小宽度以下或撑出视口。
+  const span = clamp(Math.min(available, limit), Math.min(viewportWidth, MIN_TEXT_WIDTH), viewportWidth)
+  const columns =
+    settings.columns === "2" && settings.pagination === "pagination" &&
+    viewportWidth >= TWO_COLUMN_MIN_WIDTH && viewportWidth > viewportHeight &&
+    span >= MIN_TEXT_WIDTH * 2 + COLUMN_GUTTER ? 2 : 1
+  // foliate 把 gap 同时用于外层网格和内层分栏：实际栏缝 = 容器宽 × g/(1-g)。
+  // 单栏不需要缝。双栏时容器比正文跨度多一个缝，外层再多一个缝；
+  // 两侧不足时只让额外的空白延伸到视口外，保留完整正文和原生翻页坐标。
+  const gutter = columns === 2 ? COLUMN_GUTTER : 0
+  const gridWidth = span + 2 * gutter
   return {
-    maxInlineSize: inline,
-    inlineWidthCapped,
-    maxBlockSize:
-      settings.pagination === "pagination"
-        ? Math.max(MIN_TEXT_WIDTH, Math.round(safeHeight - vertical * 2))
-        : null,
-    margin: Math.max(0, Math.round(vertical)),
-    columns: canUseTwoColumns ? 2 : 1,
-    gapPercent: 7,
+    maxInlineSize: (span + gutter) / columns,
+    inlineWidthCapped: span < available,
+    maxBlockSize: settings.pagination === "pagination" ? Math.max(1, viewportHeight - margin * 2) : null,
+    margin,
+    columns,
+    gapPercent: 100 * gutter / gridWidth,
+    outerPadding: Math.max(0, (gridWidth - viewportWidth) / 2),
   }
 }
 
@@ -242,14 +235,14 @@ function fontFamilyValue(settings: EpubReaderSettings): string | null {
   return null
 }
 
-/**
- * 正文块级元素直接声明用户字号/颜色，避免出版方 `p { font-size }`
- * 等直接规则覆盖 body 继承值。`:root:root` 提高优先级，用于压过
- * 出版方常见的 class 选择器；`!important` 仍与出版方 important 规则
- * 按 specificity 比较。
- */
-const TEXT_BLOCK_SELECTOR =
-  ":root:root body p, :root:root body div, :root:root body li, :root:root body dt, :root:root body dd, :root:root body blockquote"
+// 由清洗器标记真正的段落，章节容器和插图不能重复加段距或缩进。
+const PARAGRAPH_SELECTOR = ":root:root body p[data-iread-paragraph], :root:root body div[data-iread-paragraph]"
+export const PROSE_SPAN = "[data-iread-paragraph] span:not(strong *, b *, code *, sub *, sup *, a *)"
+const TEXT_BLOCK_SELECTOR = [
+  PARAGRAPH_SELECTOR,
+  `:root:root body ${PROSE_SPAN}`,
+  ":root:root body li, :root:root body dt, :root:root body dd, :root:root body blockquote",
+].join(", ")
 
 const HEADING_SELECTOR =
   ":root:root body h1, :root:root body h2, :root:root body h3, :root:root body h4, :root:root body h5, :root:root body h6"
@@ -264,17 +257,17 @@ const HEADING_SELECTOR =
  */
 const PAGINATION_ROOT_SELECTOR = [
   ":root:root body",
-  ":root:root body > :not(img):not(image):not(svg):not(video):not(canvas):not(iframe):not(table):not(hr):not(pre):not(code)",
+  ":root:root body > :not(figure):not(img):not(image):not(svg):not(video):not(canvas):not(iframe):not(table):not(hr):not(pre):not(code):not([data-iread-media])",
 ].join(", ")
 
 /**
  * 深层正文包装（如 `<body><div class="page"><div class="section">`）用
- * `:has(p)` 精确命中：只有真正包含正文段落的块级容器才取消分栏阻断属性，
+ * `:has([data-iread-paragraph])` 精确命中：只有真正包含正文段落的块级容器才取消分栏阻断属性，
  * 代码块、表格包装、图片容器不会被误伤。`:has()` 单独成条规则，避免旧内核
  * 因不识别该选择器而连带丢弃上面的基础规则。
  */
 const PAGINATION_TEXT_WRAPPER_SELECTOR =
-  ":root:root body :is(div, section, article, main, aside, header, footer, nav):has(p)"
+  ":root:root body :is(div, section, article, main, aside, header, footer, nav):has([data-iread-paragraph])"
 
 /**
  * 分页模式必须让正文在栏间连续拆分：取消滚动容器、尺寸包含、合成层、
@@ -318,6 +311,8 @@ export function buildReaderCss(settings: EpubReaderSettings): string {
     "img, image, svg { max-width: 100%; height: auto; }",
     "table { max-width: 100%; }",
   ]
+  // 阅读层在出版方样式之前声明，important 的层级顺序优先于出版方 ID 选择器。
+  rules.push("@layer iread-reader {", "body { padding: 0 !important; }")
   const family = fontFamilyValue(settings)
   const fontUrl = safeFontUrl(settings.customFontUrl)
   if (fontUrl !== null) {
@@ -331,7 +326,11 @@ export function buildReaderCss(settings: EpubReaderSettings): string {
   )
   // 出版方字体仅在用户选择“出版方字体”且未关闭出版方样式时保留；
   // family 为 null 表示让出版方 p/div 等直接规则继续生效。
-  const blockDeclarations = [`font-size: ${settings.fontSize}px !important`]
+  const blockDeclarations = [
+    `font-size: ${settings.fontSize}px !important`,
+    `font-weight: ${settings.fontWeight} !important`,
+    `line-height: ${settings.lineHeight} !important`,
+  ]
   if (family !== null) {
     blockDeclarations.push(`font-family: ${family} !important`)
   }
@@ -358,20 +357,14 @@ export function buildReaderCss(settings: EpubReaderSettings): string {
     )
   }
 
-  rules.push(
-    `body p, body div, body li, body dt, body dd, body blockquote { font-weight: inherit !important; line-height: ${settings.lineHeight} !important; }`,
-  )
-  // 段距和缩进的 em 以 p 自身最终字号为基准；上面的块级规则已把 p
-  // 的字号固定为用户值，因此不会跟随出版方的 40px 等字号放大。
-  rules.push(
-    `:root:root body p { margin-block: ${settings.paragraphSpacing}em !important; }`,
-  )
-  rules.push(
-    `:root:root body p { text-indent: ${settings.textIndent}em !important; }`,
-  )
-  rules.push(
-    `:root:root body p { text-align: ${settings.align} !important; }`,
-  )
+  // 只加段前距，避开多栏、嵌套容器中相邻 margin 不折叠时的双倍间距。
+  rules.push(`${PARAGRAPH_SELECTOR} ${declarationBlock([
+    `margin-block: ${settings.paragraphSpacing}em 0 !important`,
+    "margin-inline: 0 !important",
+    "padding: 0 !important",
+    `text-indent: ${settings.textIndent}em !important`,
+    `text-align: ${settings.align} !important`,
+  ])}`)
   // 分页模式：解除出版方把正文包装成滚动容器/monolithic 块的属性。
   // 滚动模式不需要多栏拆分，保持出版方原样。
   if (settings.pagination === "pagination") {
@@ -402,12 +395,14 @@ export function buildReaderCss(settings: EpubReaderSettings): string {
       `::selection { background-color: ${settings.selectionColor} !important;${selectedText} }`,
     )
   }
+  rules.push("}")
   return rules.join("\n")
 }
 
 /** 生成章节自包含文档的最小结构样式，避免首帧无样式。 */
 export function buildBaselineCss(): string {
   return [
+    "@layer iread-reader;",
     "html { -webkit-text-size-adjust: 100%; }",
     "body { margin: 0; }",
     "img, image, svg { max-width: 100%; height: auto; }",

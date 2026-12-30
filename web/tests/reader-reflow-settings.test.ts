@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest"
 import { epubSettingsPatch, type ReaderSurfaceColors } from "../src/features/reader/shell/epub-settings"
-import { defaultSettings, buildReaderCss } from "../src/features/reader/epub/settings"
+import { defaultSettings, buildReaderCss, computeLayout } from "../src/features/reader/epub/settings"
 import { READER_REFLOW_TABS, READER_SETTING_GROUPS } from "../src/features/reader/shell/settings-model"
 const light = { background: "#ffffff", textColor: "#000000", linkColor: "#111111", selectionColor: "#dddddd" }
 const dark = { background: "#000000", textColor: "#ffffff", linkColor: "#eeeeee", selectionColor: "#333333" }
@@ -57,7 +57,7 @@ describe("EPUB 用户排版覆盖出版方块级样式", () => {
     expect(css).toMatch(/:root:root body p[^{]*\{[^}]*font-size: 20px !important/)
     expect(css).toMatch(/:root:root body p[^{]*\{[^}]*font-family: Georgia[^}]*!important/)
     expect(css).toMatch(/:root:root body p[^{]*\{[^}]*color: #222222 !important/)
-    expect(css).toContain("margin-block: 0.5em !important")
+    expect(css).toContain("margin-block: 0.5em 0 !important")
     expect(css).toContain("text-indent: 1em !important")
     expect(css).toContain("text-align: justify !important")
   })
@@ -96,9 +96,9 @@ describe("EPUB 分页模式解除出版方分栏阻断", () => {
     expect(css).toContain("overflow-y: visible !important")
     expect(css).toContain("max-height: none !important")
     expect(css).toContain("will-change: auto !important")
-    // 深层包装用 :has(p) 精确命中，不误伤 pre/table/img
+    // 深层包装用 :has([data-iread-paragraph]) 精确命中，不误伤 pre/table/img
     expect(css).toContain(
-      ":root:root body :is(div, section, article, main, aside, header, footer, nav):has(p)",
+      ":root:root body :is(div, section, article, main, aside, header, footer, nav):has([data-iread-paragraph])",
     )
     expect(css).toMatch(/:not\(pre\):not\(code\)/)
   })
@@ -106,7 +106,7 @@ describe("EPUB 分页模式解除出版方分栏阻断", () => {
   it("滚动模式不注入分栏阻断覆盖", () => {
     const css = buildReaderCss(defaultSettings({ pagination: "scroll" }))
     expect(css).not.toContain("contain: none !important")
-    expect(css).not.toContain(":has(p)")
+    expect(css).not.toContain(":has([data-iread-paragraph])")
     expect(css).not.toContain("overflow-x: visible !important")
     // 上下留白由 paginator 按外层视口设置，不得在章节 body 内使用 vh 或重复 padding
     expect(css).not.toContain("padding-block")
@@ -124,5 +124,34 @@ describe("EPUB 分页模式解除出版方分栏阻断", () => {
     expect(rootRule).toContain(":not(img)")
     // 深层规则只匹配含段落的块级容器，不是通配 div
     expect(rootRule).not.toContain("body div")
+  })
+})
+
+describe("EPUB 可用正文宽度", () => {
+  it("分页和滚动单栏均无额外内外间隙，并保住窄屏正文下限", () => {
+    for (const pagination of ["pagination", "scroll"] as const) {
+      const layout = (width: number, horizontalMargin: number) =>
+        computeLayout(defaultSettings({ pagination, horizontalMargin, maxWidth: "auto" }), width, 800)
+      expect([0, 1, 2, 12].map(value => layout(350, value).maxInlineSize)).toEqual([350, 343, 336, 266])
+      expect(layout(350, 1).gapPercent).toBe(0)
+      expect(layout(280, 12).maxInlineSize).toBe(240)
+      expect(layout(220, 12).maxInlineSize).toBe(220)
+      expect(layout(1800, 0)).toMatchObject({ maxInlineSize: 1600, inlineWidthCapped: true })
+    }
+  })
+
+  it("双栏保留独立中缝，列宽上限或屏幕不足时回落单栏", () => {
+    for (const horizontalMargin of [0, 1, 6, 12]) {
+      const layout = computeLayout(defaultSettings({ columns: "2", horizontalMargin, maxWidth: "auto" }), 1200, 800)
+      expect(layout.columns).toBe(2)
+      const size = 2 * layout.maxInlineSize
+      const gap = size * layout.gapPercent / (100 - layout.gapPercent)
+      expect(gap).toBeCloseTo(24)
+      expect(size - gap).toBeCloseTo(1200 - 24 * horizontalMargin)
+      expect(1200 + 2 * layout.outerPadding).toBeGreaterThanOrEqual(size + gap - 0.01)
+    }
+    const compact = defaultSettings({ columns: "2", maxWidth: "40", fontSize: 12 })
+    expect(computeLayout(compact, 1200, 800)).toMatchObject({ maxInlineSize: 480, columns: 1, inlineWidthCapped: true })
+    expect(computeLayout(defaultSettings({ columns: "2" }), 1000, 1300).columns).toBe(1)
   })
 })

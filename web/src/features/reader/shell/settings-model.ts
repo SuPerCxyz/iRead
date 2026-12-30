@@ -195,7 +195,7 @@ export const READER_SETTING_GROUPS: ReaderSettingGroup[] = [
       {
         key: "horizontalMargin",
         label: "最小左右留白",
-        description: "每侧至少留出阅读视口宽度的这个比例。",
+        description: "按阅读视口宽度设置每侧留白。窄屏优先保留 240px 正文，不足时铺满。",
         control: "slider",
         defaultValue: 6,
         unit: "vw",

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
-import { ListTree } from "lucide-react"
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { ListTree, Maximize, Minimize } from "lucide-react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -14,6 +14,11 @@ import { useLoginOnAuthError } from "@/features/library/hooks"
 import { useReaderSidebars } from "./use-reader-panels"
 import { ApiError } from "@/lib/api"
 import { createReaderCacheRuntime } from "../session/reader-cache-runtime"
+import { INITIAL_READER_SHELL_STATE, readerShellReducer } from "../session/reader-session"
+import { useMobileReader, useMobileTools } from "./use-mobile-tools"
+import { useReaderGestures } from "./use-reader-gestures"
+import { useReaderFullscreen } from "./use-reader-fullscreen"
+import { ReaderFullscreenGuide } from "./reader-fullscreen-guide"
 import { ReaderPanelFrame } from "./reader-panel"
 import { ReadingRangePanel } from "./reading-range-panel"
 import { sourceLineAtViewport, sourceLineOffsets, textOffsetRect } from "./text-source-lines"
@@ -135,6 +140,19 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
   const closeFocusRef = useRef<HTMLElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const toolbarRef = useRef<HTMLDivElement>(null)
+  const mobile = useMobileReader()
+  const [guide, setGuide] = useState<string | null>(null)
+  const { fullscreen, fullscreenHelp, toggleFullscreen } = useReaderFullscreen(mobile, setGuide)
+  const [tools, dispatch] = useReducer(readerShellReducer, INITIAL_READER_SHELL_STATE)
+  const paused = !windows.length || open || !!failure || guide !== null
+  const visible = !mobile || tools.toolbars === "visible" || paused
+  const { hide } = useMobileTools(mobile, visible, paused, dispatch)
+  const gestures = useReaderGestures({
+    enabled: mobile && !paused, tapAnywhere: true,
+    onRead: hide,
+    onNavigate: hide,
+    onToggleToolbars: () => dispatch({ type: "toggle-toolbars" }),
+  })
   const openPosition = useRef<number | null>(null)
   const deferredJump = useRef<number | null>(null)
   const navigation = useRef<AbortController | null>(null)
@@ -342,7 +360,13 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
         changeOpen(false)
       }
     }}>
-      <div className="iread-document-preview__text-toolbar" ref={toolbarRef}>
+      <ReaderFullscreenGuide message={guide} close={() => setGuide(null)} />
+      <div className="iread-document-preview__text-toolbar" ref={toolbarRef} data-reader-toolbar
+        data-toolbars={visible ? "visible" : "hidden"} inert={!visible} aria-hidden={!visible}>
+        {mobile && <Button variant="ghost" size="icon-sm" onClick={() => void toggleFullscreen()}
+          aria-label={fullscreenHelp ? "全屏说明" : fullscreen ? "退出全屏" : "进入全屏"}>
+          {fullscreen ? <Minimize aria-hidden /> : <Maximize aria-hidden />}
+        </Button>}
         <Button ref={triggerRef} type="button" variant="ghost" size="sm" aria-expanded={open} onClick={() => changeOpen(!open)}>
           <ListTree aria-hidden="true" />目录
         </Button>
@@ -367,6 +391,8 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
           </ScrollArea>
         </ReaderPanelFrame>
         <div ref={contentRef} className="iread-document-preview__source" aria-label="文档正文" tabIndex={-1}
+          onPointerDown={gestures.onPointerDown} onPointerMove={gestures.onPointerMove}
+          onPointerUp={gestures.onPointerUp} onPointerCancel={gestures.onPointerCancel} onWheel={hide}
           data-document-source-line={jumped ?? undefined} onFocus={event => {
             if (event.target !== event.currentTarget || deferredJump.current === null) return
             const line = deferredJump.current

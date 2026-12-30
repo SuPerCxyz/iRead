@@ -20,7 +20,7 @@ interface Options {
   save: (baseRevision: string, overrides: ReturnType<typeof mergeBookOverrides>) => Promise<BookReaderOverrides>
   onSaved: (record: BookReaderOverrides) => void
 }
-const empty = (): SettingsDraftState => ({ values: {}, promotion: {}, reset: false, baseRevision: null, globalValue: {}, status: "idle", message: "本书更改将自动保存；全局默认仅在明确操作时修改。", localSaved: true, error: null })
+const empty = (): SettingsDraftState => ({ values: {}, promotion: {}, reset: false, baseRevision: null, globalValue: {}, status: "idle", message: "自动保存到本书，可手动设为全局默认。", localSaved: true, error: null })
 function values(value: unknown): Values {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return {}
   return Object.fromEntries(Object.entries(value).filter(([key, v]) => /^(reflow|pdf|comic)\.[a-zA-Z]+$/.test(key) && (typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)))))

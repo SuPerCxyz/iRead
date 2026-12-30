@@ -22,7 +22,9 @@ import { fetchBookDetail } from "@/features/library/api"
 import type { DocumentSession } from "@/features/library/document-position"
 import { describeApiError } from "@/features/library/errors"
 import type { BookDetail } from "@/features/library/types"
-import { useIsMobile } from "@/hooks/use-mobile"
+import { useMobileReader, useMobileTools } from "./use-mobile-tools"
+import { useReaderFullscreen } from "./use-reader-fullscreen"
+import { ReaderFullscreenGuide } from "./reader-fullscreen-guide"
 
 import {
   EpubReaderError,
@@ -199,7 +201,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
   const [acceptedRestart, setAcceptedRestart] = useState<string | null>(null)
   const restartPending = restartId !== undefined && acceptedRestart !== restartId
   const openingFromStart = useRef(restartPending || preview)
-  const isMobile = useIsMobile()
+  const isMobile = useMobileReader()
   const readerProfile = useReaderProfile()
   const appearance = useAppearance()
   const stageRef = useRef<HTMLDivElement | null>(null)
@@ -208,9 +210,6 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     tocTriggerRef, settingsTriggerRef, searchTriggerRef, tocCloseFocusRef, searchCloseFocusRef,
     openPanel, closePanel, togglePin, startNavigation, isCurrentNavigation, finishNavigation,
   } = useReaderPanels(stageRef)
-  useEffect(() => {
-    if (!isMobile) dispatch({ type: "show-toolbars" })
-  }, [dispatch, isMobile])
   const [jumpOrigin, setJumpOrigin] = useState<{ engine: ReaderEngine; location: ReaderLocation } | null>(null)
   const [sessionLocation, setSessionLocation] = useState<ReaderLocation | null>(
     null,
@@ -219,7 +218,8 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
   const [notice, setNotice] = useState<string | null>(null)
   const [exitPhase, setExitPhase] = useState<ReaderExitPhase>("idle")
   const [exitMessage, setExitMessage] = useState<string | null>(null)
-  const [fullscreen, setFullscreen] = useState(false)
+  const [guide, setGuide] = useState<string | null>(null)
+  const { fullscreen, canFullscreen, fullscreenHelp, toggleFullscreen } = useReaderFullscreen(isMobile, isMobile ? setGuide : setNotice)
   const [engineReady, setEngineReady] = useState(false)
   const [pdfOpenFailed, setPdfOpenFailed] = useState(false)
   const [settingsBootstrapKey, setSettingsBootstrapKey] = useState<string | null>(null)
@@ -246,13 +246,6 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     actual: ReaderLocation
     target: ReaderLocation
   } | null>(null)
-  const [canFullscreen] = useState(
-    () =>
-      typeof document !== "undefined" &&
-      document.fullscreenEnabled === true &&
-      typeof document.documentElement.requestFullscreen === "function",
-  )
-
   const userNavigatedRef = useRef(false)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
   const epubHostRef = useRef<HTMLDivElement | null>(null)
@@ -1367,31 +1360,6 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     progressLocation,
   ])
 
-  useEffect(() => {
-    const onChange = () => {
-      setFullscreen(document.fullscreenElement !== null)
-    }
-    document.addEventListener("fullscreenchange", onChange)
-    return () => {
-      document.removeEventListener("fullscreenchange", onChange)
-    }
-  }, [])
-
-  const toggleFullscreen = useCallback(async () => {
-    if (!canFullscreen) {
-      return
-    }
-    try {
-      if (document.fullscreenElement !== null) {
-        await document.exitFullscreen()
-      } else {
-        await document.documentElement.requestFullscreen()
-      }
-    } catch {
-      setNotice("当前浏览器不允许进入全屏。")
-    }
-  }, [canFullscreen])
-
   const updatePdfView = useCallback(
     async (patch: Partial<PdfViewSettings>) => {
       if (!isPdfReaderEngine(engine)) {
@@ -2068,10 +2036,20 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
   const rtl = manifest?.format === "epub"
     ? manifest.formatData.rendition.direction === "rtl"
     : isComicReaderEngine(engine) && comicSettings.direction === "rtl"
+  const readingFailed = !!chapterFailure || !!engineError || pdfOpenFailed || bookQuery.isError || manifestQuery.isError
+  const toolsPaused = !engineReady || readingFailed || modalOpen || exitPhase !== "idle" || !!selection ||
+    !!noteTarget || progressConflictOpen || restartPending || showEnd || guide !== null
+  useEffect(() => {
+    if (readingFailed || progressConflictOpen) dispatch({ type: "show-toolbars" })
+  }, [dispatch, readingFailed, progressConflictOpen])
+  const { hide, wake } = useMobileTools(isMobile, shell.toolbars === "visible", toolsPaused, dispatch)
   const gestures = useReaderGestures({
-    enabled:
-      isMobile && !modalOpen && exitPhase === "idle",
-    onNavigate: (direction) => requestPage(rtl ? (direction === "next" ? "previous" : "next") : direction),
+    enabled: isMobile && !toolsPaused,
+    onRead: hide,
+    onNavigate: (direction) => {
+      hide()
+      requestPage(rtl ? (direction === "next" ? "previous" : "next") : direction)
+    },
     onToggleToolbars: () => {
       dispatch({ type: "toggle-toolbars" })
       window.requestAnimationFrame(() => {
@@ -2117,7 +2095,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     const handleReaderKey = (event: KeyboardEvent, fromContent: boolean) => {
       // iframe 内转发的事件已由引擎在转发前 preventDefault，这里不能再按
       // defaultPrevented 跳过，否则正文里的方向键/空格永远不生效。
-      if (showEnd || (!fromContent && event.defaultPrevented) || event.isComposing) {
+      if (guide || showEnd || (!fromContent && event.defaultPrevented) || event.isComposing) {
         return
       }
       if (document.querySelector('[data-reader-more-menu][data-state="open"]')) {
@@ -2179,11 +2157,13 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
       }
       if (event.key === "ArrowLeft") {
         event.preventDefault()
+        hide()
         requestPage(rtl ? "next" : "previous")
         return
       }
       if (event.key === "ArrowRight") {
         event.preventDefault()
+        hide()
         requestPage(rtl ? "previous" : "next")
         return
       }
@@ -2195,6 +2175,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
           return
         }
         event.preventDefault()
+        hide()
         setNotice(null)
         const height = isEpubReaderEngine(engine) ? engine.getScrollExtent() : stageRef.current?.clientHeight ?? 0
         // 滚动模式：翻屏键按视口 86%，方向键固定 48–64px 小步长；
@@ -2232,6 +2213,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
             if (selection !== null && !selection.isCollapsed) {
               return
             }
+            wake(input.event)
             handleReaderKey(input.event, true)
           } else if (stageRef.current !== null) {
             onContentInput(input, stageRef.current.getBoundingClientRect())
@@ -2247,6 +2229,9 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     }
   }, [
     canFullscreen,
+    wake,
+    hide,
+    guide,
     closePanel,
     engine,
     engineReady,
@@ -2309,6 +2294,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
       >
         {cacheRuntime && new URLSearchParams(window.location.search).get("diagnostics") === "1" &&
           <ReaderDiagnostics cache={cacheRuntime} engine={engine} />}
+        <ReaderFullscreenGuide message={guide} close={() => setGuide(null)} />
         <ReaderTopToolbar
           comicNotes={!preview && comicActive && annotations.supported ? {
             pages: comicPages, pending: annotations.busy || annotations.pending || !!annotations.error || !canNavigate,
@@ -2347,6 +2333,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
           tocTriggerRef={tocTriggerRef}
           settingsTriggerRef={settingsTriggerRef}
           searchTriggerRef={searchTriggerRef}
+          fullscreenHelp={fullscreenHelp}
           canFullscreen={canFullscreen}
           fullscreen={fullscreen}
           onToggleFullscreen={() => {
@@ -2440,6 +2427,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
             onPointerUp={gestures.onPointerUp}
             onPointerCancel={gestures.onPointerCancel}
             onClickCapture={gestures.onClickCapture}
+            onWheel={hide}
           >
             <div
               className="iread-reader-shell__surface"
@@ -2495,7 +2483,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
             mobile={!sidebars}
             sidebar={sidebars ? "right" : undefined}
             title="阅读设置"
-            description="阅读设置会自动保存到本书。也可以将本次选择设为全局默认。"
+            description="调整当前图书的显示方式。"
             restoreFocusRef={settingsTriggerRef}
             onOpenChange={(open) => open ? openPanel("settings") : closePanel("settings")}
           >
@@ -2587,8 +2575,8 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
           engineReady={engineReady}
           failed={(format === "pdf" && pdfOpenFailed) || (bookQuery.isError && manifest === null) || manifestQuery.isError || engineError !== null || manifest?.readingCapabilities.canRead === false}
           navigationUnavailableReason={navigationUnavailableReason}
-          onPreviousPage={() => requestPage("previous")}
-          onNextPage={() => requestPage("next")}
+          onPreviousPage={() => { hide(); requestPage("previous") }}
+          onNextPage={() => { hide(); requestPage("next") }}
           onSeekPercent={seekPercent}
           onJumpToPage={jumpToPage}
           stageRef={stageRef}
