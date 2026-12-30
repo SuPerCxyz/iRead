@@ -49,7 +49,8 @@ try {
   }
   console.log("PASS 390px 窄屏，模拟弱网加载、首屏 50 条、键盘回顾及选择器连续切换")
   const ready = page.waitForEvent("download", { timeout: 60000 })
-  await button("导出 Markdown").click()
+  await button("导出").click()
+  await page.getByRole("menuitem", { name: "导出 Markdown" }).click()
   const markdown = await readFile(await (await ready).path(), "utf8")
   assert.equal(markdown.match(/^## Chapter /gm).length, 10000)
   assert.ok(markdown.includes("Note 9999"))

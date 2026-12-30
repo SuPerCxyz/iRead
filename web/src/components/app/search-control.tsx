@@ -15,6 +15,7 @@ type SearchPanel = {
   renderFields: (close: () => void) => ReactNode
 } | {
   kind: "picker"
+  showLabel?: boolean
   selectedLabel: string
   selectedValue: string
   choices: Array<{ value: string; label: string }>
@@ -117,7 +118,7 @@ export function SearchControl({ value, onValueChange, onClear, clearLabel = "清
   if (panel) {
     const picker = panel.kind === "picker"
     const compactSearch = picker ? undefined : searchPopup
-    const iconTriggers = installed || compactSearch !== undefined
+    const iconTriggers = (installed && !(picker && panel.showLabel)) || compactSearch !== undefined
     const hasDescription = picker || panel.activeCount > 0
     const selection = picker ? <span id={selectionId} className="iread-search-control__selected"
       title={panel.selectedLabel}>{panel.selectedLabel}</span> : null
@@ -135,7 +136,7 @@ export function SearchControl({ value, onValueChange, onClear, clearLabel = "清
           trigger={<Button type="button" variant={iconTriggers ? "ghost" : "outline"} size={iconTriggers ? "icon" : "default"}
             aria-label={panel.label} title={iconTriggers ? panel.label : undefined}
             aria-describedby={hasDescription ? selectionId : undefined} className="iread-search-control__panel-trigger">
-            {picker ? installed ? <Search aria-hidden="true" /> : <>{selection}<ChevronDown aria-hidden="true" /></> : <>
+            {picker ? iconTriggers ? <Search aria-hidden="true" /> : <>{selection}<ChevronDown aria-hidden="true" /></> : <>
               <SlidersHorizontal aria-hidden="true" />{iconTriggers ? null : "筛选"}
               {panel.activeCount > 0 ? <span id={selectionId} className="iread-search-control__count">
                 {panel.activeCount}<span className="iread-sr-only"> 项当前筛选</span>
@@ -157,7 +158,7 @@ export function SearchControl({ value, onValueChange, onClear, clearLabel = "清
             </ul> : <p className="iread-search-control__empty" role="status">{panel.emptyLabel}</p>}
           </> : panel.renderFields(() => changeOpen(false))}
         </SearchPopover>
-        {picker && installed ? selection : null}
+        {picker && iconTriggers ? selection : null}
       </div>
     )
   }

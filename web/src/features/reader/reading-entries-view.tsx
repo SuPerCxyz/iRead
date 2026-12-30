@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Bookmark, Download } from "lucide-react"
+import { Bookmark, Download, FileDown, FilePenLine, NotebookPen, Send, ShieldCheck } from "lucide-react"
+import { DropdownMenu } from "radix-ui"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Link, useLocation } from "react-router-dom"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -116,7 +118,7 @@ export function ReadingEntriesList({ query, showBook, group, canRead = true, sea
           description="阅读时可以收藏章节，或者选中文字后添加划线、收藏和笔记。" />
           : <p className="iread-book__muted">暂无划线与收藏。</p>
       ) : null}
-      {counts && <div className="iread-entry-counts" aria-label="当前范围统计">
+      {counts && (!showBook || all.length > 0) && <div className="iread-entry-counts" aria-label="当前范围统计">
         <span>划线 <strong>{counts.highlighted}</strong></span>
         <span>笔记 <strong>{counts.notes}</strong></span>
         <span>收藏 <strong>{counts.saved}</strong></span>
@@ -201,8 +203,10 @@ function selectNoteFile(title: string) {
     types: [{ description: "Markdown", accept: { "text/markdown": [".md"] } }] })
 }
 
-export function ReadingNotesExport({ bookId, bookTitle, disabled, search = "", tag = "", filter }: { filter?: EntryFilter; tag?: string; search?: string; bookId: string; bookTitle: string; disabled?: boolean }) {
+export function ReadingNotesExport({ bookId, bookTitle, disabled, search = "", tag = "", filter, menu }: { menu?: boolean; filter?: EntryFilter; tag?: string; search?: string; bookId: string; bookTitle: string; disabled?: boolean }) {
   const [concise, setConcise] = useState(false)
+  const [templateOpen, setTemplateOpen] = useState(false)
+  const exportTrigger = useRef<HTMLButtonElement>(null)
   const [preview, setPreview] = useState<{ notebook: string; title: string; count: number; markdown: string; bookIds: string[] } | null>(null)
   const active = useRef<AbortController | null>(null)
   const [state, setState] = useState<{ busy?: boolean; error?: unknown; message?: string }>({})
@@ -300,8 +304,53 @@ export function ReadingNotesExport({ bookId, bookTitle, disabled, search = "", t
   }
 
   return (
-    <div className="iread-reading-export">
-      <div className="iread-excerpts__header">
+    <div className={menu ? "iread-excerpts__export" : "iread-reading-export"}>
+      {menu ? <>
+        <DropdownMenu.Root modal={false}>
+          <DropdownMenu.Trigger asChild>
+            <Button type="button" ref={exportTrigger} variant="outline" disabled={state.busy || disabled}>
+              <Download aria-hidden="true" />{state.busy ? "导出中" : "导出"}
+            </Button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content align="end" sideOffset={6} collisionPadding={12}
+              className="iread-book-actions__menu iread-excerpt-menu" aria-label="导出书摘"
+              onCloseAutoFocus={event => { if (templateOpen) event.preventDefault() }}>
+              <DropdownMenu.Item className="iread-book-actions__item" onSelect={() => void download()}>
+                <FileDown />导出 Markdown
+              </DropdownMenu.Item>
+              <DropdownMenu.Item className="iread-book-actions__item" onSelect={() => void download("obsidian")}>
+                <NotebookPen />保存到 Obsidian
+              </DropdownMenu.Item>
+              <DropdownMenu.Item className="iread-book-actions__item" onSelect={() => void download("siyuan")}>
+                <Send />发送到思源
+              </DropdownMenu.Item>
+              <DropdownMenu.Separator className="iread-account-divider" />
+              <DropdownMenu.Item className="iread-book-actions__item" onSelect={() => setTemplateOpen(true)}>
+                <FilePenLine />导出模板设置
+              </DropdownMenu.Item>
+              <DropdownMenu.Item asChild className="iread-book-actions__item">
+                <Link to="/settings?group=privacy"><ShieldCheck />管理思源授权</Link>
+              </DropdownMenu.Item>
+              <DropdownMenu.Label>保存到 Obsidian 会替换所选文件，本次授权不保留。</DropdownMenu.Label>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+        <Dialog open={templateOpen} onOpenChange={setTemplateOpen}>
+          <DialogContent className="iread-excerpt-template" onCloseAutoFocus={event => {
+            event.preventDefault()
+            exportTrigger.current?.focus()
+          }}>
+            <DialogHeader>
+              <DialogTitle>导出模板设置</DialogTitle>
+              <DialogDescription>默认包含原文位置。当前模板用于此范围的所有导出方式。</DialogDescription>
+            </DialogHeader>
+            <label><input type="checkbox" checked={concise} onChange={event => setConcise(event.target.checked)} />
+              精简模板（隐藏原文位置）</label>
+            <DialogFooter><Button onClick={() => setTemplateOpen(false)}>完成</Button></DialogFooter>
+          </DialogContent>
+        </Dialog>
+      </> : <div className="iread-excerpts__header">
       <Button size="sm" variant="outline" disabled={state.busy || disabled} onClick={() => void download()}>
         <Download aria-hidden="true" />{state.busy ? "正在导出…" : state.error ? "重试导出 Markdown" : "导出 Markdown"}
       </Button>
@@ -315,7 +364,7 @@ export function ReadingNotesExport({ bookId, bookTitle, disabled, search = "", t
           <Link to="/settings?group=privacy">管理思源授权</Link>
         </div>
       </details>
-      </div>
+      </div>}
       <AlertDialogConfirm open={!!preview} title="发送到思源？" busy={state.busy} confirmLabel="确认发送"
         description={preview ? `目标笔记本 ${preview.notebook}。将发送“${preview.title}”中 ${preview.bookIds.length} 本书的 ${preview.count} 条书摘，包含书名、章节、选段和笔记${concise ? "。" : "以及位置。"}` : ""}
         onOpenChange={open => { if (!open && !state.busy) setPreview(null) }} onConfirm={() => void send()} />

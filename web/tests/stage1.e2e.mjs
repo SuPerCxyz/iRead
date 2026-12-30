@@ -448,7 +448,7 @@ async function main() {
         .getByRole("button", { name: "关闭导航" })
         .isVisible(),
       false,
-      "桌面不得显示手机 Sheet 关闭按钮",
+      "桌面不得显示窄窗 Sheet 关闭按钮",
     )
     console.log("[E2E] 尾斜杠与设置分组 aria-label 通过")
 
@@ -1283,7 +1283,7 @@ async function main() {
     assert.equal(noStorageSaved.value.accent, "green")
     console.log("[E2E] localStorage 失败仍保存服务器通过")
 
-    logStep("手机 390x844：Sheet 焦点与返回")
+    logStep("电脑窄窗 390x844：Sheet 焦点与返回")
     const mobile = await newContext({
       viewport: { width: 390, height: 844 },
       locale: "zh-CN",
@@ -1293,12 +1293,13 @@ async function main() {
     await gotoRoute(mobilePage, "/", "首页")
     const themeColor = mobilePage.locator('meta[name="theme-color"]')
     const initialThemeColor = await themeColor.getAttribute("content")
+    assert.equal(await mobilePage.locator(".iread-mobile-nav").count(), 0, "窄电脑不显示底栏")
     const trigger = mobilePage.getByRole("button", { name: "切换导航" })
     const triggerBox = await trigger.boundingBox()
     assert.ok(triggerBox !== null)
     assert.ok(
       Math.round(triggerBox.width) === 36 && Math.round(triggerBox.height) === 36,
-      "手机导航触发按钮应与页面按钮统一为 36px",
+      "窄窗导航触发按钮应与页面按钮统一为 36px",
     )
     await trigger.click()
     const sheet = mobilePage.getByRole("dialog")
@@ -1309,7 +1310,7 @@ async function main() {
       "移动端打开侧栏后切换安全区画布")
     const closeButton = mobilePage.getByRole("button", { name: "关闭导航" })
     await closeButton.waitFor({ timeout: 5000 })
-    assert.ok(await closeButton.isVisible(), "手机 Sheet 应显示关闭按钮")
+    assert.ok(await closeButton.isVisible(), "窄窗 Sheet 应显示关闭按钮")
     await closeButton.click()
     await sheet.waitFor({ state: "hidden" })
     assert.equal(await themeColor.getAttribute("content"), initialThemeColor, "关闭侧栏后恢复原主题色")
@@ -1354,9 +1355,9 @@ async function main() {
       return active?.getAttribute("aria-label") === "切换导航"
     })
     assert.ok(focusReturned, "关闭 Sheet 后焦点应回到触发按钮")
-    console.log("[E2E] 手机 Sheet 焦点通过")
+    console.log("[E2E] 窄窗 Sheet 焦点通过")
 
-    logStep("手机 390x844：其余路由与 404")
+    logStep("电脑窄窗 390x844：其余路由与 404")
     await gotoRoute(mobilePage, "/library", "书库")
     await gotoRoute(
       mobilePage,
@@ -1366,7 +1367,7 @@ async function main() {
     await gotoRoute(mobilePage, "/settings", "设置")
     await gotoRoute(mobilePage, "/read/mobile-book", "阅读器")
     await gotoRoute(mobilePage, "/mobile-404", "页面不存在", 404)
-    console.log("[E2E] 手机路由通过")
+    console.log("[E2E] 窄窗路由通过")
 
     logStep("Service Worker 与服务器静态头")
     const swResponse = await fetch(url("/sw.js"))

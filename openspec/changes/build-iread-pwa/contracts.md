@@ -623,3 +623,7 @@ SW 预缓存仅包含版本化 Shell 静态资产、本地安装图标及阅读�
 ## 重排样式和字体槽
 
 全局阅读设置及单书覆盖的 `reflow` 组新增 `styleMode`（默认 `smart`，另有 `original`、`simple`）。保留 `publisherCSSMode`、`publisherFont` 及旧 `fontFamily`（正文中文）。`latinFontFamily`、`headingFontFamily`、`codeFontFamily` 可选旧内置字体或 `custom:<64位小写十六进制字体ID>`，另允许默认 `inherit`。代码槽还允许 `monospace`。沿用已有修订冲突和来源标记，缺失新字段按内置值解析。复用已认证 `/api/v1/reader-fonts` 及其文件接口。
+
+## 书摘结果总数
+
+`GET /api/v1/reading-entries` 的首批响应在原有 `counts` 增加整数 `total`，统计应用当前图书、标签、检索词、视图、类型和颜色后的全部条目，空集为 0。同一条目同时有划线、笔记、收藏时在总数中只计一次。每批最多 100 条，带 `before` 的后续响应仍省略 `counts`。旧服务未提供总数时只能报告已加载数量，直到读完末页。

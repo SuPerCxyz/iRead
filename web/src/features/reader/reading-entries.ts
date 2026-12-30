@@ -36,9 +36,10 @@ export type ChapterFavoriteTarget = ChapterTarget
 
 export type ReadingEntry = { createdAt?: string } & ({ kind: "selection"; selection: ReaderAnnotation } | { kind: "chapter"; chapter: ChapterFavorite })
 
+export const entryTypes = { highlight: "划线", note: "笔记", saved: "收藏", chapter: "章节" }
 export interface EntryFilter { type: string; color: string }
 export interface ReadingEntryPage {
-  counts?: { highlighted: number; notes: number; saved: number }
+  counts?: { total?: number; highlighted: number; notes: number; saved: number }
   items: ReadingEntry[]
   next: string | null
   books: { id: string; title: string }[]
@@ -160,7 +161,9 @@ export async function getReadingEntries(bookId: string, all: boolean, before?: s
   const counts = data.counts
   return { items, next: data.next, books, counts: isRecord(counts) &&
     typeof counts.highlighted === "number" && typeof counts.notes === "number" && typeof counts.saved === "number"
-    ? { highlighted: counts.highlighted, notes: counts.notes, saved: counts.saved } : undefined }
+    ? { highlighted: counts.highlighted, notes: counts.notes, saved: counts.saved,
+      total: typeof counts.total === "number" && Number.isSafeInteger(counts.total) && counts.total >= 0 ? counts.total : undefined }
+    : undefined }
 }
 
 export function useReadingEntries(bookId: string, all = false, search = "", tag = "", filter?: EntryFilter) {

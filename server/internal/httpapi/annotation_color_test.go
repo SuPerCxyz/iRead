@@ -55,7 +55,7 @@ func TestReadingAnnotationScopeColorAndOldCAS(t *testing.T) {
 			Counts store.EntryCounts
 			Items  []store.ReadingEntry
 		}](t, req("GET", entries+q, ""), 200)
-		if got.Counts != (store.EntryCounts{Saved: 1, Notes: 1, Highlighted: 1}) || len(got.Items) != 1 || got.Items[0].Selection.Color != "blue" {
+		if got.Counts != (store.EntryCounts{Total: 1, Saved: 1, Notes: 1, Highlighted: 1}) || len(got.Items) != 1 || got.Items[0].Selection.Color != "blue" {
 			t.Errorf("%s: %+v", q, got)
 		}
 	}

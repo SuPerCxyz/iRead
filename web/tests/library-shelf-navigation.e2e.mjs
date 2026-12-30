@@ -76,16 +76,18 @@ try {
         })
       }
       const page = await context.newPage()
-      const sidebar = page.locator('[data-sidebar="sidebar"]')
+      const sidebar = mobile ? page.getByRole("dialog", { name: "管理书架", exact: true }) : page.locator('[data-sidebar="sidebar"]')
       const menu = sidebar.getByRole("navigation", { name: "书库分组" })
       const smartGroup = menu.getByRole("button", { name: /^智能书架/ })
       const seriesGroup = menu.getByRole("button", { name: /^系列/ })
       const createButton = menu.getByRole("button", { name: "新建书架", exact: true })
       const showMenu = async () => {
         if (mobile && !await sidebar.isVisible()) {
-          await page.getByRole("button", { name: "切换导航", exact: true }).click()
+          if (await page.getByRole("searchbox", { name: "搜索图书" }).isVisible()) await page.keyboard.press("Escape")
+          await page.locator(".iread-shelf-shortcuts__trigger").filter({ hasText: "管理书架" }).tap()
         }
         await menu.waitFor()
+        if (mobile) await sidebar.evaluate(el => Promise.allSettled(el.getAnimations().map(a => a.finished)))
       }
       const chooseShelf = async value => {
         await showMenu()
@@ -94,7 +96,7 @@ try {
         if (mobile) await sidebar.waitFor({ state: "hidden" })
       }
 
-      await page.goto("/")
+      await page.goto(mobile ? "/library" : "/")
       await showMenu()
       assert.equal(await smartGroup.getAttribute("aria-expanded"), "false")
       assert.equal(await seriesGroup.getAttribute("aria-expanded"), "false")
@@ -104,7 +106,7 @@ try {
       await createButton.locator('svg[aria-hidden="true"]').waitFor()
       if (mobile) {
         const { width: hitWidth, height: hitHeight } = await createButton.boundingBox()
-        assert.ok(hitWidth >= 44 && hitHeight >= 44)
+        assert.ok(hitWidth >= 44 && hitHeight >= 44, JSON.stringify({ hitWidth, hitHeight }))
       }
       await smartGroup.click()
       await seriesGroup.click()
@@ -190,7 +192,7 @@ try {
       await page.getByRole("alertdialog").getByRole("button", { name: "删除书架", exact: true }).click()
       await page.waitForURL("**/library")
       assert.ok(!(await api.get("/api/v1/shelves")).payload.data.collections.some(item => item.name === newName))
-      console.log("PASS 左侧书架、完整书目、管理和返回 " + width + "px")
+      console.log("PASS 书架导航、完整书目、管理和返回 " + width + "px")
     } finally {
       await context.close()
     }

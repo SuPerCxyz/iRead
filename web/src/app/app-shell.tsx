@@ -19,6 +19,7 @@ import { AppSidebar } from "./app-sidebar"
 import { useAppDrawer } from "./use-app-drawer"
 import { AppTopbar } from "./app-topbar"
 import { MobileNav } from "./mobile-nav"
+import { useBottomNavigation } from "./use-bottom-navigation"
 import { useIPhoneBottomNavigation } from "./use-iphone-bottom-navigation"
 
 function MobileSidebarThemeColor({ disabled }: { disabled: boolean }) {
@@ -45,12 +46,13 @@ function MobileSidebarThemeColor({ disabled }: { disabled: boolean }) {
 
 function AppShellFrame() {
   const { isMobile } = useSidebar()
-  const bottomNavigationOnly = useIPhoneBottomNavigation()
+  const bottomNavigationOnly = useBottomNavigation()
+  const compactIPhoneBar = useIPhoneBottomNavigation()
   const homeRoute = useMatch(SHELL_PATHS.home)
   const libraryRoute = useMatch({ path: SHELL_PATHS.library, caseSensitive: true })
   const { pathname, search } = useLocation()
   const installed = useInstalledPwa()
-  const hasLibraryHeader = (isMobile || installed) && libraryRoute !== null &&
+  const hasLibraryHeader = (isMobile || bottomNavigationOnly) && libraryRoute !== null &&
     isShellPath(pathname) && !isDownloadedLibrary(pathname, search)
 
   useLayoutEffect(() => {
@@ -66,7 +68,8 @@ function AppShellFrame() {
     <>
       <MobileSidebarThemeColor disabled={bottomNavigationOnly} />
       {bottomNavigationOnly ? null : <AppSidebar />}
-      <SidebarInset className="iread-inset" data-iphone-bottom-navigation={bottomNavigationOnly || undefined}>
+      <SidebarInset className="iread-inset" data-bottom-navigation={bottomNavigationOnly || undefined}
+        data-iphone-bottom-navigation={compactIPhoneBar || undefined}>
         {!hasLibraryHeader ? <AppTopbar>
           {homeRoute !== null ? (
             <Button asChild size={installed ? "icon" : "sm"} variant="ghost" className="iread-topbar__search">
@@ -80,7 +83,7 @@ function AppShellFrame() {
         <div className="iread-main">
           <Outlet />
         </div>
-        <MobileNav />
+        {bottomNavigationOnly && <MobileNav />}
       </SidebarInset>
       <UploadDialog />
     </>

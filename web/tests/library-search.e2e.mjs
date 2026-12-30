@@ -52,7 +52,7 @@ async function verifyToolbar(page, mobile) {
   const panel = page.getByRole("dialog", { name: "筛选与排序" })
   await page.locator(".iread-library__summary").waitFor()
   const toolbar = page.locator(mobile ? ".iread-library-topbar" : ".iread-library__toolbar")
-  const selectors = mobile ? ["[data-slot=sidebar-trigger]", ".iread-library__summary", ".iread-library__search",
+  const selectors = mobile ? [".iread-library__summary", ".iread-library__search",
     ".iread-library__toolbar-overflow", ".iread-topbar__upload"] :
     [".iread-library__scope", ".iread-library__search", ".iread-library__toolbar-end"]
   const layout = await toolbar.evaluate((header, parts) => {
@@ -66,17 +66,17 @@ async function verifyToolbar(page, mobile) {
   assert.ok(layout.row && layout.fits)
   if (mobile) {
     await toolbar.getByText("书库", { exact: true }).waitFor()
-    await toolbar.getByRole("button", { name: "切换导航" }).tap()
+    assert.equal(await toolbar.getByRole("button", { name: "切换导航" }).count(), 0)
+    await page.locator(".iread-mobile-nav").waitFor()
   } else {
     assert.ok(!await toolbar.locator(".iread-library__toolbar-overflow").isVisible())
+    const logo = page.getByRole("link", { name: "iRead", exact: true })
+    await logo.waitFor()
+    const mark = await logo.evaluate(link => ({ width: link.querySelector("img").getBoundingClientRect().width,
+      typeSize: Number.parseFloat(getComputedStyle(link.querySelector("span")).fontSize) }))
+    assert.equal(mark.width, 32)
+    assert.ok(mark.typeSize >= 18)
   }
-  const logo = page.getByRole("link", { name: "iRead", exact: true })
-  await logo.waitFor()
-  const mark = await logo.evaluate(link => ({ width: link.querySelector("img").getBoundingClientRect().width,
-    typeSize: Number.parseFloat(getComputedStyle(link.querySelector("span")).fontSize) }))
-  assert.equal(mark.width, 32)
-  assert.ok(mark.typeSize >= 18)
-  if (mobile) await page.getByRole("button", { name: "关闭导航" }).tap()
 
   const openFilters = () => mobile ? trigger.tap() : trigger.press("Enter")
   await openFilters()

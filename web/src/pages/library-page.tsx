@@ -8,7 +8,7 @@ import { useInfiniteQuery } from "@tanstack/react-query"
 import { lazy, Suspense, useEffect, useRef, useState, useCallback } from "react"
 import { useLocation, useNavigationType, useSearchParams } from "react-router-dom"
 
-import { useIPhoneBottomNavigation } from "@/app/use-iphone-bottom-navigation"
+import { useBottomNavigation } from "@/app/use-bottom-navigation"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { useBookSelection } from "@/features/library/components/book-selection"
@@ -47,7 +47,6 @@ import {
 } from "@/features/library/shelves/shelf"
 import type { BookSummary } from "@/features/library/types"
 import { useUploads } from "@/features/uploads/context"
-import { useInstalledPwa } from "@/pwa/install-mode"
 
 const BatchActions = lazy(async () => ({ default: (await import("@/features/library/components/batch-actions")).BatchActions }))
 const SavedFilters = lazy(async () => ({ default: (await import("@/features/library/components/saved-filters")).SavedFilters }))
@@ -76,9 +75,8 @@ export function LibraryPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const { openUpload } = useUploads()
   const { isMobile } = useSidebar()
-  const installed = useInstalledPwa()
-  const compact = isMobile || installed
-  const bottomNavigationOnly = useIPhoneBottomNavigation()
+  const bottomNavigationOnly = useBottomNavigation()
+  const compact = isMobile || bottomNavigationOnly
   const view = useLibraryViewSettings()
   const filters = parseLibraryFilters(searchParams)
   const shelvesQuery = useShelves()

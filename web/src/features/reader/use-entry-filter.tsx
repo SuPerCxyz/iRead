@@ -1,7 +1,7 @@
 import { useLocation, useSearchParams } from "react-router-dom"
 import { colorOptions, markColors } from "./reading-tools"
+import { entryTypes } from "./reading-entries"
 
-const entryTypes = { highlight: "划线", note: "笔记", saved: "收藏", chapter: "章节" }
 export function useEntryFilter() {
   const [params, setParams] = useSearchParams()
   const location = useLocation()

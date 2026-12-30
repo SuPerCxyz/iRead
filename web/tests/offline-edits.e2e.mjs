@@ -91,15 +91,18 @@ try {
   await page.getByLabel("搜索书摘内容").fill("Remote false")
   await page.getByText("Remote false", { exact: true }).first().waitFor()
   const download = page.waitForEvent("download")
-  await click("导出 Markdown")
+  const exportItem = async name => {
+    await click("导出")
+    await page.getByRole("menuitem", { name, exact: true }).click()
+  }
+  await exportItem("导出 Markdown")
   assert.equal(await (await download).failure(), null)
   console.log("PASS 书摘检索及 Markdown 导出")
-  await page.getByText("导出模板与笔记服务").click()
   // 使用浏览器真实隔离文件系统，模拟原生文件选择器授权。
   await page.evaluate(() => {
     window.showSaveFilePicker = async () => (await navigator.storage.getDirectory()).getFileHandle("fixture.md", { create: true })
   })
-  await click("保存到 Obsidian")
+  await exportItem("保存到 Obsidian")
   await page.getByText(/^已写入选定的 Markdown/).waitFor()
   const content = await page.evaluate(async () => {
     const file = await (await navigator.storage.getDirectory()).getFileHandle("fixture.md")
@@ -120,11 +123,10 @@ try {
       await click("授权发送到思源")
       await page.getByRole("button", { name: "撤销思源授权" }).waitFor()
       await page.goto("/excerpts?book=" + id)
-      await page.getByText("导出模板与笔记服务").click()
-      await click("发送到思源")
+      await exportItem("发送到思源")
       await click("取消")
       assert.equal(deliveries.length, 0)
-      await click("发送到思源")
+      await exportItem("发送到思源")
       await click("确认发送")
       await page.getByText("已发送到思源。").waitFor()
       assert.equal(deliveries.length, 1)

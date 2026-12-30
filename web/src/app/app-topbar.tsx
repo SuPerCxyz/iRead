@@ -12,13 +12,13 @@ import { SHELL_PATHS } from "@/lib/path"
 import { AccountMenu } from "./account-menu"
 import { useAppDrawer } from "./use-app-drawer"
 import { AppBreadcrumbs } from "./breadcrumbs"
-import { useIPhoneBottomNavigation } from "./use-iphone-bottom-navigation"
+import { useBottomNavigation } from "./use-bottom-navigation"
 import { useReturnNavigation } from "./use-return-navigation"
 
 export function AppTopbar({ children, compact = false }: { children: ReactNode; compact?: boolean }) {
   const detailRoute = useMatch({ path: SHELL_PATHS.book, caseSensitive: true })
   const bookReturn = useReturnNavigation()
-  const bottomNavigationOnly = useIPhoneBottomNavigation()
+  const bottomNavigationOnly = useBottomNavigation()
   const { isMobile, openMobile, setOpenMobile } = useSidebar()
   const drawer = useAppDrawer()
   const showSidebar = drawer && detailRoute === null && !bottomNavigationOnly

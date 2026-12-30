@@ -77,7 +77,10 @@ func TestReadingEntryCoveringNotesAndLegacyExcerpts(t *testing.T) {
 		t.Fatalf("原契约双关返回 null: %+v", last)
 	}
 	onlyMarked := readingData[store.ReadingAnnotation](t, req(http.MethodPut, annotations, selectionBody(21, `"field":"highlighted","value":true`)), http.StatusOK)
-	type page struct{ Items []store.ReadingEntry }
+	type page struct {
+		Items  []store.ReadingEntry
+		Counts struct{ Total *int }
+	}
 	result := readingData[page](t, req(http.MethodGet, entries, ""), http.StatusOK)
 	if len(result.Items) != 3 {
 		t.Fatalf("书摘视图应包含两条章节及一条选段笔记: %+v", result.Items)
@@ -92,8 +95,8 @@ func TestReadingEntryCoveringNotesAndLegacyExcerpts(t *testing.T) {
 		{"?q=真实选文", 1}, {"?q=更新后的笔记", 1}, {"?q=repeATED", 2}, {"?q=%25", 0}, {"?view=all&q=真实选文", 2},
 	} {
 		filtered := readingData[page](t, req(http.MethodGet, "/api/v1/reading-entries"+check.query, ""), http.StatusOK)
-		if len(filtered.Items) != check.want {
-			t.Fatalf("%s got %d, want %d", check.query, len(filtered.Items), check.want)
+		if filtered.Counts.Total == nil || *filtered.Counts.Total != check.want || len(filtered.Items) != check.want {
+			t.Fatalf("%s got %d, counts %+v, want %d", check.query, len(filtered.Items), filtered.Counts, check.want)
 		}
 	}
 	readingData[any](t, req(http.MethodGet, entries+"&q="+strings.Repeat("长", 501), ""), http.StatusBadRequest)
@@ -182,7 +185,7 @@ func TestReadingEntryPagingAndMixedCursors(t *testing.T) {
 		readingData[store.ChapterFavorite](t, api.request(http.MethodPut, "/api/v1/books/"+book+"/chapter-favorites", body, true, true, nil), http.StatusOK)
 	}
 	type response struct {
-		Counts store.EntryCounts
+		Counts *store.EntryCounts
 		Items  []store.ReadingEntry
 		Next   *string
 		Books  []store.AnnotationBook
@@ -190,14 +193,14 @@ func TestReadingEntryPagingAndMixedCursors(t *testing.T) {
 	get := func(extra string) response {
 		return readingData[response](t, api.request(http.MethodGet, "/api/v1/reading-entries?view=all&bookId="+book+"&q=section"+extra, "", true, true, nil), http.StatusOK)
 	}
-	if result := get("&tag=测试"); len(result.Items) != 0 || len(result.Books) != 0 {
+	if result := get("&tag=测试"); result.Counts == nil || result.Counts.Total != 0 || len(result.Items) != 0 || len(result.Books) != 0 {
 		t.Fatal("incorrect tag filter")
 	}
 	if _, err := api.db.Exec("INSERT INTO book_tags(book_id,tag) VALUES(?,?)", book, "测试"); err != nil {
 		t.Fatal(err)
 	}
 	first := get("&tag=测试")
-	if first.Counts.Saved != 102 {
+	if first.Counts == nil || first.Counts.Total != 102 || first.Counts.Saved != 102 {
 		t.Fatalf("counted only one page: %+v", first.Counts)
 	}
 	if len(first.Items) != 100 || first.Next == nil || len(first.Books) != 1 {
@@ -212,7 +215,7 @@ func TestReadingEntryPagingAndMixedCursors(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := get("&before=" + *first.Next)
-	if len(next.Items) != 2 || next.Next != nil || len(next.Books) != 0 || next.Items[0].Chapter.ID != legacy.Items[0].Chapter.ID {
+	if next.Counts != nil || len(next.Items) != 2 || next.Next != nil || len(next.Books) != 0 || next.Items[0].Chapter.ID != legacy.Items[0].Chapter.ID {
 		t.Fatal("已删除游标记录导致后页错位")
 	}
 }
@@ -228,12 +231,20 @@ func TestReadingEntriesTenThousand(t *testing.T) {
 		t.Fatal(err)
 	}
 	type page struct {
-		Items []store.ReadingEntry
-		Next  *string
+		Items  []store.ReadingEntry
+		Next   *string
+		Counts *store.EntryCounts
 	}
 	cursor := ""
 	for i := 0; i < 100; i++ {
 		result := readingData[page](t, api.request("GET", "/api/v1/reading-entries?view=all&q=摘录"+cursor, "", true, false, nil), 200)
+		if i == 0 {
+			if result.Counts == nil || *result.Counts != (store.EntryCounts{Total: 10000, Notes: 10000, Saved: 10000}) {
+				t.Fatalf("wrong aggregate for overlapping notes: %+v", result.Counts)
+			}
+		} else if result.Counts != nil {
+			t.Fatalf("unexpected counts on page %d", i+1)
+		}
 		if len(result.Items) != 100 || (result.Next == nil) != (i == 99) {
 			t.Fatalf("unexpected page %d", i)
 		}

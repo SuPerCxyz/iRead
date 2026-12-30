@@ -218,6 +218,7 @@ type EntryFilter struct {
 	All                              bool
 }
 type EntryCounts struct {
+	Total       int `json:"total"`
 	Highlighted int `json:"highlighted"`
 	Notes       int `json:"notes"`
 	Saved       int `json:"saved"`
@@ -261,7 +262,11 @@ func (f EntryFilter) query(before int64) (string, []any) {
 func (s *Store) CountReadingEntries(ctx context.Context, f EntryFilter) (EntryCounts, error) {
 	var c EntryCounts
 	q, args := f.query(0)
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE highlighted=1),count(*) FILTER(WHERE note<>''),count(*) FILTER(WHERE saved=1) FROM (`+q+")", args...).Scan(&c.Highlighted, &c.Notes, &c.Saved)
+	err := s.db.QueryRowContext(ctx, `SELECT count(*),
+        count(*) FILTER(WHERE highlighted=1),
+        count(*) FILTER(WHERE note<>''),
+        count(*) FILTER(WHERE saved=1)
+        FROM (`+q+")", args...).Scan(&c.Total, &c.Highlighted, &c.Notes, &c.Saved)
 	return c, err
 }
 
