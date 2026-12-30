@@ -28,13 +28,14 @@ export const READER_REFLOW_TABS: ReaderSettingTab[] = [
     id: "font",
     label: "字体",
     description: "字体、字号和行距。",
-    fieldKeys: ["fontFamily", "publisherFont", "fontSize", "fontWeight", "lineHeight"],
+    fieldKeys: ["fontFamily", "latinFontFamily", "headingFontFamily", "codeFontFamily", "publisherFont", "fontSize", "fontWeight", "lineHeight"],
   },
   {
     id: "layout",
     label: "排版",
     description: "段落、对齐和正文页面边距。",
     fieldKeys: [
+      "styleMode",
       "paragraphSpacing",
       "textIndent",
       "align",
@@ -122,18 +123,30 @@ export const READER_SETTING_GROUPS: ReaderSettingGroup[] = [
         control: "switch", defaultValue: true,
       },
       {
-        key: "fontFamily",
-        label: "字体",
-        description: "出版方字体优先；没有可用出版方字体时回退系统字体。",
-        control: "select",
-        defaultValue: "publisher",
+        key: "styleMode", label: "排版风格", control: "select", defaultValue: "smart",
+        description: "智能增强突出标题与提示，原书排版保留出版方设计，简约弱化装饰。均沿用阅读偏好。",
         options: [
+          { value: "smart", label: "智能增强" },
+          { value: "original", label: "原书排版" },
+          { value: "simple", label: "简约" },
+        ],
+      },
+      ...[
+        ["fontFamily", "中文正文字体", "正文主字体，缺少字形时自动回退。"],
+        ["latinFontFamily", "英文字体", "用于正文中的英文字母、数字和西文标点。"],
+        ["headingFontFamily", "标题字体", "用于章节及各级标题。"],
+        ["codeFontFamily", "代码字体", "用于行内代码和代码块，默认使用等宽字体。"],
+      ].map(([key, label, description]): ReaderSettingField => ({
+        key, label, description, control: "select", defaultValue: key === "fontFamily" ? "publisher" : "inherit",
+        options: [
+          ...(key !== "fontFamily" ? [{ value: "inherit", label: key === "codeFontFamily" ? "默认等宽" : "跟随正文" }] : []),
+          ...(key === "codeFontFamily" ? [{ value: "monospace", label: "系统等宽" }] : []),
           { value: "publisher", label: "出版方字体" },
           { value: "system-sans", label: "系统无衬线" },
           { value: "serif", label: "衬线" },
           { value: "chinese-system", label: "中文系统字体" },
         ],
-      },
+      })),
       {
         key: "fontSize",
         label: "字号",

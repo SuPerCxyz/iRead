@@ -1,3 +1,4 @@
+import { semanticCss } from "./reading-style"
 import {
   EPUB_ALIGNS,
   EPUB_ANIMATIONS,
@@ -5,6 +6,9 @@ import {
   EPUB_CUSTOM_FONT_NAME,
   EPUB_DEFAULT_SETTINGS,
   EPUB_FONT_FAMILIES,
+  EPUB_CODE_FONTS,
+  EPUB_ROLE_FONTS,
+  EPUB_STYLE_MODES,
   EPUB_PAGINATIONS,
   EPUB_PUBLISHER_CSS_MODES,
   type EpubReaderSettings,
@@ -72,6 +76,13 @@ export function mergeSettings(
   patch: Partial<EpubReaderSettings>,
 ): EpubReaderSettings {
   const next: EpubReaderSettings = { ...current }
+  next.styleMode = enumValue(patch.styleMode, EPUB_STYLE_MODES, current.styleMode)
+  next.latinFontFamily = enumValue(patch.latinFontFamily, EPUB_ROLE_FONTS, current.latinFontFamily)
+  next.headingFontFamily = enumValue(patch.headingFontFamily, EPUB_ROLE_FONTS, current.headingFontFamily)
+  next.codeFontFamily = enumValue(patch.codeFontFamily, EPUB_CODE_FONTS, current.codeFontFamily)
+  for (const slot of ["latinFontUrl", "headingFontUrl", "codeFontUrl"] as const) {
+    if (patch[slot] !== undefined) next[slot] = safeFontUrl(patch[slot])
+  }
   if (patch.customFontUrl !== undefined) {
     next.customFontUrl = safeFontUrl(patch.customFontUrl)
   }
@@ -232,7 +243,7 @@ function fontFamilyValue(settings: EpubReaderSettings): string | null {
   if (settings.fontFamily === "chinese-system") {
     return '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif'
   }
-  if (settings.publisherCSSMode === "off") {
+  if (settings.publisherCSSMode === "off" || settings.styleMode === "simple") {
     return 'system-ui, -apple-system, "Segoe UI", sans-serif'
   }
   return null
@@ -289,6 +300,41 @@ const PAGINATION_CONTAINER_DECLARATIONS = [
   "position: static !important",
 ]
 
+const mono = 'ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace'
+
+// 仅从内置枚举生成字体栈。拉丁字形用 unicode-range 分流，不切割混排文本。
+function readerFamilies(settings: EpubReaderSettings, rules: string[]) {
+  const face = (name: string, value: string | null, fallback = "", range = "") => {
+    const url = safeFontUrl(value)
+    const source = url ? `url("${url}")` : fallback
+    if (!source) return false
+    rules.push(`@font-face { font-family: "${name}"; src: ${source}; ${range} font-display: swap; }`)
+    return true
+  }
+  face(EPUB_CUSTOM_FONT_NAME, settings.customFontUrl)
+  const latin = settings.latinFontFamily
+  const sources = {
+    publisher: "", inherit: "",
+    serif: 'local("Georgia"),local("Times New Roman"),local("Liberation Serif"),local("DejaVu Serif")',
+    "system-sans": 'local("Arial"),local("Roboto"),local("Helvetica Neue"),local("Liberation Sans"),local("DejaVu Sans")',
+    "chinese-system": 'local("PingFang SC"),local("Microsoft YaHei"),local("Noto Sans CJK SC"),local("Noto Sans")',
+  }
+  const latinEnabled = face("iReadLatin", settings.latinFontUrl, sources[latin],
+    "unicode-range: U+0000-024F, U+1E00-1EFF, U+2000-206F;")
+  const base = fontFamilyValue(settings)
+  const body = latinEnabled ? `"iReadLatin", ${base ?? "serif"}` : base
+  const builtIn = (fontFamily: EpubReaderSettings["fontFamily"]) =>
+    fontFamilyValue({ ...settings, customFontUrl: null, fontFamily })
+  const heading = face("iReadHeading", settings.headingFontUrl)
+    ? `"iReadHeading", ${body ?? "serif"}`
+    : settings.headingFontFamily === "inherit" ? body : builtIn(settings.headingFontFamily)
+  const code = face("iReadCode", settings.codeFontUrl)
+    ? `"iReadCode", ${mono}`
+    : settings.codeFontFamily === "monospace" || settings.codeFontFamily === "inherit"
+      ? mono : builtIn(settings.codeFontFamily)
+  return { body, heading, code }
+}
+
 /** 标题随用户字号缩放，避免出版方绝对字号把标题固定在旧的正文基准上。 */
 const HEADING_FONT_SIZES: [string, string][] = [
   ["h1", "2em"],
@@ -316,10 +362,9 @@ export function buildReaderCss(settings: EpubReaderSettings): string {
   ]
   // 阅读层在出版方样式之前声明，important 的层级顺序优先于出版方 ID 选择器。
   rules.push("@layer iread-reader {", "body { padding: 0 !important; }")
-  const family = fontFamilyValue(settings)
-  const fontUrl = safeFontUrl(settings.customFontUrl)
-  if (fontUrl !== null) {
-    rules.push(`@font-face { font-family: "${EPUB_CUSTOM_FONT_NAME}"; src: url("${fontUrl}"); }`)
+  const { body: family, heading, code } = readerFamilies(settings, rules)
+  if (code && (settings.styleMode !== "original" || settings.codeFontFamily !== "inherit" || settings.codeFontUrl)) {
+    rules.push(`:root:root body :is(pre,code,kbd,samp,pre span,code span) { font-family: ${code} !important; }`)
   }
   if (family !== null) {
     rules.push(`body { font-family: ${family} !important; }`)
@@ -343,8 +388,8 @@ export function buildReaderCss(settings: EpubReaderSettings): string {
   rules.push(`${TEXT_BLOCK_SELECTOR} ${declarationBlock(blockDeclarations)}`)
 
   const headingDeclarations: string[] = []
-  if (family !== null) {
-    headingDeclarations.push(`font-family: ${family} !important`)
+  if (heading !== null) {
+    headingDeclarations.push(`font-family: ${heading} !important`)
   }
   if (settings.textColor !== null) {
     headingDeclarations.push(`color: ${settings.textColor} !important`)
@@ -355,6 +400,7 @@ export function buildReaderCss(settings: EpubReaderSettings): string {
     )
   }
   for (const [tag, size] of HEADING_FONT_SIZES) {
+    if (settings.styleMode === "original") continue
     rules.push(
       `:root:root body ${tag} { font-size: ${size} !important; }`,
     )
@@ -398,7 +444,7 @@ export function buildReaderCss(settings: EpubReaderSettings): string {
       `::selection { background-color: ${settings.selectionColor} !important;${selectedText} }`,
     )
   }
-  rules.push("}")
+  rules.push(semanticCss(settings), "}")
   return rules.join("\n")
 }
 

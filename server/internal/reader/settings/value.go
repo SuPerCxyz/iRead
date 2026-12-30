@@ -112,26 +112,30 @@ var lowercaseHexColor = regexp.MustCompile(`^#[0-9a-f]{6}$`)
 func DefaultValue() map[string]any {
 	return map[string]any{
 		"reflow": map[string]any{
-			"theme":            "inherit-app",
-			"fontFamily":       "publisher",
-			"publisherFont":    true,
-			"fontSize":         int64(16),
-			"fontWeight":       int64(400),
-			"lineHeight":       1.6,
-			"paragraphSpacing": 0.0,
-			"textIndent":       0.0,
-			"align":            "start",
-			"horizontalMargin": int64(6),
-			"verticalMargin":   int64(4),
-			"maxWidth":         "auto",
-			"pagination":       "pagination",
-			"columns":          "1",
-			"animation":        "none",
-			"background":       "inherit",
-			"text":             "inherit",
-			"link":             "inherit",
-			"selection":        "inherit",
-			"publisherCSSMode": "publisher",
+			"theme":             "inherit-app",
+			"fontFamily":        "publisher",
+			"styleMode":         "smart",
+			"latinFontFamily":   "inherit",
+			"headingFontFamily": "inherit",
+			"codeFontFamily":    "inherit",
+			"publisherFont":     true,
+			"fontSize":          int64(16),
+			"fontWeight":        int64(400),
+			"lineHeight":        1.6,
+			"paragraphSpacing":  0.0,
+			"textIndent":        0.0,
+			"align":             "start",
+			"horizontalMargin":  int64(6),
+			"verticalMargin":    int64(4),
+			"maxWidth":          "auto",
+			"pagination":        "pagination",
+			"columns":           "1",
+			"animation":         "none",
+			"background":        "inherit",
+			"text":              "inherit",
+			"link":              "inherit",
+			"selection":         "inherit",
+			"publisherCSSMode":  "publisher",
 		},
 		"pdf": map[string]any{
 			"layoutMode":  "single",
@@ -160,6 +164,10 @@ type fieldSpec struct {
 var fieldSpecs = []fieldSpec{
 	{"reflow", "theme"},
 	{"reflow", "fontFamily"},
+	{"reflow", "styleMode"},
+	{"reflow", "latinFontFamily"},
+	{"reflow", "headingFontFamily"},
+	{"reflow", "codeFontFamily"},
 	{"reflow", "publisherFont"},
 	{"reflow", "fontSize"},
 	{"reflow", "fontWeight"},
@@ -276,8 +284,13 @@ func validateReflowField(name string, value any, path string) error {
 	switch name {
 	case "theme":
 		return enumString(value, path, "inherit-app", "paper", "white", "gray", "midnight", "rice", "sage", "ink")
-	case "fontFamily":
+	case "styleMode":
+		return enumString(value, path, "smart", "original", "simple")
+	case "fontFamily", "latinFontFamily", "headingFontFamily", "codeFontFamily":
 		if family, ok := value.(string); ok {
+			if (name != "fontFamily" && family == "inherit") || (name == "codeFontFamily" && family == "monospace") {
+				return nil
+			}
 			if id, custom := strings.CutPrefix(family, "custom:"); custom && fonts.ValidID(id) {
 				return nil
 			}

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { CheckCircle2, ChevronDown, RotateCcw, Globe2 } from "lucide-react"
+import { ArrowUp, CheckCircle2, ChevronDown, FolderOpen, RotateCcw, Globe2 } from "lucide-react"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -52,6 +52,7 @@ import {
 import { readerQueryKeys } from "./query-keys"
 import { epubSettingsPatch, readerSurfaceColors, validateEpubColors } from "./epub-settings"
 import type { ReaderSettingsDraftView } from "./use-reader-settings-draft"
+import { CustomReaderFonts } from "../settings/custom-fonts"
 import { fieldWithReaderFonts, useReaderFonts } from "../reader-fonts"
 
 interface ReaderSettingsPanelProps {
@@ -152,6 +153,15 @@ export function ReaderSettingsPanel({
       : READER_REFLOW_TABS[0]?.id ?? "font"
     : "single"
   const scrollRef = useRef<HTMLDivElement>(null)
+  const fontStart = useRef<HTMLButtonElement>(null)
+  const fontLibrary = useRef<HTMLButtonElement>(null)
+  const focusFonts = (target: HTMLButtonElement | null) => {
+    const viewport = scrollRef.current?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')
+    if (!target || !viewport) return
+    target.focus({ preventScroll: true })
+    viewport.scrollTop = target === fontStart.current ? 0
+      : viewport.scrollTop + target.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 6
+  }
   useLayoutEffect(() => {
     // 横屏时错误信息、冲突操作会暂时压缩表单，聚焦的滑块应保留完整焦点环。
     const viewport = scrollRef.current?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')
@@ -633,7 +643,22 @@ export function ReaderSettingsPanel({
                     <div className="iread-sr-only">
                       {item.description}
                     </div>
+                    {item.id === "font" && customFontsAvailable && (
+                      <Button type="button" ref={fontStart} variant="outline" size="sm"
+                        onClick={() => focusFonts(fontLibrary.current)}>
+                        <FolderOpen />导入 / 管理字体
+                      </Button>
+                    )}
                     {renderTabFields(reflowGroup, item.fieldKeys)}
+                    {item.id === "font" && customFontsAvailable && (
+                      <>
+                        <Button type="button" ref={fontLibrary} variant="ghost" size="sm"
+                          onClick={() => focusFonts(fontStart.current)}>
+                          <ArrowUp />返回字体选择
+                        </Button>
+                        <CustomReaderFonts />
+                      </>
+                    )}
                     {item.subsections?.map((subsection) =>
                       renderSubsection(reflowGroup, subsection),
                     )}

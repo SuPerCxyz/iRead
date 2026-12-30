@@ -7,7 +7,8 @@ import { ApiError } from "@/lib/api"
 
 import { authorizedBookFetch, offlineGeneration } from "./access"
 import { checkDownloadBudget, downloadBudget } from "./budget"
-import { beginOfflineAttempt, listOfflineBooks, recordInspection, discardOfflineResources, publishOfflineBook, readOfflineResource, recoverOfflineDownloads, saveOfflineResource, type OfflineAttempt, type OfflineBook } from "./pack-store"
+import { downloadBookFonts } from "./book-fonts"
+import { fontBytes, beginOfflineAttempt, listOfflineBooks, recordInspection, discardOfflineResources, publishOfflineBook, readOfflineResource, recoverOfflineDownloads, saveOfflineResource, type OfflineAttempt, type OfflineBook } from "./pack-store"
 
 const PDF_CHUNK = 1_048_576
 import { downloadTools } from "./tool-edits"
@@ -87,7 +88,7 @@ export async function inspectOfflineBook(pack: OfflineBook, signal: AbortSignal)
     bytes += body.size
   }
   signal.throwIfAborted()
-  valid = valid && bytes === pack.bytes
+  valid = valid && bytes + fontBytes(pack.fonts) === pack.bytes
   await recordInspection(pack, !valid)
   return valid
 }
@@ -172,7 +173,8 @@ async function transferBook(attempt: OfflineAttempt, version: string | null, sig
       book: { bookId, title, originalFileName, fileVersion, format, status, byteSize, readingCapabilities },
       progress: progress?.fileVersion === version ? progress : null, resourceCount: parts.length, bytes }
     const snapshot = await downloadTools(pack, transferSignal)
-    await publishOfflineBook(pack, transferSignal, snapshot)
+    const files = await downloadBookFonts(pack, transferSignal)
+    await publishOfflineBook(pack, transferSignal, snapshot, files)
     return pack
   } catch (error) {
     fail.abort(error)

@@ -109,7 +109,7 @@ describe("EPUB 分页模式解除出版方分栏阻断", () => {
     expect(css).not.toContain(":has([data-iread-paragraph])")
     expect(css).not.toContain("overflow-x: visible !important")
     // 上下留白由 paginator 按外层视口设置，不得在章节 body 内使用 vh 或重复 padding
-    expect(css).not.toContain("padding-block")
+    expect(css).not.toMatch(/\bbody\s*\{[^}]*padding-block/)
   })
 
   it("分页规则不影响图片、表格与代码块的自身 overflow/高度", () => {

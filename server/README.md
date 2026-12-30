@@ -200,7 +200,7 @@ OIDC 验证通过后使用同一个本地管理员会话，退出继续撤销 iR
 | `/api/v1/reader-fonts` | GET / POST | 列出字体，或用 `multipart/form-data` 的 `font` 字段上传单个文件 |
 | `/api/v1/reader-fonts/{fontId}` | GET / DELETE | 读取字体文件，或删除字体 |
 
-字体位于 `IREAD_DB_DIR/fonts`，随数据库卷备份和恢复。文件按内容去重，最大 32 MiB，支持 WOFF2、TTF 和 OTF。[完整契约](../openspec/changes/build-iread-pwa/contracts.md#24-epub-自定义字体)
+全局与单书设置的 `reflow` 组支持 `styleMode` 及四个字体字段，详见[排版设置契约](../openspec/changes/build-iread-pwa/contracts.md#重排样式和字体槽)。没有新增数据库迁移。字体位于 `IREAD_DB_DIR/fonts`，随数据库卷备份和恢复。文件按内容去重，最大 32 MiB，支持 WOFF2、TTF 和 OTF。[完整契约](../openspec/changes/build-iread-pwa/contracts.md#24-epub-自定义字体)
 
 ### 阅读统计与书架
 

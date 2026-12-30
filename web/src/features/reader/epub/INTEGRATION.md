@@ -37,8 +37,9 @@ import {
 
 1. `ReaderSurface` 在 `manifest` 为 EPUB 且 `readingCapabilities.canRead` 时渲染一个专用容器；引擎 `mount()` 会接管该容器（`replaceChildren`），因此不要把引擎容器和占位正文放在同一层。
 2. `readerEngineFactory` 按格式动态加载 `createEpubReaderEngine`。`capabilities` 在挂载前为可渲染，固定布局会在 `mount()` 时以明确错误拒绝并更新 `capabilities.canRender=false`。
-3. 把设置面板的 `reflow` effective values 映射到 `applySettings()`；字段名与 `shell/settings-model.ts` 一致：
-   `fontFamily/fontSize/lineHeight/paragraphSpacing/textIndent/align/horizontalMargin/verticalMargin/maxWidth/pagination/columns/animation/publisherCSSMode`。
+3. 把设置面板的 `reflow` effective values 映射到 `applySettings()`；字段名与 `shell/settings-model.ts` 一致，包含
+   `styleMode/fontFamily/latinFontFamily/headingFontFamily/codeFontFamily/fontSize/lineHeight/paragraphSpacing/textIndent/align/horizontalMargin/verticalMargin/maxWidth/pagination/columns/animation/publisherCSSMode`。
+   默认 `smart` 按原文语义应用增强，`original` 保留原书样式，`simple` 简化装饰。字体选择使用账号内的文件 ID，宿主验证后提供临时 Blob URL。离线字体从当前授权书包读取并校验摘要，不能用外部 URL 替代。
    颜色字段命名为 `background/textColor/linkColor/selectionColor`（可选）。
 4. `restore()` 接受 `epub-cfi` 与 `epub-anchor`；`subscribeLocation()` 上报的 `epub-cfi` locator 可直接用于进度/书签。CFI 失效时引擎会回退到同章节的 `anchorId`/`textQuote`。
 5. `handleViewportChange()` 已按视口重算边距/最大宽度/双栏；调用后引擎会按 CFI 恢复位置。

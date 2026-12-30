@@ -26,7 +26,7 @@ const EXPECTED_FIELDS = {
   reflow: [
     "theme",
     "publisherFont",
-    "fontFamily",
+    "fontFamily", "latinFontFamily", "headingFontFamily", "codeFontFamily", "styleMode",
     "fontSize",
     "fontWeight",
     "lineHeight",
@@ -76,7 +76,7 @@ describe("全局阅读默认字段矩阵", () => {
     }
     const textOnlyFields = [
       "theme",
-      "fontFamily",
+      "fontFamily", "latinFontFamily", "headingFontFamily", "codeFontFamily", "styleMode",
       "publisherFont",
       "fontSize",
       "fontWeight",

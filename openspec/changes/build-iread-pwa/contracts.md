@@ -539,7 +539,7 @@ SW 预缓存仅包含版本化 Shell 静态资产、本地安装图标及阅读�
 
 - `GET /api/v1/reader-fonts` 返回字体列表 `[{id,name,format}]`。`POST` 接收一个 `multipart/form-data` 的 `font` 文件，成功返回相同结构的单个字体。ID 是原始字节的 SHA-256 小写十六进制。重复上传返回已保存的字体。格式和字节错误返回 400，超过 32 MiB 返回 413。
 - `GET /api/v1/reader-fonts/{fontId}` 返回认证范围内的 `font/woff2`、`font/ttf` 或 `font/otf` 字节，私有且不缓存。未知 ID 返回 404。`DELETE` 对同一有效 ID 重试返回 204。上传和删除沿用同源与 CSRF 校验。文件原子写入数据库卷的 `fonts` 目录，原有 SQLite 表结构保持兼容。
-- `reflow.fontFamily` 支持原枚举或 `custom:<fontId>`，沿用全局和单书修订保存与恢复。文件不可用时按设备字体渲染，已保存 ID 可在字体重新上传后继续生效。可用字体以通过浏览器验证的 Blob 应用于 EPUB 正文，沿用现有 CSP。下载书包无需增加字体资源。
+- `reflow.fontFamily` 支持原枚举或 `custom:<fontId>`，沿用全局和单书修订保存与恢复。文件不可用时按设备字体渲染，已保存 ID 可在字体重新上传后继续生效。可用字体以通过浏览器验证的 Blob 应用于 EPUB 正文，沿用现有 CSP。可重排书包保存所用字体作为可选资源，缺失时正文仍可打开。
 
 ## 25. 文档进度和目录导入（阶段 48–49）
 
@@ -619,3 +619,7 @@ SW 预缓存仅包含版本化 Shell 静态资产、本地安装图标及阅读�
 ## 已停用的历史接口
 
 旧版本的 `/api/v1/novels` 与子路径不再注册。通过鉴权的请求按未知 API 返回 404，原有匿名鉴权与 CSRF 保护继续生效。迁移 0033 只用于数据库兼容。原契约和代码保留于提交 `1283f8b43d7b8c90fc4682d4122b756142f1a3ce`。
+
+## 重排样式和字体槽
+
+全局阅读设置及单书覆盖的 `reflow` 组新增 `styleMode`（默认 `smart`，另有 `original`、`simple`）。保留 `publisherCSSMode`、`publisherFont` 及旧 `fontFamily`（正文中文）。`latinFontFamily`、`headingFontFamily`、`codeFontFamily` 可选旧内置字体或 `custom:<64位小写十六进制字体ID>`，另允许默认 `inherit`。代码槽还允许 `monospace`。沿用已有修订冲突和来源标记，缺失新字段按内置值解析。复用已认证 `/api/v1/reader-fonts` 及其文件接口。

@@ -55,6 +55,7 @@ import {
 import type { ReaderCacheRuntime } from "../session/reader-cache-runtime"
 import type { EpubSearchMatch, ReaderAnnotation, ReaderSelection, ReadingCoverageSample } from "../reading-tools"
 import { epubPreviewTextMap, epubSectionLabels, epubTextMap, epubVirtualLayout, epubVirtualPage, epubVirtualPageSection, epubVirtualPageSpan } from "./text-map"
+import { bindCode, noteLink } from "./semantics"
 import { chapterFragment } from "./sanitize"
 import { seekPageAnchor, seekTarget } from "./seek"
 import { findCurrentTocEntry, findEpubTocEntryInRange, flattenToc } from "../shell/toc"
@@ -181,7 +182,8 @@ export class EpubEngine implements EpubReaderEngine {
   private viewport: ReaderViewportMetrics | null = null
   private listeners = new Set<(location: ReaderLocation) => void>()
   private contentListeners = new Set<(input: EpubContentInput) => void>()
-  private contentDocuments = new Map<Document, { index: number; cleanup: () => void; startScroll: () => void }>()
+  private contentDocuments = new Map<Document, { index: number; cleanup: () => void; startScroll: () => void; refreshCode: () => void }>()
+  private footnoteListeners = new Set<(origin: ReaderLocation) => void>()
   private selectionListeners = new Set<(selection: ReaderSelection | null) => void>()
   private annotations: ReaderAnnotation[] = []
   private annotationKeys = new WeakMap<object, Set<string>>()
@@ -526,6 +528,10 @@ export class EpubEngine implements EpubReaderEngine {
     }
   }
 
+  private get publisherMode() {
+    return this.settings.styleMode === "simple" ? "off" : this.settings.publisherCSSMode
+  }
+
   private bindContentDocument(doc: Document, index: number): void {
     if (this.contentDocuments.has(doc)) return
     for (const entry of [...this.contentDocuments.values()]) {
@@ -543,13 +549,21 @@ export class EpubEngine implements EpubReaderEngine {
     }
     doc.addEventListener("selectionchange", selectionChanged)
     const keydown = (event: KeyboardEvent) => {
+      if (targetElement(event)?.closest("button[data-iread-code-copy]") || scrollingTable(event)) return
       // 导航键在转发前先阻止默认行为，避免 iframe 内插入点移动；
       // 真正的翻页/滚动由 Shell 统一执行，确保一次按键只触发一次。
       this.suppressNavigationKeyDefault(event, doc)
       emit({ kind: "keydown", event, document: doc })
     }
-    const wheel = (event: WheelEvent) => this.handleWheel(event)
+    const scrollingTable = (event: Event) => {
+      const table = targetElement(event)?.closest("table")
+      return table && (table.scrollWidth > table.clientWidth + 1 || table.scrollHeight > table.clientHeight + 1)
+    }
+    const wheel = (event: WheelEvent) => {
+      if (!scrollingTable(event)) this.handleWheel(event)
+    }
     const pointer = (event: PointerEvent) => {
+      if (scrollingTable(event)) return
       const frame = doc.defaultView?.frameElement
       if (frame === null || frame === undefined) return
       const rect = frame.getBoundingClientRect()
@@ -629,6 +643,11 @@ export class EpubEngine implements EpubReaderEngine {
       this.pan = null
     }
     this.syncNativeIndicator(doc)
+    let removeCode = bindCode(doc, this.settings.styleMode)
+    const refreshCode = () => {
+      removeCode()
+      removeCode = bindCode(doc, this.settings.styleMode)
+    }
     const touchScroll = this.observeTouchScroll(doc, index)
     const touch = (event: TouchEvent) => {
       if (event.touches.length > 1 || doc.getSelection()?.isCollapsed === false) touchScroll.cancel()
@@ -641,6 +660,10 @@ export class EpubEngine implements EpubReaderEngine {
       }
       if (doc.getSelection()?.isCollapsed === false) {
         // 继续让浏览器处理选区手柄，阻止分页器把它当成翻页手势。
+        event.stopImmediatePropagation()
+        return
+      }
+      if (scrollingTable(event)) {
         event.stopImmediatePropagation()
         return
       }
@@ -659,7 +682,7 @@ export class EpubEngine implements EpubReaderEngine {
     const focusLink = (event: FocusEvent) => {
       // foliate 在 focusin 的下一帧滚回聚焦元素。指针激活链接时 click
       // 已导航到目标，此时不再锚定旧链接；键盘聚焦仍由分页器滚动到位。
-      if (targetElement(event)?.matches("a[href]:not(:focus-visible)")) event.stopPropagation()
+      if (targetElement(event)?.matches("a[href]:not(:focus-visible), button[data-iread-code-copy]:not(:focus-visible)")) event.stopPropagation()
     }
     const click = (event: MouseEvent) => {
       if (performance.now() < this.suppressClickUntil) {
@@ -668,6 +691,7 @@ export class EpubEngine implements EpubReaderEngine {
       }
     }
     const cleanup = () => {
+      removeCode()
       touchScroll.cleanup()
       doc.removeEventListener("selectionchange", selectionChanged)
       doc.removeEventListener("selectstart", selectionStart, true)
@@ -689,7 +713,7 @@ export class EpubEngine implements EpubReaderEngine {
       doc.defaultView?.removeEventListener("pagehide", cleanup)
       this.contentDocuments.delete(doc)
     }
-    this.contentDocuments.set(doc, { index, cleanup, startScroll: touchScroll.start })
+    this.contentDocuments.set(doc, { index, cleanup, startScroll: touchScroll.start, refreshCode })
     doc.addEventListener("selectstart", selectionStart, true)
     doc.addEventListener("keydown", keydown)
     // 滚轮在 iframe 内部不冒泡到父文档，必须在内容文档里监听；
@@ -812,7 +836,7 @@ export class EpubEngine implements EpubReaderEngine {
 
   applySettings(patch: Partial<EpubReaderSettings>): void {
     const previous = this.settings
-    const previousPublisher = this.settings.publisherCSSMode
+    const previousPublisher = this.publisherMode
     const next = mergeSettings(previous, patch)
     const changed = (Object.keys(next) as (keyof EpubReaderSettings)[])
       .filter(key => previous[key] !== next[key])
@@ -823,6 +847,8 @@ export class EpubEngine implements EpubReaderEngine {
     const layoutKeys: (keyof EpubReaderSettings)[] = [
       "fontFamily",
       "customFontUrl",
+      "styleMode", "latinFontFamily", "headingFontFamily", "codeFontFamily",
+      "latinFontUrl", "headingFontUrl", "codeFontUrl",
       "fontSize",
       "fontWeight",
       "lineHeight",
@@ -862,15 +888,22 @@ export class EpubEngine implements EpubReaderEngine {
     this.applyViewAttributes()
     this.applyReaderStyles()
     this.applyZoomTransform()
-    if (previousPublisher !== this.settings.publisherCSSMode) {
+    if (previousPublisher !== this.publisherMode) {
       const index = this.currentIndex()
       if (index >= 0) {
         void this.rebuildSection(index, reflowTarget)
       }
       return
     }
-    const fontUrl = this.settings.customFontUrl
-    if (fontUrl !== null && fontUrl !== previous.customFontUrl) {
+    if (changed.includes("styleMode")) {
+      for (const entry of this.contentDocuments.values()) entry.refreshCode()
+    }
+    const fontsToLoad = [
+      ["customFontUrl", EPUB_CUSTOM_FONT_NAME], ["latinFontUrl", "iReadLatin"],
+      ["headingFontUrl", "iReadHeading"], ["codeFontUrl", "iReadCode"],
+    ] as const
+    const pendingFonts = fontsToLoad.filter(([key]) => next[key] && changed.includes(key))
+    if (pendingFonts.length) {
       const view = this.view
       const index = this.currentIndex()
       const fonts = view.renderer.getContents().find(content => content.index === index)?.doc.fonts
@@ -878,7 +911,7 @@ export class EpubEngine implements EpubReaderEngine {
         const generation = this.cancelReflowRestore()
         const settings = this.settings
         // 等字体进入正文后再恢复锚点，避免恢复在旧字体的分页上。
-        void fonts.load(`1em ${EPUB_CUSTOM_FONT_NAME}`).catch(() => []).then(() => {
+        void Promise.allSettled(pendingFonts.map(([, name]) => fonts.load(`1em ${name}`, "Aa中文"))).then(() => {
           if (this.reflowGeneration === generation && this.view === view &&
             this.settings === settings && this.currentIndex() === index) {
             this.scheduleReflowRestore(reflowTarget)
@@ -1059,6 +1092,7 @@ export class EpubEngine implements EpubReaderEngine {
     this.unmount()
     this.disposed = true
     this.listeners.clear()
+    this.footnoteListeners.clear()
     this.contentListeners.clear()
     this.selectionListeners.clear()
     this.annotations = []
@@ -1091,7 +1125,7 @@ export class EpubEngine implements EpubReaderEngine {
             ? this.currentContentDocument() : null
           try {
             doc ??= await readChapterText({ manifest, resources, index: resolved.index,
-              publisherCssMode: this.settings.publisherCSSMode, signal })
+              publisherCssMode: this.publisherMode, signal })
           } catch (error) {
             return fail(describeError(error), !isAbortError(error))
           }
@@ -1175,7 +1209,7 @@ export class EpubEngine implements EpubReaderEngine {
     const signal = navigationSignal ?? mountAbort.signal
     try {
       const doc = (index === this.currentIndex() && !this.chapterErrors.has(index) ? this.currentContentDocument() : null) ??
-        await readChapterText({ manifest, resources, index, publisherCssMode: this.settings.publisherCSSMode, signal })
+        await readChapterText({ manifest, resources, index, publisherCssMode: this.publisherMode, signal })
       if (signal.aborted) return fail("位置已被新的导航取代。", false)
       return chapterFragment(doc, anchor) ? { ok: true } : fail("收藏章节已无法定位。", false)
     } catch (error) {
@@ -1630,9 +1664,17 @@ export class EpubEngine implements EpubReaderEngine {
     if (!quote.trim()) return null
     const location = this.locationForRange(index, range)
     if (location?.locatorType !== "epub-cfi") return null
-    const bounds = range.getClientRects()[0]
-    if (!bounds) return null
+    const rects = range.getClientRects()
     const outer = frame.getBoundingClientRect()
+    const scaleX = outer.width / Math.max(1, doc.documentElement.clientWidth)
+    const scaleY = outer.height / Math.max(1, doc.documentElement.clientHeight)
+    // 分页后原生选区仍可延伸到另一栏。只移动操作浮层，不截断原文或更改 CFI。
+    const page = this.view?.renderer.scrolled === false ? this.host?.getBoundingClientRect() : null
+    const bounds = page ? Array.from(rects).find(box =>
+      outer.left + box.left * scaleX < page.right && outer.left + box.right * scaleX > page.left &&
+      outer.top + box.top * scaleY < page.bottom && outer.top + box.bottom * scaleY > page.top
+    ) : rects[0]
+    if (!bounds) return null
     const manifest = this.manifest
     const entries = manifest ? flattenToc(manifest.toc) : []
     const start = range.cloneRange()
@@ -1643,8 +1685,8 @@ export class EpubEngine implements EpubReaderEngine {
     return {
       location, quote, rects: [],
       sectionPath: sectionId !== null ? sectionId.split(".").map(Number) : undefined,
-      left: outer.left + bounds.left * outer.width / Math.max(1, doc.documentElement.clientWidth),
-      top: outer.top + bounds.top * outer.height / Math.max(1, doc.documentElement.clientHeight),
+      left: outer.left + bounds.left * scaleX,
+      top: outer.top + bounds.top * scaleY,
     }
   }
 
@@ -1682,7 +1724,7 @@ export class EpubEngine implements EpubReaderEngine {
           ? this.currentContentDocument()
           : null
         const textDoc = doc ?? await readChapterText({
-          manifest, resources, index, publisherCssMode: this.settings.publisherCSSMode, signal,
+          manifest, resources, index, publisherCssMode: this.publisherMode, signal,
         })
         signal.throwIfAborted()
         if (manifest !== this.manifest) return
@@ -1729,7 +1771,7 @@ export class EpubEngine implements EpubReaderEngine {
     if (!section) throw new Error("逻辑页超出正文。")
     const { index, offset, count } = section
     const doc = await readChapterText({ manifest, resources, index, signal, capturePreviewImages: true,
-      publisherCssMode: this.settings.publisherCSSMode })
+      publisherCssMode: this.publisherMode })
     const map = epubPreviewTextMap(doc)
     let [start, end] = epubVirtualPageSpan(map.text.length, offset, count)
     const text = map.text.slice(Math.max(0, start), end).trim()
@@ -1897,7 +1939,7 @@ export class EpubEngine implements EpubReaderEngine {
         manifest,
         resources,
         index,
-        publisherCssMode: this.settings.publisherCSSMode,
+        publisherCssMode: this.publisherMode,
         signal: controller.signal,
       }).then(built => {
         if (controller.signal.aborted) {
@@ -2114,11 +2156,16 @@ export class EpubEngine implements EpubReaderEngine {
   // 滚动位置的 relocate 会延迟上报。设置变化前从首行取一个文字锚点，
   // 连续拖动期间复用首次锚点，避免从中间布局再次取样而逐步偏离。
   private visibleReflowLocation(scan = false): ReaderLocation | null {
-    if (this.reflowLocation) return this.reflowLocation
+    const current = this.currentIndex()
+    const fallback = this.reflowLocation ?? this.lastLocation
+    // 章节链接由 foliate 自行导航。新 iframe 刚替换时，异步位置上报可能还属于上一章。
+    const local = fallback && (fallback.locatorType === "epub-cfi" || fallback.locatorType === "epub-anchor")
+      && fallback.locatorPayload.spineIndex !== current ? this.anchorLocation(current) : fallback
+    if (this.reflowLocation) return local
     const renderer = this.view?.renderer
-    if (!renderer?.scrolled || this.horizontalScroll) return this.lastLocation
+    if (!renderer?.scrolled || this.horizontalScroll) return local
     const content = renderer.getContents()[0]
-    if (!content) return this.lastLocation
+    if (!content) return local
     const { doc, index } = content
     // 章首可能是封面或空白，必须保留 0，不能跳到首个字或上一次上报的中段。
     if (renderer.start <= 0) return this.anchorLocation(index)
@@ -2132,9 +2179,9 @@ export class EpubEngine implements EpubReaderEngine {
       if (point) range.setStart(point.offsetNode, point.offset)
       if (range.startContainer.nodeType !== Node.TEXT_NODE || !doc.body.contains(range.startContainer)) continue
       range.collapse(true)
-      return this.locationForRange(index, range) ?? this.lastLocation
+      return this.locationForRange(index, range) ?? local
     }
-    return this.lastLocation
+    return local
   }
 
   private cancelReflowRestore(): number {
@@ -2171,6 +2218,8 @@ export class EpubEngine implements EpubReaderEngine {
       if (location === null || this.viewportNavigation !== null || this.hasActiveContentSelection()) {
         return
       }
+      if ((location.locatorType === "epub-cfi" || location.locatorType === "epub-anchor") &&
+        location.locatorPayload.spineIndex !== this.currentIndex()) return
       void this.restore(location)
     }, 160)
   }
@@ -2296,6 +2345,8 @@ export class EpubEngine implements EpubReaderEngine {
 
   private readonly handleLoad = (event: Event): void => {
     const detail = (event as CustomEvent<FoliateLoadDetail>).detail
+    // 旧章尺寸变化（包括跨章加载期间的最后一次 ResizeObserver）不能延迟把读者拉回上一章。
+    this.cancelReflowRestore()
     this.applyReaderStyles()
     if (detail.doc.querySelector("script, iframe, object, embed, base, form") !== null) {
       this.showOverlay("章节包含未清理的活动内容，已停止显示。", detail.index)
@@ -2320,8 +2371,18 @@ export class EpubEngine implements EpubReaderEngine {
     event.preventDefault()
   }
 
-  private readonly handleInternalLink = (): void => {
+  subscribeFootnote(listener: (origin: ReaderLocation) => void): () => void {
+    this.footnoteListeners.add(listener)
+    return () => this.footnoteListeners.delete(listener)
+  }
+
+  private readonly handleInternalLink = (event: Event): void => {
     this.cancelReflowRestore()
+    this.currentContentDocument()?.getSelection()?.removeAllRanges()
+    const anchor = (event as CustomEvent<{ a?: Element }>).detail?.a
+    if (!anchor || !noteLink(anchor)) return
+    const origin = this.getSeekOrigin()
+    if (origin) for (const notify of this.footnoteListeners) notify(origin)
   }
 
   private emitLocation(location: ReaderLocation): void {

@@ -3,11 +3,15 @@ import {
   EPUB_ANIMATIONS,
   EPUB_COLUMNS,
   EPUB_FONT_FAMILIES,
+  EPUB_CODE_FONTS,
+  EPUB_ROLE_FONTS,
+  EPUB_STYLE_MODES,
   EPUB_PAGINATIONS,
   EPUB_PUBLISHER_CSS_MODES,
   type EpubReaderSettings,
 } from "../epub/types"
-import { contrastRatio, type RgbColor } from "@/features/appearance/color"
+import { contrastRatio } from "@/features/appearance/color"
+import { colorRgb } from "../epub/reading-palette"
 import { THEME_PALETTES } from "./reader-palettes"
 import { customReaderFontId } from "../reader-fonts"
 import type { ReaderLocation } from "../types"
@@ -69,11 +73,24 @@ export function epubSettingsPatch(
   pending: Record<string, unknown>,
   colors: ReaderSurfaceColors,
   customFontUrl: string | null = null,
+  slots: Partial<Record<"latinFontUrl" | "headingFontUrl" | "codeFontUrl", string | null>> = {},
 ): Partial<EpubReaderSettings> {
   const read = (key: string) =>
     settingValue(effectiveValues, pending, key)
 
   const patch: Partial<EpubReaderSettings> = {}
+  patch.styleMode = pickEnum(read("styleMode"), EPUB_STYLE_MODES) ?? "smart"
+  const role = (key: string) => {
+    const value = read(key)
+    if (customReaderFontId(value) !== null) return "inherit"
+    return value === "publisher" && read("publisherFont") === false ? "system-sans" : value
+  }
+  patch.latinFontFamily = pickEnum(role("latinFontFamily"), EPUB_ROLE_FONTS) ?? "inherit"
+  patch.headingFontFamily = pickEnum(role("headingFontFamily"), EPUB_ROLE_FONTS) ?? "inherit"
+  patch.codeFontFamily = pickEnum(role("codeFontFamily"), EPUB_CODE_FONTS) ?? "inherit"
+  patch.latinFontUrl = slots.latinFontUrl ?? null
+  patch.headingFontUrl = slots.headingFontUrl ?? null
+  patch.codeFontUrl = slots.codeFontUrl ?? null
   const storedFont = read("fontFamily")
   const fontFamily = pickEnum(storedFont, EPUB_FONT_FAMILIES)
   const custom = customReaderFontId(storedFont) !== null
@@ -177,17 +194,6 @@ export function readerSurfaceColors(): ReaderSurfaceColors {
   }
 }
 
-/** 仅解析受控正文颜色，不把出版内容或任意 CSS 注入应用。 */
-function colorRgb(value: string | null): RgbColor | null {
-  if (!value || typeof document === "undefined" || !CSS.supports("color", value)) return null
-  const canvas = document.createElement("canvas")
-  canvas.width = canvas.height = 1
-  const ctx = canvas.getContext("2d", { willReadFrequently: true })
-  if (!ctx) return null
-  ctx.fillStyle = value; ctx.fillRect(0, 0, 1, 1)
-  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
-  return { r, g, b }
-}
 export function validateEpubColors(patch: Partial<EpubReaderSettings>): string | null {
   const background = colorRgb(patch.background ?? null), text = colorRgb(patch.textColor ?? null)
   const link = colorRgb(patch.linkColor ?? null), selection = colorRgb(patch.selectionColor ?? null)

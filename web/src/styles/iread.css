@@ -256,6 +256,16 @@ html:not(.dark)[data-light-preset="white"] {
 /* 阅读器显式正文预设独立于全站主题。 */
 :root {
   --iread-epub-selection: #a9cdf7;
+  --iread-epub-tip: #21816a;
+  --iread-epub-note: #527bb5;
+  --iread-epub-warning: #bb8129;
+  --iread-epub-important: #9963bd;
+  --iread-epub-danger: #c64c5a;
+  --iread-epub-example: #478495;
+  --iread-epub-mark: #e4b849;
+  --iread-epub-keyword: #a266cf;
+  --iread-epub-number: #cd7d36;
+  --iread-epub-string: #219580;
   --reader-rice-background: #f5f1e8;
   --reader-rice-surface: #fcfaf5;
   --reader-rice-text: #29251f;
@@ -5608,13 +5618,30 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
 
 .iread-reader-fonts {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: calc(var(--spacing) * 2);
   margin-block-end: calc(var(--spacing) * 4);
   padding-block-end: calc(var(--spacing) * 4);
   border-block-end: 1px solid var(--border);
 }
 
+.iread-reader-font-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--spacing) * 2);
+  flex-wrap: wrap;
+}
+
+.iread-reader-settings .iread-reader-fonts {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: calc(var(--spacing) * 3);
+}
+
 .iread-reader-font-list {
+  max-height: 14rem;
+  overflow-y: auto;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -5633,7 +5660,12 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
   overflow-wrap: anywhere;
 }
 
+.iread-reader-font-list small {
+  color: var(--muted-foreground);
+}
+
 .iread-reader-font-preview {
+  overflow-wrap: anywhere;
   padding: calc(var(--spacing) * 3);
   border-radius: var(--radius-md);
   background: var(--muted);

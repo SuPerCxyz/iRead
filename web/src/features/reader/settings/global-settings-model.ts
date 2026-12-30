@@ -4,6 +4,7 @@ import type {
   ReaderSettingsEnvelope,
 } from "../types"
 import { parseReaderSettingsEnvelope } from "../types"
+import { fontKeys } from "../font-file"
 import { customReaderFontId, fieldWithReaderFonts, type ReaderFont } from "../reader-fonts"
 import {
   READER_SETTING_GROUPS,
@@ -248,7 +249,7 @@ function fieldValueError(
     if (typeof value !== "string") {
       return `${field.label}必须选择一个选项。`
     }
-    const customFont = field.key === "fontFamily" && customReaderFontId(value) !== null
+    const customFont = fontKeys.includes(field.key) && customReaderFontId(value) !== null
     return customFont || field.options?.some((option) => option.value === value)
       ? null
       : `${field.label}的当前值不在可用选项中。`

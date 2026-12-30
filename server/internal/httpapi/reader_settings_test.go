@@ -280,3 +280,42 @@ func TestDoubleLayoutsAndWebtoon(t *testing.T) {
 		}
 	}
 }
+
+func TestReaderReflowStylesAndFonts(t *testing.T) {
+	api := newReaderAPIEnv(t)
+	id, v := api.insertBook("epub")
+	root := "/api/v1/books/" + id + "/reader-overrides"
+	global := "/api/v1/settings/reader"
+	get := func(path string) map[string]any {
+		data := decodeData[readersettings.BookDTO](t, api.request("GET", path, "", true, false, nil))
+		return data.EffectiveValues["reflow"].(map[string]any)
+	}
+	old := putGlobalSettingsBody("0", `{"reflow":{"fontFamily":"serif","publisherCSSMode":"off"}}`)
+	if r := api.request("PUT", global, old, true, true, nil); r.Code != 200 {
+		t.Fatal(r.Body.String())
+	}
+	if m := get(root); m["fontFamily"] != "serif" || m["styleMode"] != "smart" || m["publisherCSSMode"] != "off" || m["latinFontFamily"] != "inherit" || m["headingFontFamily"] != "inherit" || m["codeFontFamily"] != "inherit" {
+		t.Fatal(m)
+	}
+	custom := "custom:" + strings.Repeat("a", 64)
+	next := putGlobalSettingsBody("1", fmt.Sprintf(`{"reflow":{"fontFamily":"chinese-system","latinFontFamily":%q,"headingFontFamily":"serif","codeFontFamily":"monospace","styleMode":"original"}}`, custom))
+	if r := api.request("PUT", global, next, true, true, nil); r.Code != 200 {
+		t.Fatal(r.Body.String())
+	}
+	mobile := root + "?profile=mobile"
+	override := putBookSettingsBody(v, "0", fmt.Sprintf(`{"reflow":{"styleMode":"simple","fontFamily":%q,"codeFontFamily":%q,"headingFontFamily":%q,"latinFontFamily":"system-sans"}}`, custom, custom, custom))
+	if r := api.request("PUT", mobile, override, true, true, nil); r.Code != 200 {
+		t.Fatal(r.Body.String())
+	}
+	for _, bad := range []string{`"fontFamily":"inherit"`, `"styleMode":"other"`, `"headingFontFamily":"monospace"`, `"latinFontFamily":"custom:bad"`, `"codeFontFamily":"url(abc)"`} {
+		if r := api.request("PUT", mobile, putBookSettingsBody(v, "1", `{"reflow":{`+bad+`}}`), true, true, nil); r.Code != 422 {
+			t.Fatalf("accepted %s: %d", bad, r.Code)
+		}
+	}
+	if m := get(mobile); m["fontFamily"] != custom || m["latinFontFamily"] != "system-sans" || m["headingFontFamily"] != custom || m["codeFontFamily"] != custom || m["styleMode"] != "simple" {
+		t.Fatal(m)
+	}
+	if m := get(root); m["fontFamily"] != "chinese-system" || m["latinFontFamily"] != custom || m["headingFontFamily"] != "serif" || m["codeFontFamily"] != "monospace" || m["styleMode"] != "original" {
+		t.Fatal(m)
+	}
+}

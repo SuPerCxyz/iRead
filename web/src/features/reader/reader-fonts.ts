@@ -1,17 +1,17 @@
 import { useQuery } from "@tanstack/react-query"
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 
-import { authorizedBookFetch } from "@/features/offline/access"
+import { syncBookFonts } from "@/features/offline/book-fonts"
+import { removeOfflineFont, type OfflineBook } from "@/features/offline/pack-store"
 import { apiGet, apiPost, apiRequest, isRecord } from "@/lib/api"
 
 import { EPUB_CUSTOM_FONT_NAME } from "./epub/types"
 import type { ReaderSettingField } from "./shell/settings-model"
+import type { BookReaderOverrides, ReaderProfile } from "./types"
+import { customReaderFontId, fetchReaderFont, fontKeys, FONT_API_PATH, FONT_ID, FONT_TYPES, MAX_READER_FONT_SIZE } from "./font-file"
 
+export { customReaderFontId, MAX_READER_FONT_SIZE }
 export const readerFontsKey = ["reader-fonts"] as const
-export const MAX_READER_FONT_SIZE = 32 << 20
-const FONT_ID = /^[0-9a-f]{64}$/
-const FONT_TYPES = ["woff2", "ttf", "otf"] as const
-const FONT_API_PATH = "/api/v1/reader-fonts"
 
 export interface ReaderFont {
   id: string
@@ -30,14 +30,8 @@ function parseReaderFont(data: unknown): ReaderFont {
   return { id: data.id, name: data.name, format: data.format }
 }
 
-export function customReaderFontId(value: unknown): string | null {
-  if (typeof value !== "string" || !value.startsWith("custom:")) return null
-  const id = value.slice("custom:".length)
-  return FONT_ID.test(id) ? id : null
-}
-
 export function fieldWithReaderFonts(field: ReaderSettingField, value: unknown, fonts: ReaderFont[]): ReaderSettingField {
-  if (field.key !== "fontFamily") return field
+  if (!fontKeys.includes(field.key)) return field
   const options = fonts.map(font => ({ value: `custom:${font.id}`, label: font.name }))
   const selected = customReaderFontId(value)
   if (selected !== null && !fonts.some(font => font.id === selected)) {
@@ -60,28 +54,31 @@ export function useReaderFonts(enabled = true) {
 
 export async function uploadReaderFont(file: File): Promise<ReaderFont> {
   if (file.size > MAX_READER_FONT_SIZE) throw new Error("字体文件不能超过 32 MiB")
+  try {
+    await new FontFace(EPUB_CUSTOM_FONT_NAME, await file.arrayBuffer()).load()
+  } catch {
+    throw new Error("请选择有效的 WOFF2、TTF 或 OTF 字体文件。")
+  }
   const data = new FormData()
   data.append("font", file)
   return parseReaderFont(await apiPost<unknown>(FONT_API_PATH, data))
 }
 
-export function deleteReaderFont(id: string) {
-  return apiRequest<void>(`${FONT_API_PATH}/${id}`, { method: "DELETE" })
+export async function deleteReaderFont(id: string) {
+  await apiRequest<void>(`${FONT_API_PATH}/${id}`, { method: "DELETE" })
+  return removeOfflineFont(id).then(() => true, () => false)
 }
 
-async function fetchReaderFont(id: string, signal: AbortSignal): Promise<Blob> {
-  const response = await authorizedBookFetch(`${FONT_API_PATH}/${id}`, {
-    signal,
-    cache: "no-store",
-    credentials: "same-origin",
-    redirect: "error",
-  })
-  if (!response.ok || !FONT_TYPES.some(format => response.headers.get("Content-Type") === `font/${format}`)) {
-    throw new Error("无法读取字体文件")
-  }
-  const data = await response.blob()
-  if (data.size === 0 || data.size > MAX_READER_FONT_SIZE) throw new Error("字体文件大小无效")
-  return data
+export function useReflowFontValues(bookId: string, profile: ReaderProfile, settings: BookReaderOverrides | undefined, pack?: OfflineBook | null) {
+  useEffect(() => {
+    if (pack || !settings) return
+    const controller = new AbortController()
+    void syncBookFonts(bookId, profile, settings, controller.signal).catch(() => undefined)
+    return () => controller.abort()
+  }, [bookId, profile, settings, pack])
+
+  const reflow = pack?.fonts?.profiles[profile]
+  return useMemo(() => reflow ? { reflow } : undefined, [reflow])
 }
 
 interface LoadedReaderFont {
@@ -89,12 +86,14 @@ interface LoadedReaderFont {
   face: FontFace
 }
 
-export function useReaderFont(id: string | null) {
+export function useReaderFont(id: string | null, pack?: OfflineBook | null) {
   const query = useQuery({
-    queryKey: [...readerFontsKey, id],
+    queryKey: [...readerFontsKey, id, pack?.id],
+    networkMode: "always",
+    gcTime: 0,
     enabled: id !== null,
     retry: false,
-    queryFn: ({ signal }) => fetchReaderFont(id ?? "", signal),
+    queryFn: ({ signal }) => fetchReaderFont(id ?? "", signal, pack),
   })
   const data = query.isError ? undefined : query.data
   const [rendered, setRendered] = useState<{ data: Blob; loaded: LoadedReaderFont | null } | null>(null)
@@ -121,6 +120,6 @@ export function useReaderFont(id: string | null) {
   const result = rendered?.data === data ? rendered : null
   return {
     font: result?.loaded ?? null,
-    failed: query.isError || result?.loaded === null,
+    failed: id !== null && (query.isError || result?.loaded === null),
   }
 }

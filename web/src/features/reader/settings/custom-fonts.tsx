@@ -1,5 +1,5 @@
 import { useQueryClient, useMutation } from "@tanstack/react-query"
-import { useEffect, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 
 import {
   AlertDialog,
@@ -12,7 +12,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { describeApiError } from "@/features/library/errors"
 import { ApiError } from "@/lib/api"
@@ -43,11 +43,16 @@ function FontPreview({ font }: { font: ReaderFont }) {
 
   if (failed) return <p role="alert">该字体无法预览。</p>
   if (loaded === null) return <p role="status">正在加载字体…</p>
-  return <p className="iread-reader-font-preview" aria-label={`${font.name}预览`}>温故而知新 · Reading makes a full man.</p>
+  return <p className="iread-reader-font-preview" aria-label={`${font.name}预览`}>潮汐涨落，群星入海。<br />Tidal Atlas · 0123456789 · <span>{'f(x) = x + 1'}</span></p>
 }
 
 export function CustomReaderFonts() {
+  const uploadId = useId()
+  const fileInput = useRef<HTMLInputElement>(null)
+  const [filter, setFilter] = useState("")
   const fonts = useReaderFonts()
+  const visible = fonts.data?.filter(font =>
+    (font.name + " " + font.format).toLowerCase().includes(filter.trim().toLowerCase()))
   const queryClient = useQueryClient()
   const [preview, setPreview] = useState<ReaderFont | null>(null)
   const [removing, setRemoving] = useState<ReaderFont | null>(null)
@@ -55,7 +60,9 @@ export function CustomReaderFonts() {
   const upload = useMutation({
     mutationFn: uploadReaderFont,
     onSuccess: font => {
-      setFeedback({ message: `${font.name}已上传` })
+      const exists = fonts.data?.some(item => item.id === font.id)
+      setFilter("")
+      setFeedback({ message: exists ? `字体已存在，仍使用「${font.name}」。` : `${font.name}已上传` })
       void queryClient.invalidateQueries({ queryKey: readerFontsKey, exact: true })
     },
     onError: error => {
@@ -64,10 +71,12 @@ export function CustomReaderFonts() {
   })
   const remove = useMutation({
     mutationFn: deleteReaderFont,
-    onSuccess: (_, id) => {
+    onSuccess: (cleaned, id) => {
       setRemoving(null)
       setPreview(current => current?.id === id ? null : current)
-      setFeedback({ message: "已删除字体" })
+      setFeedback(cleaned
+        ? { message: "已删除字体" }
+        : { error: true, message: "服务器字体已删除，本机离线字体未能清理。请检查浏览器存储权限，再移除或重新下载本机副本。" })
       void queryClient.invalidateQueries({ queryKey: readerFontsKey })
     },
     onError: error => {
@@ -80,13 +89,22 @@ export function CustomReaderFonts() {
   return (
     <div className="iread-reader-fonts">
       <Field>
-        <FieldLabel htmlFor="reader-font-upload">上传自定义字体</FieldLabel>
-        <Input
-          id="reader-font-upload"
+        <div className="iread-reader-font-heading">
+          <strong>自定义字体</strong>
+          <Button type="button" variant="outline" disabled={busy}
+            aria-describedby={uploadId + "-hint"} onClick={() => fileInput.current?.click()}>
+            导入字体
+          </Button>
+        </div>
+        <input
+          ref={fileInput}
+          aria-label="上传自定义字体"
+          className="iread-sr-only"
+          tabIndex={-1}
           type="file"
-          accept=".woff2,.ttf,.otf"
+          accept=".woff2,.ttf,.otf,font/woff2,font/ttf,font/otf"
           disabled={busy}
-          aria-describedby="reader-font-upload-hint"
+          aria-describedby={uploadId + "-hint"}
           onChange={event => {
             const file = event.currentTarget.files?.[0]
             event.currentTarget.value = ""
@@ -95,7 +113,7 @@ export function CustomReaderFonts() {
             upload.mutate(file)
           }}
         />
-        <FieldDescription id="reader-font-upload-hint">支持 WOFF2、TTF 和 OTF，每个文件最多 32 MiB。</FieldDescription>
+        <FieldDescription id={uploadId + "-hint"}>支持 WOFF2、TTF 和 OTF，每个文件最多 32 MiB。</FieldDescription>
       </Field>
       {busy ? <p role="status">{upload.isPending ? "正在上传字体…" : "正在删除字体…"}</p> : null}
       {feedback ? <p role={feedback.error ? "alert" : "status"}>{feedback.message}</p> : null}
@@ -106,10 +124,17 @@ export function CustomReaderFonts() {
         </div>
       ) : null}
       {fonts.data?.length ? (
+        <Field>
+          <Input type="search" aria-label="搜索字体" placeholder="搜索字体名称或格式"
+            value={filter} onChange={event => { setFilter(event.currentTarget.value); setPreview(null) }} />
+          {!visible?.length ? <FieldDescription role="status">没有匹配的字体。</FieldDescription> : null}
+        </Field>
+      ) : null}
+      {visible?.length ? (
         <ul className="iread-reader-font-list">
-          {fonts.data.map(font => (
+          {visible.map(font => (
             <li key={font.id}>
-              <span title={font.name}>{font.name}</span>
+              <span title={font.name}>{font.name} <small>{font.format.toUpperCase()}</small></span>
               <Button
                 type="button"
                 variant="ghost"
@@ -139,7 +164,7 @@ export function CustomReaderFonts() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>删除自定义字体</AlertDialogTitle>
-            <AlertDialogDescription>删除「{removing?.name}」后，使用它的书将回退到设备字体。</AlertDialogDescription>
+            <AlertDialogDescription>删除「{removing?.name}」后，使用它的书将回退到设备字体。本机离线副本中的该字体也会移除。</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>取消</AlertDialogCancel>

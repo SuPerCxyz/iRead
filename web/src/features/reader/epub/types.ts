@@ -18,6 +18,9 @@ export const EPUB_FONT_FAMILIES = [
   "chinese-system",
 ] as const
 export type EpubFontFamily = (typeof EPUB_FONT_FAMILIES)[number]
+export const EPUB_STYLE_MODES = ["smart", "original", "simple"] as const
+export const EPUB_ROLE_FONTS = ["inherit", ...EPUB_FONT_FAMILIES] as const
+export const EPUB_CODE_FONTS = ["monospace", ...EPUB_ROLE_FONTS] as const
 export const EPUB_CUSTOM_FONT_NAME = "iReadCustomFont"
 
 export const EPUB_ALIGNS = ["start", "justify"] as const
@@ -38,6 +41,13 @@ export type EpubPublisherCssMode = (typeof EPUB_PUBLISHER_CSS_MODES)[number]
 export interface EpubReaderSettings {
   fontFamily: EpubFontFamily
   customFontUrl: string | null
+  styleMode: (typeof EPUB_STYLE_MODES)[number]
+  latinFontFamily: (typeof EPUB_ROLE_FONTS)[number]
+  headingFontFamily: (typeof EPUB_ROLE_FONTS)[number]
+  codeFontFamily: (typeof EPUB_CODE_FONTS)[number]
+  latinFontUrl: string | null
+  headingFontUrl: string | null
+  codeFontUrl: string | null
   fontSize: number
   fontWeight: number
   lineHeight: number
@@ -60,6 +70,13 @@ export interface EpubReaderSettings {
 export const EPUB_DEFAULT_SETTINGS: EpubReaderSettings = {
   fontFamily: "publisher",
   customFontUrl: null,
+  styleMode: "smart",
+  latinFontFamily: "inherit",
+  headingFontFamily: "inherit",
+  codeFontFamily: "inherit",
+  latinFontUrl: null,
+  headingFontUrl: null,
+  codeFontUrl: null,
   fontSize: 16,
   fontWeight: 400,
   lineHeight: 1.6,
@@ -109,6 +126,7 @@ export interface EpubReaderEngine extends ReaderEngine {
   navigateToChapter(location: ReaderLocation): Promise<ReaderEngineResult>
   verifyChapterTarget(location: ReaderLocation): Promise<ReaderEngineResult>
   getSeekOrigin(): ReaderLocation | null
+  subscribeFootnote(listener: (origin: ReaderLocation) => void): () => void
   verticalScrollTarget(): HTMLElement | null
   seekVerticalOffset(top: number): void
   getVisibleTocId(): string | null

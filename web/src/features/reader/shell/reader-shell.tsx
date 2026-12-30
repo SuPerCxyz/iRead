@@ -150,7 +150,8 @@ import { readTools } from "@/features/offline/pack-store"
 import { offlineBookFetch } from "@/features/offline/pack"
 import type { OfflineBook } from "@/features/offline/pack-store"
 import { DOWNLOADED_BOOKS_PATH } from "@/features/offline/routes"
-import { customReaderFontId, useReaderFont } from "../reader-fonts"
+import { isRecord } from "@/lib/api"
+import { customReaderFontId, useReaderFont, useReflowFontValues } from "../reader-fonts"
 import { readSettingValue } from "./settings-model"
 
 interface ReaderShellProps {
@@ -552,21 +553,30 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     appearance.value.darkPreset,
   ])
 
-  const customFontsAvailable = !readOnlyTools && manifest?.format === "epub" &&
+  const reflow = !preview && manifest?.format === "epub" &&
     manifest.formatData.rendition.layout !== "pre-paginated"
-  const readerFontId = customFontsAvailable ? customReaderFontId(
-    settingsDraftValues["reflow.fontFamily"] ?? readSettingValue(settingsDraft.effectiveValues, "reflow", "fontFamily"),
+  const customFontsAvailable = reflow && !offline
+  const storedFonts = useReflowFontValues(bookId, readerProfile, settingsQuery.data, offlineBook)
+  const effective = useMemo(() => {
+    const values = settingsDraft.effectiveValues
+    if (!isRecord(storedFonts?.reflow)) return values
+    return { ...values, reflow: { ...(isRecord(values?.reflow) ? values.reflow : {}), ...storedFonts.reflow } }
+  }, [settingsDraft.effectiveValues, storedFonts])
+  const slot = (name: string) => reflow ? customReaderFontId(
+    settingsDraftValues["reflow." + name] ?? readSettingValue(effective, "reflow", name),
   ) : null
-  const { font: readerFont } = useReaderFont(readerFontId)
+  const bodyFont = useReaderFont(slot("fontFamily"), offlineBook)
+  const latinFont = useReaderFont(slot("latinFontFamily"), offlineBook)
+  const headingFont = useReaderFont(slot("headingFontFamily"), offlineBook)
+  const codeFont = useReaderFont(slot("codeFontFamily"), offlineBook)
+  const fontUnavailable = [bodyFont, latinFont, headingFont, codeFont].some(entry => entry.failed)
   const epubSettings = useMemo(
-    () =>
-      epubSettingsPatch(
-        settingsDraft.effectiveValues,
-        settingsDraftValues,
-        surfaceColors,
-        readerFont?.url ?? null,
-      ),
-    [settingsDraftValues, settingsDraft.effectiveValues, surfaceColors, readerFont],
+    () => epubSettingsPatch(effective, settingsDraftValues, surfaceColors, bodyFont.font?.url ?? null, {
+      latinFontUrl: latinFont.font?.url ?? null,
+      headingFontUrl: headingFont.font?.url ?? null,
+      codeFontUrl: codeFont.font?.url ?? null,
+    }),
+    [settingsDraftValues, effective, surfaceColors, bodyFont.font, latinFont.font, headingFont.font, codeFont.font],
   )
   const epubSettingsKey = JSON.stringify(epubSettings)
   const pdfSettings = useMemo(
@@ -1654,7 +1664,8 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     ? [...new Set([location.locatorPayload.page, ...engine.getVisiblePages()])] : comicPages
   const annotations = useReaderAnnotations(bookId, activeFileVersion, engine, !preview && engineReady,
     location, markPages, annotationId, offlineBook)
-  const selection = useReaderSelection(engine, !preview && !restartPending && engineReady && !modalOpen)
+  const selection = useReaderSelection(engine, !preview && !restartPending && engineReady && !modalOpen &&
+    !(isEpubReaderEngine(engine) && shell.panel === "settings"))
   const favorites = useChapterFavorites(bookId, activeFileVersion,
     !preview && engineReady && tocOpen && (manifest?.format === "epub" || manifest?.format === "pdf"),
     async (target, version) => {
@@ -2316,6 +2327,10 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
   const ratedBook = hasActivity(book) ? book : null
   const estimate = useReaderEstimate(bookId, ratedBook?.readingActivity?.totalSeconds, ratedBook?.progress?.progressPercent ?? null,
     isMobile && !preview && !offline && !ratedBook?.finished)
+  useEffect(() => {
+    if (!engineReady || !isEpubReaderEngine(engine)) return
+    return engine.subscribeFootnote(origin => setJumpOrigin({ engine, location: origin }))
+  }, [engineReady, engine])
   const returnTo = jumpOrigin && jumpOrigin.engine === engine ? async () => {
     const ok = await navigateTo(jumpOrigin.location)
     if (ok) setJumpOrigin(current => current === jumpOrigin ? null : current)
@@ -2331,7 +2346,8 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     (isEpubReaderEngine(engine) ? epubSettings.pagination === "scroll"
       : isPdfReaderEngine(engine) ? effectivePdfView?.layoutMode === "continuous"
       : isComicReaderEngine(engine) && mobileComicScroll)
-  const activeNotice = offline ? notice ?? progressSyncMessage : progressSyncMessage ?? notice
+  const activeNotice = (offline ? notice ?? progressSyncMessage : progressSyncMessage ?? notice) ??
+    (fontUnavailable && shell.toolbars === "visible" ? "部分自定义字体暂不可用，已使用备用字体。" : null)
   const restartBodyError = bookQuery.isError || manifestQuery.isError || manifest?.readingCapabilities.canRead === false ||
     engineError !== null || chapterFailure !== null || pdfOpenFailed
 

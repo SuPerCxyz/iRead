@@ -4,6 +4,7 @@ import {
   type EpubResourceClient,
   type EpubResourceEntry,
 } from "./resources"
+import { labelSemantics } from "./semantics"
 import { buildBaselineCss, PROSE_SPAN } from "./settings"
 
 const XHTML_NS = "http://www.w3.org/1999/xhtml"
@@ -603,7 +604,10 @@ export async function sanitizeChapter(
   await processStyleElements(doc, context, input.publisherCssMode)
   if (input.textOnly && input.capturePreviewImages) capturePreviewImages(doc, context)
   await sanitizeAttributes(doc, context, input.publisherCssMode)
-  if (!input.textOnly) prepareReadingStyles(doc)
+  if (!input.textOnly) {
+    prepareReadingStyles(doc)
+    labelSemantics(doc)
+  }
   insertCspMeta(doc)
   appendBaselineStyle(doc)
   const html = xml

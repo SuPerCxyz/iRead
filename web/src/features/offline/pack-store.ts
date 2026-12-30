@@ -1,5 +1,5 @@
 import type { BookDetail } from "@/features/library/types"
-import type { ReaderManifest, ReaderProgress } from "@/features/reader/types"
+import type { ReaderManifest, ReaderProgress, ReaderProfile } from "@/features/reader/types"
 
 import type { ToolSnapshot } from "./tool-edits"
 import { offlineGeneration } from "./generation"
@@ -8,7 +8,15 @@ import { checkDownloadBudget, downloadBudget } from "./budget"
 export type OfflineBookIdentity = Pick<BookDetail,
   "bookId" | "title" | "fileVersion" | "format" | "status" | "originalFileName" | "byteSize" | "readingCapabilities">
 
+export interface OfflineFonts {
+  profiles: Partial<Record<ReaderProfile, Record<string, string | boolean>>>
+  sizes: Record<string, number>
+}
+
+export type FontFiles = Map<string, { bytes: ArrayBuffer; type: string }>
+
 export interface OfflineBook {
+  fonts?: OfflineFonts
   id: string
   generation: string
   book: OfflineBookIdentity
@@ -148,7 +156,7 @@ export async function recoverOfflineDownloads() {
   await done
 }
 
-export async function publishOfflineBook(pack: OfflineBook, signal: AbortSignal, snapshot?: ToolSnapshot) {
+export async function publishOfflineBook(pack: OfflineBook, signal: AbortSignal, snapshot?: ToolSnapshot, fontFiles?: FontFiles) {
   const db = await database()
   const transaction = db.transaction([BOOKS, DATA, ATTEMPTS], "readwrite")
   const done = finished(transaction)
@@ -177,7 +185,11 @@ export async function publishOfflineBook(pack: OfflineBook, signal: AbortSignal,
       if (offlineGeneration() !== pack.generation) throw new Error("本机离线访问已撤销")
     }
     if (snapshot) data.put(snapshot, "tools:" + pack.id)
-    if (previous) data.delete("tools:" + previous.id)
+    if (fontFiles) writeFonts(data, pack.id, fontFiles)
+    if (previous) {
+      data.delete("tools:" + previous.id)
+      data.delete(fontKeys(previous.id))
+    }
     books.put(pack, key)
     attempts.delete(key)
     if (previous && previous.id !== pack.id) data.delete(resourcesOf(previous.id))
@@ -206,9 +218,10 @@ function measureResources(store: IDBObjectStore, range: IDBKeyRange) {
 async function resourceUsage(data: IDBObjectStore, book: OfflineBook) {
   const keys = resourcesOf(book.id)
   const hasAllResources = await request(data.count(keys)) === book.resourceCount
-  const bytes = hasAllResources && Number.isSafeInteger(book.bytes) && book.bytes >= 0
+  const hasAllFonts = !book.fonts || await request(data.count(fontKeys(book.id))) === Object.keys(book.fonts.sizes).length
+  const bytes = hasAllResources && hasAllFonts && Number.isSafeInteger(book.bytes) && book.bytes >= 0
     ? book.bytes
-    : await measureResources(data, keys)
+    : await measureResources(data, keys) + await measureResources(data, fontKeys(book.id))
   return { bytes, hasAllResources }
 }
 
@@ -283,6 +296,7 @@ export async function removeOfflineBook(bookId: string, generation: string, disc
       }
     } else if (offlineGeneration() === generation && pack.pendingEdits) throw new Error("请先同步本机书签与标注，再移除副本。")
     transaction.objectStore(DATA).delete("tools:" + pack.id)
+    transaction.objectStore(DATA).delete(fontKeys(pack.id))
     books.delete(bookId)
     transaction.objectStore(DATA).delete(resourcesOf(pack.id))
   }
@@ -351,4 +365,74 @@ export async function refreshPackProgress(bookId: string, progress: ReaderProgre
     books.put({ ...pack, progress: progress?.fileVersion === pack.book.fileVersion ? progress : null }, bookId)
   }
   await done
+}
+
+// 字体为可选资源。用独立键保存，字体缺失不会使正文分块计数失效。
+function fontKeys(id: string) {
+  return IDBKeyRange.bound("font:" + id + ":", "font:" + id + ":~")
+}
+
+function writeFonts(data: IDBObjectStore, id: string, files: FontFiles) {
+  for (const [font, file] of files) data.put(file, "font:" + id + ":" + font)
+}
+
+export function fontBytes(fonts?: OfflineFonts) {
+  return Object.values(fonts?.sizes ?? {}).reduce((sum, size) => sum + size, 0)
+}
+
+export async function readOfflineFont(pack: OfflineBook, id: string) {
+  if (offlineGeneration() !== pack.generation) return null
+  const db = await database()
+  const tx = db.transaction([BOOKS, DATA])
+  const [current, result] = await Promise.all([
+    request<OfflineBook | undefined>(tx.objectStore(BOOKS).get(pack.book.bookId)),
+    request<unknown>(tx.objectStore(DATA).get("font:" + pack.id + ":" + id)),
+  ])
+  if (offlineGeneration() !== pack.generation || current?.id !== pack.id || current.invalidated ||
+    !current.fonts?.sizes[id]) return null
+  return resourceBlob(result)
+}
+
+export async function removeOfflineFont(id: string) {
+  if (typeof indexedDB === "undefined") return
+  const db = await database()
+  const tx = db.transaction([BOOKS, DATA], "readwrite")
+  const done = finished(tx)
+  const books = tx.objectStore(BOOKS)
+  const packs = await request<OfflineBook[]>(books.getAll())
+  for (const pack of packs) {
+    const size = pack.fonts?.sizes[id]
+    if (!pack.fonts || !size) continue
+    delete pack.fonts.sizes[id]
+    pack.bytes -= size
+    tx.objectStore(DATA).delete("font:" + pack.id + ":" + id)
+    books.put(pack, pack.book.bookId)
+  }
+  await done
+  window.dispatchEvent(new Event(OFFLINE_CATALOG_CHANGED))
+}
+
+export async function replaceOfflineFonts(pack: OfflineBook, fonts: OfflineFonts, files: FontFiles, signal: AbortSignal) {
+  const db = await database()
+  const tx = db.transaction([BOOKS, DATA], "readwrite")
+  const done = finished(tx)
+  const books = tx.objectStore(BOOKS)
+  const data = tx.objectStore(DATA)
+  const current = await request<OfflineBook | undefined>(books.get(pack.book.bookId))
+  if (!current || current.id !== pack.id || current.invalidated || current.damaged ||
+    JSON.stringify(pack.fonts) !== JSON.stringify(current.fonts)) return
+  const bytes = current.bytes - fontBytes(current.fonts) + fontBytes(fonts)
+  const limit = downloadBudget()
+  if (limit && bytes > current.bytes) {
+    const others = (await request<OfflineBook[]>(books.getAll())).filter(item =>
+      item.generation === pack.generation && item.id !== pack.id)
+    const usage = await Promise.all(others.map(item => resourceUsage(data, item)))
+    checkDownloadBudget(limit, usage.reduce((sum, item) => sum + item.bytes, 0), bytes)
+  }
+  if (signal.aborted || offlineGeneration() !== pack.generation) return
+  data.delete(fontKeys(pack.id))
+  writeFonts(data, pack.id, files)
+  books.put({ ...current, fonts, bytes }, current.book.bookId)
+  await done
+  window.dispatchEvent(new Event(OFFLINE_CATALOG_CHANGED))
 }
