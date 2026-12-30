@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>导出至 iRead</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+  <h1>导出至 iRead</h1>
+  <p>仅处理当前页。请确认你有权保存内容，并在预览时检查是否包含个人信息。</p>
+  <div class="actions">
+    <button type="button" id="catalog">读取可见目录</button>
+    <button type="button" id="selection">读取当前选文</button>
+  </div>
+  <p role="status" id="status">导出正文前，请先在原站章节页选中文字。</p>
+  <form hidden>
+    <label>书名<input id="title" maxlength="256" required></label>
+    <label>作者（可选）<input id="author" maxlength="128"></label>
+    <label id="chapterLabel">章节名<input id="chapter" maxlength="256"></label>
+    <label>导出预览<textarea rows="6" readonly id="preview"></textarea></label>
+    <button type="submit">保存 JSON 文件</button>
+  </form>
+  <p>保存后，在 iRead 的「网络小说」中选择「导入文件」。</p>
+</body>
+</html>

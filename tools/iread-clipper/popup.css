@@ -1,0 +1,11 @@
+:root { color-scheme: light dark; font: 14px/1.55 system-ui, sans-serif; }
+body { margin: 16px; width: 320px; }
+h1 { font-size: 18px; margin: 0; }
+p { margin: 10px 0; text-wrap: pretty; }
+.actions { display: flex; gap: 10px; }
+button, input, textarea { width: 100%; box-sizing: border-box; border: 1px solid GrayText; border-radius: 8px; padding: 8px; font: inherit; }
+label:not([hidden]) { display: block; margin-bottom: 8px; }
+button { cursor: pointer; }
+button[type="submit"] { background: #245b58; color: white; }
+textarea { display: block; font-size: 13px; resize: vertical; }
+[role=status] { font-weight: 600; overflow-wrap: anywhere; }

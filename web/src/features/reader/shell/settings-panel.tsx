@@ -13,6 +13,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { useInstalledPwa } from "@/pwa/install-mode"
 import { ReaderSlider as Slider } from "./reader-slider"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -126,6 +127,7 @@ export function ReaderSettingsPanel({
   onPendingChange,
   autoSave,
 }: ReaderSettingsPanelProps) {
+  const installed = useInstalledPwa()
   const queryClient = useQueryClient()
   const fonts = useReaderFonts(customFontsAvailable)
   const settingGroups = useMemo(() => {
@@ -470,7 +472,12 @@ export function ReaderSettingsPanel({
     return (
       <Field className="iread-reader-settings__field" key={path} aria-describedby={widthLimitApplies ? `${id}-description` : undefined}>
         <div className="iread-reader-settings__field-head">
-          <FieldLabel htmlFor={id}>{field.label}</FieldLabel>
+          <FieldLabel htmlFor={id}>
+            <span>{field.label}</span>
+            {installed && field.control === "slider" && (
+              <span aria-hidden="true" className="iread-reader-settings__value">{formatSettingValue(displayField, value)}</span>
+            )}
+          </FieldLabel>
           <Badge
             variant={badgeVariantForSource(source)}
             data-source={source}
@@ -482,7 +489,7 @@ export function ReaderSettingsPanel({
         {field.control !== "switch" && (
           <div className="iread-reader-settings__control">
             {renderControl(group, displayField, value, unavailable || saving)}
-            {field.control === "slider" && (
+            {!installed && field.control === "slider" && (
               <span className="iread-reader-settings__value">
                 {formatSettingValue(displayField, value)}
               </span>

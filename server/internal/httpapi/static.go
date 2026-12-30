@@ -56,7 +56,7 @@ func isKnownClientPath(escaped string) bool {
 	}
 	escaped = strings.TrimRight(escaped, "/")
 	switch escaped {
-	case "", "/library", "/excerpts", "/settings", "/settings/metadata-sources":
+	case "", "/library", "/novels", "/excerpts", "/settings", "/settings/metadata-sources":
 		return true
 	}
 
@@ -67,6 +67,8 @@ func isKnownClientPath(escaped string) bool {
 	switch parts[1] {
 	case "books":
 		return len(parts) == 3 || (len(parts) == 4 && parts[3] == "preview")
+	case "novels":
+		return len(parts) == 3 || (len(parts) == 4 && parts[3] == "read")
 	case "read":
 		return len(parts) == 3
 	default:

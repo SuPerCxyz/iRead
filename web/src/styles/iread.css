@@ -1469,7 +1469,7 @@ body[data-scroll-locked="1"]:has([data-slot="select-content"]) {
 
   .iread-mobile-nav__list {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: calc(var(--spacing) * 1);
     margin: 0;
     padding: calc(var(--spacing) * 1);
@@ -7844,6 +7844,7 @@ html[data-installed-pwa] :is(
   .iread-cache-section__header {
     flex-direction: column;
   }
+  .iread-cache-section__header > div { flex: 0 1 auto; width: 100%; }
 
   .iread-cache-metrics,
   .iread-pwa-status__facts {
@@ -9731,3 +9732,344 @@ html:not(.dark)[data-palette="pearl"] body:has(.iread-reader-shell, .iread-docum
     height: auto;
   }
 }
+
+[data-installed-pwa] [data-reader-panel="settings"] [data-slot="field-label"] .iread-reader-settings__value {
+  min-width: 0;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+
+[data-installed-pwa] [data-reader-panel="settings"] .iread-reader-settings__control:has(> [data-slot="slider"]) {
+  padding-inline: 2px;
+}
+
+[data-installed-pwa] [data-reader-panel="settings"] .iread-reader-settings__control > [data-slot="slider"] {
+  margin-inline: 0;
+}
+
+/* 网络小说沿用书库卡片与阅读器独立的正文色。 */
+.iread-novel-shortcut,
+.iread-novel-row,
+.iread-novels summary,
+.iread-novel-sites label {
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.iread-novel-shortcut,
+.iread-novel-box,
+.iread-novel-layout > section {
+  border: 1px solid var(--border);
+  border-radius: var(--iread-panel-radius);
+  padding: var(--iread-panel-padding);
+  background: var(--card);
+  box-shadow: var(--shadow-xs);
+  min-width: 0;
+}
+.iread-novel-shortcut { padding-block: .75rem; font-size: .875rem; }
+.iread-novel-shortcut a:nth-child(3) { min-width: 4rem; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.iread-novel-shortcut a:last-child { display: flex; align-items: center; color: var(--muted-foreground); }
+.iread-novels { font-size: .9rem; overflow-wrap: anywhere; }
+.iread-novels :is(h1,h2,h3,p,ul) { margin: 0; }
+.iread-novels :is(h1,h2,h3,strong) { line-height: 1.45; font-weight: 600; }
+.iread-novels h1 { font-size: 1.625rem; }
+.iread-novels h2 { font-size: 1.025rem; }
+.iread-novels h3 { font-size: 1.175rem; }
+.iread-novels p, .iread-novel-row > span { color: var(--muted-foreground); font-size: .8125rem; line-height: 1.65; }
+.iread-novels [role="alert"] { color: var(--destructive); }
+.iread-novels svg, .iread-novel-shortcut svg { display: inline; width: 1rem; height: 1rem; }
+.iread-novels :is(summary,button), .iread-novel-reader button { cursor: pointer; }
+.iread-novels a:not([data-slot]):hover, .iread-novel-shortcut a:hover { text-decoration: underline; }
+.iread-novels :is(fieldset,form,.iread-page__content),
+.iread-novels .iread-novel-box:not(details),
+.iread-novel-sources, .iread-novel-directory, .iread-novel-drawer, .iread-novel-marks, .iread-novel-source,
+.iread-novel-layout, .iread-novel-overview, .iread-novel-books, .iread-novel-sites {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .875rem;
+  min-width: 0;
+  align-content: start;
+}
+.iread-novels .iread-page__content { gap: var(--iread-section-gap); }
+.iread-novel-layout, .iread-novel-overview { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); align-items: start; }
+.iread-novel-overview { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); }
+.iread-novel-sites { margin-block: 1rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); }
+.iread-novel-sites label { justify-content: space-between; }
+.iread-novel-source, .iread-novel-marks > section { border-top: 1px solid var(--border); padding-block-start: .875rem; gap: .625rem; }
+.iread-novel-row > :is(h2,strong) { margin-inline-end: auto; }
+.iread-novel-row > input { flex: 1 1 10rem; min-width: 0; }
+.iread-novels :is(textarea,select,input[type="search"]) {
+  max-width: 100%;
+  min-height: 2.4rem;
+  background: var(--background);
+  color: var(--foreground);
+  border: 1px solid var(--input);
+  border-radius: var(--radius-md);
+  padding: .5rem .625rem;
+}
+.iread-novels textarea { resize: vertical; width: 100%; }
+.iread-novels fieldset { min-inline-size: 0; }
+.iread-novel-directory h2 { scroll-margin-top: 5rem; }
+.iread-novel-directory ul { list-style: none; padding: 0; }
+.iread-novel-directory li + li { border-top: 1px solid var(--border); }
+.iread-novel-directory li > .iread-novel-row > button:first-child {
+  min-width: 0; min-height: 44px; flex: 1; text-align: start; padding: .5rem;
+  border-radius: var(--radius-md);
+}
+.iread-novel-directory li > .iread-novel-row > button:first-child:is(:hover,[aria-current]) {
+  color: var(--iread-active-text); background: var(--accent);
+}
+.iread-novel-drawer { overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
+.iread-novel-options label { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.iread-novel-options select { flex: 1; }
+.iread-novel-reader {
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  inset: 0;
+  height: 100dvh;
+  background: var(--iread-novel-bg, var(--background));
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.iread-novel-reader > :is(header,footer):not([hidden]), .iread-novel-message {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: .375rem;
+  padding: .5rem .75rem;
+  background: var(--card);
+  color: var(--card-foreground);
+  font-size: .875rem;
+}
+.iread-novel-reader > :is(header,footer) > :is(div,button:not([data-slot])) {
+  flex: 1; min-width: 0;
+}
+.iread-novel-reader > header :is(strong,small), .iread-novel-reader > footer > button:not([data-slot]) {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.iread-novel-reader > header small { color: var(--muted-foreground); }
+.iread-novel-message { flex-wrap: wrap; overflow-wrap: anywhere; max-height: 36dvh; overflow-y: auto; }
+.iread-novel-reader[data-mobile="true"] > :is(header,footer), .iread-novel-selection {
+  position: fixed; z-index: 3;
+  left: calc(8px + env(safe-area-inset-left)); right: calc(8px + env(safe-area-inset-right));
+  border-radius: var(--iread-panel-radius); box-shadow: var(--shadow-md); border: 1px solid var(--border);
+  padding: 6px;
+}
+.iread-novel-reader[data-mobile="true"] > header { top: calc(8px + env(safe-area-inset-top)); }
+.iread-novel-reader[data-mobile="true"] > footer { bottom: calc(8px + env(safe-area-inset-bottom)); }
+.iread-novel-reader[data-mobile="true"] > :is(.iread-novel-message,[role]) {
+  z-index: 4; position: absolute; inset-inline: 8px; top: calc(72px + env(safe-area-inset-top)); background: var(--card);
+}
+.iread-novel-selection { top: calc(76px + env(safe-area-inset-top)); margin-inline: auto; width: max-content; }
+.iread-novel-reader__body {
+  flex: 1;
+  position: relative;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  color: var(--iread-novel-fg, var(--foreground));
+  font-size: var(--novel-size, 16px);
+  font-weight: var(--novel-weight, 400);
+  line-height: var(--novel-leading, 1.6);
+  overflow-wrap: anywhere;
+  padding-inline: min(var(--novel-x, 6vw), max(0px, (100vw - 240px) / 2));
+  padding-block: var(--novel-y, 4dvh);
+}
+.iread-novel-reader__body > div { margin-inline: auto; max-width: var(--novel-width, 74ch); padding-block-end: 70px; }
+.iread-novel-reader__body h1 { font-size: 1.55em; font-weight: 650; margin-block: 1em; }
+.iread-novel-reader__body p { margin: 0 0 var(--novel-space, 0); text-indent: var(--novel-indent, 0); white-space: pre-wrap; }
+.iread-novel-reader__body[data-align="justify"] p { text-align: justify; }
+.iread-novel-reader__body[data-font="serif"] { font-family: ui-serif, "Songti SC", serif; }
+.iread-novel-reader__body[data-font="chinese-system"] { font-family: "PingFang SC","Microsoft YaHei", sans-serif; }
+.iread-novel-reader__body mark { background: #ffea9b; color: #252525; }
+.iread-novel-reader__body mark[data-color="pink"] { background: #ffc5d2; }
+.iread-novel-reader__body mark[data-color="green"] { background: #b6e8cc; }
+.iread-novel-reader__body mark[data-color="blue"] { background: #bddcff; }
+.iread-novel-reader[data-theme="rice"] { --iread-novel-bg: var(--reader-rice-background); --iread-novel-fg: var(--reader-rice-text); }
+.iread-novel-reader[data-theme="sage"] { --iread-novel-bg: var(--reader-sage-background); --iread-novel-fg: var(--reader-sage-text); }
+.iread-novel-reader[data-theme="ink"] { --iread-novel-bg: var(--reader-ink-background); --iread-novel-fg: var(--reader-ink-text); }
+.iread-novel-reader[data-theme="white"] { --iread-novel-bg: white; --iread-novel-fg: #222; }
+.iread-novel-reader[data-theme="gray"] { --iread-novel-bg: #333; --iread-novel-fg: #eee; }
+.iread-novel-reader[data-theme="paper"] { --iread-novel-bg: #f5efdb; --iread-novel-fg: #322c25; }
+.iread-novel-reader[data-theme="midnight"] { --iread-novel-bg: #14202e; --iread-novel-fg: #dce3ed; }
+@media (width < 900px) {
+  .iread-novel-layout, .iread-novel-overview { grid-template-columns: minmax(0, 1fr); }
+  .iread-novels :is(input,textarea,select) { font-size: 1rem; }
+}
+
+/* 正文排版仅接受阅读设置模型定义的离散档位。 */
+.iread-novel-reader__body[data-size="12"] { --novel-size: 12px; }
+.iread-novel-reader__body[data-size="13"] { --novel-size: 13px; }
+.iread-novel-reader__body[data-size="14"] { --novel-size: 14px; }
+.iread-novel-reader__body[data-size="15"] { --novel-size: 15px; }
+.iread-novel-reader__body[data-size="16"] { --novel-size: 16px; }
+.iread-novel-reader__body[data-size="17"] { --novel-size: 17px; }
+.iread-novel-reader__body[data-size="18"] { --novel-size: 18px; }
+.iread-novel-reader__body[data-size="19"] { --novel-size: 19px; }
+.iread-novel-reader__body[data-size="20"] { --novel-size: 20px; }
+.iread-novel-reader__body[data-size="21"] { --novel-size: 21px; }
+.iread-novel-reader__body[data-size="22"] { --novel-size: 22px; }
+.iread-novel-reader__body[data-size="23"] { --novel-size: 23px; }
+.iread-novel-reader__body[data-size="24"] { --novel-size: 24px; }
+.iread-novel-reader__body[data-size="25"] { --novel-size: 25px; }
+.iread-novel-reader__body[data-size="26"] { --novel-size: 26px; }
+.iread-novel-reader__body[data-size="27"] { --novel-size: 27px; }
+.iread-novel-reader__body[data-size="28"] { --novel-size: 28px; }
+.iread-novel-reader__body[data-size="29"] { --novel-size: 29px; }
+.iread-novel-reader__body[data-size="30"] { --novel-size: 30px; }
+.iread-novel-reader__body[data-size="31"] { --novel-size: 31px; }
+.iread-novel-reader__body[data-size="32"] { --novel-size: 32px; }
+.iread-novel-reader__body[data-size="33"] { --novel-size: 33px; }
+.iread-novel-reader__body[data-size="34"] { --novel-size: 34px; }
+.iread-novel-reader__body[data-size="35"] { --novel-size: 35px; }
+.iread-novel-reader__body[data-size="36"] { --novel-size: 36px; }
+.iread-novel-reader__body[data-size="37"] { --novel-size: 37px; }
+.iread-novel-reader__body[data-size="38"] { --novel-size: 38px; }
+.iread-novel-reader__body[data-size="39"] { --novel-size: 39px; }
+.iread-novel-reader__body[data-size="40"] { --novel-size: 40px; }
+.iread-novel-reader__body[data-size="41"] { --novel-size: 41px; }
+.iread-novel-reader__body[data-size="42"] { --novel-size: 42px; }
+.iread-novel-reader__body[data-size="43"] { --novel-size: 43px; }
+.iread-novel-reader__body[data-size="44"] { --novel-size: 44px; }
+.iread-novel-reader__body[data-size="45"] { --novel-size: 45px; }
+.iread-novel-reader__body[data-size="46"] { --novel-size: 46px; }
+.iread-novel-reader__body[data-size="47"] { --novel-size: 47px; }
+.iread-novel-reader__body[data-size="48"] { --novel-size: 48px; }
+.iread-novel-reader__body[data-weight="100"] { --novel-weight: 100; }
+.iread-novel-reader__body[data-weight="200"] { --novel-weight: 200; }
+.iread-novel-reader__body[data-weight="300"] { --novel-weight: 300; }
+.iread-novel-reader__body[data-weight="400"] { --novel-weight: 400; }
+.iread-novel-reader__body[data-weight="500"] { --novel-weight: 500; }
+.iread-novel-reader__body[data-weight="600"] { --novel-weight: 600; }
+.iread-novel-reader__body[data-weight="700"] { --novel-weight: 700; }
+.iread-novel-reader__body[data-weight="800"] { --novel-weight: 800; }
+.iread-novel-reader__body[data-weight="900"] { --novel-weight: 900; }
+.iread-novel-reader__body[data-line-height="1.2"] { --novel-leading: 1.2; }
+.iread-novel-reader__body[data-line-height="1.25"] { --novel-leading: 1.25; }
+.iread-novel-reader__body[data-line-height="1.3"] { --novel-leading: 1.3; }
+.iread-novel-reader__body[data-line-height="1.35"] { --novel-leading: 1.35; }
+.iread-novel-reader__body[data-line-height="1.4"] { --novel-leading: 1.4; }
+.iread-novel-reader__body[data-line-height="1.45"] { --novel-leading: 1.45; }
+.iread-novel-reader__body[data-line-height="1.5"] { --novel-leading: 1.5; }
+.iread-novel-reader__body[data-line-height="1.55"] { --novel-leading: 1.55; }
+.iread-novel-reader__body[data-line-height="1.6"] { --novel-leading: 1.6; }
+.iread-novel-reader__body[data-line-height="1.65"] { --novel-leading: 1.65; }
+.iread-novel-reader__body[data-line-height="1.7"] { --novel-leading: 1.7; }
+.iread-novel-reader__body[data-line-height="1.75"] { --novel-leading: 1.75; }
+.iread-novel-reader__body[data-line-height="1.8"] { --novel-leading: 1.8; }
+.iread-novel-reader__body[data-line-height="1.85"] { --novel-leading: 1.85; }
+.iread-novel-reader__body[data-line-height="1.9"] { --novel-leading: 1.9; }
+.iread-novel-reader__body[data-line-height="1.95"] { --novel-leading: 1.95; }
+.iread-novel-reader__body[data-line-height="2"] { --novel-leading: 2; }
+.iread-novel-reader__body[data-line-height="2.05"] { --novel-leading: 2.05; }
+.iread-novel-reader__body[data-line-height="2.1"] { --novel-leading: 2.1; }
+.iread-novel-reader__body[data-line-height="2.15"] { --novel-leading: 2.15; }
+.iread-novel-reader__body[data-line-height="2.2"] { --novel-leading: 2.2; }
+.iread-novel-reader__body[data-line-height="2.25"] { --novel-leading: 2.25; }
+.iread-novel-reader__body[data-line-height="2.3"] { --novel-leading: 2.3; }
+.iread-novel-reader__body[data-line-height="2.35"] { --novel-leading: 2.35; }
+.iread-novel-reader__body[data-line-height="2.4"] { --novel-leading: 2.4; }
+.iread-novel-reader__body[data-indent="0"] { --novel-indent: 0em; }
+.iread-novel-reader__body[data-indent="0.1"] { --novel-indent: 0.1em; }
+.iread-novel-reader__body[data-indent="0.2"] { --novel-indent: 0.2em; }
+.iread-novel-reader__body[data-indent="0.3"] { --novel-indent: 0.3em; }
+.iread-novel-reader__body[data-indent="0.4"] { --novel-indent: 0.4em; }
+.iread-novel-reader__body[data-indent="0.5"] { --novel-indent: 0.5em; }
+.iread-novel-reader__body[data-indent="0.6"] { --novel-indent: 0.6em; }
+.iread-novel-reader__body[data-indent="0.7"] { --novel-indent: 0.7em; }
+.iread-novel-reader__body[data-indent="0.8"] { --novel-indent: 0.8em; }
+.iread-novel-reader__body[data-indent="0.9"] { --novel-indent: 0.9em; }
+.iread-novel-reader__body[data-indent="1"] { --novel-indent: 1em; }
+.iread-novel-reader__body[data-indent="1.1"] { --novel-indent: 1.1em; }
+.iread-novel-reader__body[data-indent="1.2"] { --novel-indent: 1.2em; }
+.iread-novel-reader__body[data-indent="1.3"] { --novel-indent: 1.3em; }
+.iread-novel-reader__body[data-indent="1.4"] { --novel-indent: 1.4em; }
+.iread-novel-reader__body[data-indent="1.5"] { --novel-indent: 1.5em; }
+.iread-novel-reader__body[data-indent="1.6"] { --novel-indent: 1.6em; }
+.iread-novel-reader__body[data-indent="1.7"] { --novel-indent: 1.7em; }
+.iread-novel-reader__body[data-indent="1.8"] { --novel-indent: 1.8em; }
+.iread-novel-reader__body[data-indent="1.9"] { --novel-indent: 1.9em; }
+.iread-novel-reader__body[data-indent="2"] { --novel-indent: 2em; }
+.iread-novel-reader__body[data-space="0"] { --novel-space: 0em; }
+.iread-novel-reader__body[data-space="0.1"] { --novel-space: 0.1em; }
+.iread-novel-reader__body[data-space="0.2"] { --novel-space: 0.2em; }
+.iread-novel-reader__body[data-space="0.3"] { --novel-space: 0.3em; }
+.iread-novel-reader__body[data-space="0.4"] { --novel-space: 0.4em; }
+.iread-novel-reader__body[data-space="0.5"] { --novel-space: 0.5em; }
+.iread-novel-reader__body[data-space="0.6"] { --novel-space: 0.6em; }
+.iread-novel-reader__body[data-space="0.7"] { --novel-space: 0.7em; }
+.iread-novel-reader__body[data-space="0.8"] { --novel-space: 0.8em; }
+.iread-novel-reader__body[data-space="0.9"] { --novel-space: 0.9em; }
+.iread-novel-reader__body[data-space="1"] { --novel-space: 1em; }
+.iread-novel-reader__body[data-space="1.1"] { --novel-space: 1.1em; }
+.iread-novel-reader__body[data-space="1.2"] { --novel-space: 1.2em; }
+.iread-novel-reader__body[data-space="1.3"] { --novel-space: 1.3em; }
+.iread-novel-reader__body[data-space="1.4"] { --novel-space: 1.4em; }
+.iread-novel-reader__body[data-space="1.5"] { --novel-space: 1.5em; }
+.iread-novel-reader__body[data-space="1.6"] { --novel-space: 1.6em; }
+.iread-novel-reader__body[data-space="1.7"] { --novel-space: 1.7em; }
+.iread-novel-reader__body[data-space="1.8"] { --novel-space: 1.8em; }
+.iread-novel-reader__body[data-space="1.9"] { --novel-space: 1.9em; }
+.iread-novel-reader__body[data-space="2"] { --novel-space: 2em; }
+.iread-novel-reader__body[data-space="2.1"] { --novel-space: 2.1em; }
+.iread-novel-reader__body[data-space="2.2"] { --novel-space: 2.2em; }
+.iread-novel-reader__body[data-space="2.3"] { --novel-space: 2.3em; }
+.iread-novel-reader__body[data-space="2.4"] { --novel-space: 2.4em; }
+.iread-novel-reader__body[data-space="2.5"] { --novel-space: 2.5em; }
+.iread-novel-reader__body[data-space="2.6"] { --novel-space: 2.6em; }
+.iread-novel-reader__body[data-space="2.7"] { --novel-space: 2.7em; }
+.iread-novel-reader__body[data-space="2.8"] { --novel-space: 2.8em; }
+.iread-novel-reader__body[data-space="2.9"] { --novel-space: 2.9em; }
+.iread-novel-reader__body[data-space="3"] { --novel-space: 3em; }
+.iread-novel-reader__body[data-x="0"] { --novel-x: 0vw; }
+.iread-novel-reader__body[data-x="1"] { --novel-x: 1vw; }
+.iread-novel-reader__body[data-x="2"] { --novel-x: 2vw; }
+.iread-novel-reader__body[data-x="3"] { --novel-x: 3vw; }
+.iread-novel-reader__body[data-x="4"] { --novel-x: 4vw; }
+.iread-novel-reader__body[data-x="5"] { --novel-x: 5vw; }
+.iread-novel-reader__body[data-x="6"] { --novel-x: 6vw; }
+.iread-novel-reader__body[data-x="7"] { --novel-x: 7vw; }
+.iread-novel-reader__body[data-x="8"] { --novel-x: 8vw; }
+.iread-novel-reader__body[data-x="9"] { --novel-x: 9vw; }
+.iread-novel-reader__body[data-x="10"] { --novel-x: 10vw; }
+.iread-novel-reader__body[data-x="11"] { --novel-x: 11vw; }
+.iread-novel-reader__body[data-x="12"] { --novel-x: 12vw; }
+.iread-novel-reader__body[data-y="0"] { --novel-y: 0dvh; }
+.iread-novel-reader__body[data-y="1"] { --novel-y: 1dvh; }
+.iread-novel-reader__body[data-y="2"] { --novel-y: 2dvh; }
+.iread-novel-reader__body[data-y="3"] { --novel-y: 3dvh; }
+.iread-novel-reader__body[data-y="4"] { --novel-y: 4dvh; }
+.iread-novel-reader__body[data-y="5"] { --novel-y: 5dvh; }
+.iread-novel-reader__body[data-y="6"] { --novel-y: 6dvh; }
+.iread-novel-reader__body[data-y="7"] { --novel-y: 7dvh; }
+.iread-novel-reader__body[data-y="8"] { --novel-y: 8dvh; }
+.iread-novel-reader__body[data-y="9"] { --novel-y: 9dvh; }
+.iread-novel-reader__body[data-y="10"] { --novel-y: 10dvh; }
+.iread-novel-reader__body[data-y="11"] { --novel-y: 11dvh; }
+.iread-novel-reader__body[data-y="12"] { --novel-y: 12dvh; }
+.iread-novel-reader__body[data-width="40"] { --novel-width: 40ch; }
+.iread-novel-reader__body[data-width="50"] { --novel-width: 50ch; }
+.iread-novel-reader__body[data-width="60"] { --novel-width: 60ch; }
+.iread-novel-reader__body[data-width="70"] { --novel-width: 70ch; }
+.iread-novel-reader__body[data-width="80"] { --novel-width: 80ch; }
+.iread-novel-reader__body[data-width="90"] { --novel-width: 90ch; }
+.iread-novel-reader__body[data-width="100"] { --novel-width: 100ch; }
+
+.iread-novels form[hidden] { display: none; }
+.iread-novel-provider > strong { line-height: 1.7; font-weight: 500; }
+.iread-novel-provider summary { color: var(--iread-active-text); font-weight: 600; }
+.iread-novel-books { grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr)); }
+.iread-novels .iread-novel-books article { gap: .625rem; }
+.iread-novel-books article > div:first-child { justify-content: space-between; }
+.iread-novel-books article > a:last-child { font-size: .8125rem; color: var(--muted-foreground); }
+.iread-novels > .iread-page__content > .iread-novel-row input { max-width: 24rem; }
+.iread-novel-reader[data-mobile="true"] .iread-novel-reader__body h1 { margin-block-start: max(1em, 68px - var(--novel-y, 4dvh)); }
+.iread-novel-reader[data-mobile="true"] :is(header,footer) button { padding-inline: .5rem; }
+[data-installed-pwa] .iread-novel-reader[data-mobile="true"] > :is(header,footer) {
+  left: calc(6px + env(safe-area-inset-left));
+  right: calc(6px + env(safe-area-inset-right));
+}
+[data-installed-pwa] .iread-novel-reader[data-mobile="true"] > header { top: calc(6px + env(safe-area-inset-top)); }
+[data-installed-pwa] .iread-novel-reader[data-mobile="true"] > footer { bottom: calc(6px + env(safe-area-inset-bottom)); }

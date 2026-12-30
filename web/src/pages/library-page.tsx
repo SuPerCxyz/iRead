@@ -23,6 +23,7 @@ import { BookCard } from "@/features/library/components/book-card"
 import { BookGridSkeleton } from "@/features/library/components/book-grid-skeleton"
 import { BookListItem } from "@/features/library/components/book-list-item"
 import { LibraryResults } from "@/features/library/components/library-results"
+import { NovelShortcut } from "@/features/novels/shortcut"
 import { LibraryToolbar } from "@/features/library/components/library-toolbar"
 import { QueryError } from "@/features/library/components/query-error"
 import { BOOK_FORMAT_NAMES } from "@/features/library/formats"
@@ -308,6 +309,7 @@ export function LibraryPage() {
             onSelectShelf={selectShelf} />
         </> : toolbar}
 
+        {!selecting && !chips.length && <NovelShortcut />}
         {(!showEmptyLibrary || selecting) && <div className="iread-library-scope">
           {chips.map(({ key, label }) => <Button key={key} variant="secondary" size="sm"
             aria-label={"移除条件 " + label} disabled={selection.locked}

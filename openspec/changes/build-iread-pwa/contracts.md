@@ -615,3 +615,18 @@ SW 预缓存仅包含版本化 Shell 静态资产、本地安装图标及阅读�
 - POST /books/batch 可附 series 指定原系列名。存在不在该系列或已回收的卷返回 409 series_conflict，不写任何条目。updated 仍表示去重后处理量。
 - GET /books/{bookId}/annotations 保留 before，新增互斥的 page（从 1 起）、spineIndex（从 0 起）、id。PDF 任一矩形命中即返回；无匹配时 items 为空。标注和 reading-entries 中的 selection 增加 color（yellow 默认、green、blue、pink）。GET /reading-entries 的 color 仅命中该色高亮。type=highlight|note|saved|chapter 分别筛选高亮、笔记、收藏或章节。保留 view=all 以包含纯高亮。首页 counts:{highlighted,notes,saved} 统计当前全部筛选条件匹配的所有条目，可重叠，books 继续提供该视图和书籍标签下的可选书名。PUT 标注支持 field=highlighted 且 value=true 时提供 color；按编号可仅提交 color。expected、desired 可选颜色，旧客户端省略时不比较或覆盖颜色。漫画使用 comic-page，rects 为空，quote 由服务器固定为“第 X 页”，支持 note 和 saved。
 - POST /metadata-providers/{id}/test 请求体为 {}，仅测试已启用的自定义来源。成功返回 {ok:true,elapsedMs,matches}，空结果也可成功，不返回候选、认证资料或内部错误。备份接口保持现有语义。
+
+## 网络小说
+
+所有路径均在 `/api/v1/novels` 下，沿用既有认证、CSRF、data/error 信封。站点标识为 ixdzs8、69shuba、piaotia、qidian、fanqie、qimao、zongheng。资源 ID 为不透明字符串，时间为 UTC RFC3339，修订号为整数。未保存修订号为 0。
+- GET 根路径列出 items 和 sites。POST /preview 预览，POST 根路径确认入库。提交 url，可指定 novelId 加源，manual 可提供 schemaVersion=1、url、title、author、summary、partial、chapters，章节包含 title、url 和可选 text、locked。PUT /sites/{site} 设置 enabled。
+- GET /{id} 返回作品，DELETE 移除。GET /{id}/sources/{sourceId}/chapters 返回 items。POST /{id}/refresh 提交 sourceId。DELETE /{id}/sources/{sourceId} 不允许移除当前源。GET /{id}/chapters/{chapterId} 仅读本地；POST 传空对象按需抓取，传 text 保存可见纯文本。DELETE /{id}/cache 清理联网正文。
+- PUT /{id}/progress 提交 sourceId、chapterId、offset（0 至 1）、anchor、baseRevision，冲突 409 progress_conflict。GET/PUT /{id}/preferences 读写 value 和修订号。GET/PUT /{id}/annotations 列出或保存书签、笔记和划线。DELETE /{id}/annotations/{markId}?baseRevision=n 删除。偏好和标注写入均比较 baseRevision。
+
+### 网络小说数据与限制
+
+- 作品为 `{id,title,author,summary,sourceId,sources,progress,updatedAt}`。来源为 `{id,site,url,title,author,count,partial,manual,checkedAt,lastError,latestTitle}`。站点为 `{id,name,enabled}`。启停仅控制网络访问。
+- 预览返回 `{site,url,title,author,summary,partial,chapters,chapterUrl}`。目录序号 index 从 0 开始，已入库项为 `{id,title,url,index,locked,cached}`。正文响应增加 text、hash。预览不回传正文，无章可预览但不可入库。每本最多 32 个来源，每个目录最多 20,000 项，每次导入最多 16 MiB。按来源 URL 去重，手动加入同一作品的同一来源时可补章，空白正文不覆盖原文。
+- 进度响应为 `{sourceId,chapterId,offset,anchor,revision,updatedAt}`，锚点最多 512 个字符。切源时目标章须属于目标源且已存正文。旧版本重复提交相同位置幂等成功。偏好为 `{revision,value}`，value 可含 autoUpdate、conversion（original、cn、t）、reflow 与 replacements。reflow 沿用阅读器可重排字段校验。替换规则最多 6,000 字、32 行非空规则，每侧最多 120 字。
+- 标注为 `{id,chapterId,sourceId,kind,offset,quote,note,color,revision,updatedAt}`。写入时省略 sourceId、updatedAt，将 revision 改为 baseRevision。新建省略 id，修订为 0。kind 可为 bookmark、note 或 highlight，颜色可为 yellow、green、blue 或 pink。笔记和引文分别最多 8,192 字。进度、偏好和标注版本不一致分别返回 409 progress_conflict、preferences_conflict 或 annotation_conflict，details.current 提供当前值。
+- 仅使用本地内容、站点停用、原站需要验证或权限受限分别返回 403 novel_offline、novel_disabled、novel_verification 或 novel_restricted。404 novel_uncached 表示本机服务尚无正文。422 novel_manual 需人工补录，novel_encoding 表示字形异常，novel_incomplete 表示材料不足或超限。429 novel_busy 表示请求达到上限，502 novel_unavailable 表示响应异常。

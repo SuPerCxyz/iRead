@@ -35,7 +35,7 @@ export function ContentPrivacy({ bookId }: { bookId?: string }) {
     <h3 className="iread-settings-section__title">{bookId ? "书籍隐私" : "内容服务联网权限"}</h3>
     <p className="iread-settings-note">{bookId
       ? "设为私密后，将阻止本书后续的在线书目、封面查询、翻译、思源发送及 OPDS 和 Kobo 取书。此前已发送的信息无法收回。"
-      : "离线模式会阻止所有书籍访问第三方书目、封面、翻译、设备取书和思源服务，不影响登录或本地阅读。"}</p>
+      : "离线模式会阻止所有书籍访问第三方书目、封面、翻译、网络小说、设备取书和思源服务，不影响登录或本地阅读。"}</p>
     {setting.isError ? <QueryError title="无法读取联网权限" error={setting.error} onRetry={() => void setting.refetch()} /> : null}
     {setting.isPending ? <p role="status">正在读取权限…</p> : null}
     {setting.isSuccess ? <div className="iread-offline-actions">

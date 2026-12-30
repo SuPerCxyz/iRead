@@ -12,7 +12,7 @@ import (
 
 func TestKnownClientRoutesServeIndex(t *testing.T) {
 	env := newTestEnv(t)
-	routes := []string{"/", "/library", "/library?scope=reading", "/settings", "/settings?group=cache",
+	routes := []string{"/", "/library", "/library?scope=reading", "/novels", "/novels/abc", "/novels/abc/read?chapter=3", "/settings", "/settings?group=cache",
 		"/books/Book-ABC", "/books/Book-ABC/preview", "/books/Book%20ABC/preview?title=old%20book", "/read/Book-ABC/",
 		"/excerpts", "/excerpts/", "/excerpts?book=book-1",
 		"/settings/metadata-sources", "/settings/metadata-sources/", "/settings/metadata-sources?from=library"}
@@ -40,7 +40,7 @@ func TestKnownClientRoutesServeIndex(t *testing.T) {
 func TestUnknownClientPathServesIndexWith404(t *testing.T) {
 	env := newTestEnv(t)
 	for _, route := range []string{
-		"/nope", "/deep/unknown/path", "/books/a/b", "/excerpts/unknown", "/settings/metadata-sources/unknown",
+		"/nope", "/deep/unknown/path", "/novels/abc/other", "/novels/%2f/read", "/novels/abc/%72ead", "/books/a/b", "/excerpts/unknown", "/settings/metadata-sources/unknown",
 		"/Library?scope=reading", "/Excerpts", "/Settings", "/settings/Metadata-Sources", "/Settings/metadata-sources",
 		"/Books/Book-ABC", "/books/Book-ABC/Preview", "/Read/Book-ABC",
 		"/%6cibrary", "/libr%61ry", "/books/Book/%70review", "/books/%2e%2e/library",

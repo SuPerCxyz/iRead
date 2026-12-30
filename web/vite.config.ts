@@ -31,13 +31,20 @@ export default defineConfig({
     react(),
     tailwindcss(),
     {
-      name: "iread-foliate-license",
+      name: "iread-reader-licenses",
       apply: "build",
       generateBundle() {
         this.emitFile({
           type: "asset",
           fileName: "licenses/foliate-js.txt",
           source: readFileSync(new URL("./src/vendor/foliate-js/LICENSE", import.meta.url)),
+        })
+        this.emitFile({
+          type: "asset",
+          fileName: "licenses/opencc-js.txt",
+          source: ["LICENSE", "THIRD_PARTY_LICENSES.md"]
+            .map(name => readFileSync(new URL("./node_modules/opencc-js/" + name, import.meta.url), "utf8"))
+            .join("\n"),
         })
       },
     },

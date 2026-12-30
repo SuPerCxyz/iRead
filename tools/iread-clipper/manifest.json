@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "iRead 可见内容导出",
+  "description": "仅在你点击后导出当前作品页的可见目录或选中的章节正文，供手工导入 iRead。",
+  "version": "1.0.0",
+  "permissions": ["activeTab", "scripting"],
+  "action": { "default_popup": "popup.html", "default_title": "导出至 iRead" },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'"
+  }
+}

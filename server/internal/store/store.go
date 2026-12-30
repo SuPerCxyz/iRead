@@ -162,6 +162,7 @@ func (s *Store) Ping(ctx context.Context) error {
 
 // requiredTables 是当前 schema 版本必须可读的表；仅使用编译期常量拼接查询。
 var requiredTables = []string{
+	"novel_sites", "novels", "novel_sources", "novel_chapters", "novel_text", "novel_marks",
 	"schema_migrations",
 	"app_settings",
 	"users",

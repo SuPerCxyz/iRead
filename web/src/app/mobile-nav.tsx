@@ -24,7 +24,7 @@ export function MobileNav() {
                   aria-current={isActive ? "page" : undefined}
                 >
                   <item.icon aria-hidden="true" />
-                  <span>{item.title}</span>
+                  <span>{item.url === "/novels" ? "小说" : item.title}</span>
                 </Link>
               </SidebarMenuButton>
             </li>
