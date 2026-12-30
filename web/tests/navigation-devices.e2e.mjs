@@ -14,6 +14,48 @@ const sidebar = '[data-slot="sidebar-container"]'
 const trigger = '[data-slot="sidebar-trigger"], .iread-sidebar-trigger'
 const menu = page => page.getByRole("dialog", { name: "主要导航" })
 const screen = (width, height) => ({ width, height })
+const shots = process.env.IREAD_PANEL_SHOTS
+
+async function heading(page, title, isBottom = true, selector = '[data-slot="breadcrumb-page"]') {
+  const current = page.locator(selector).filter({ hasText: title })
+  await current.waitFor()
+  const data = await current.evaluate(async el => {
+    await document.fonts.ready
+    const bar = el.closest(".iread-topbar")
+    const style = getComputedStyle(el)
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    const text = range.getBoundingClientRect()
+    const end = bar?.querySelector(".iread-topbar__end").getBoundingClientRect()
+    return {
+      width: innerWidth, title: el.textContent, size: parseFloat(style.fontSize), weight: Number(style.fontWeight),
+      left: text.left, height: bar?.clientHeight,
+      fits: text.right <= (end?.left ?? innerWidth) + 1 && el.scrollWidth <= el.clientWidth + 1 &&
+        document.documentElement.scrollWidth <= innerWidth + 1,
+    }
+  })
+  const reason = JSON.stringify(data)
+  assert.equal(data.title, title)
+  assert.ok(data.fits, reason)
+  assert.equal(data.size, isBottom ? 20 : 14, reason)
+  assert.equal(data.weight, isBottom ? 650 : 600, reason)
+  if (data.height != null) assert.equal(data.height, 64, reason)
+  if (isBottom && (data.width < 768 || title === "首页" || !data.height) && title !== "书籍") {
+    assert.equal(data.left, 16, reason)
+  }
+}
+
+async function actions(page) {
+  await page.locator(".iread-topbar__upload").click()
+  const upload = page.getByRole("dialog", { name: "上传图书" })
+  await upload.waitFor()
+  await page.keyboard.press("Escape")
+  await upload.waitFor({ state: "hidden" })
+  await page.locator(".iread-account-trigger").click()
+  await page.getByRole("menuitem", { name: "账号设置" }).waitFor()
+  await page.keyboard.press("Escape")
+  await page.getByRole("menu").waitFor({ state: "hidden" })
+}
 
 async function bottomOnly(page, size) {
   await page.setViewportSize(size)
@@ -47,11 +89,68 @@ async function onlyReader(page, id) {
   assert.equal(await page.locator([sidebar, trigger, bottom, ".iread-topbar"].join(",")).count(), 0)
 }
 
-async function mobile(page, sizes, id) {
+async function pages(page, sizes, id, capture) {
+  await page.goto("/")
+  await page.locator(".iread-home-widget").first().waitFor()
+  for (const size of sizes) {
+    await page.setViewportSize(size)
+    await heading(page, "首页")
+    if (capture && size.width === 390) await page.screenshot({ path: shots + "/home.png", animations: "disabled" })
+  }
+  await page.setViewportSize(sizes[0])
+  await actions(page)
+  await page.locator(".iread-topbar__search").click()
+  await page.waitForURL("**/library")
+  await page.locator("[data-book-card]").first().waitFor()
+  const search = page.getByRole("searchbox", { name: "搜索图书" })
+  await search.waitFor()
+  await search.press("Escape")
+  await search.waitFor({ state: "hidden" })
+  await heading(page, "书库")
+  if (capture) await page.screenshot({ path: shots + "/library.png", animations: "disabled" })
+  await actions(page)
+  await page.goto("/books/" + id)
+  await heading(page, "书籍")
+  await page.locator(".iread-topbar__detail-back").click()
+  await page.waitForURL("**/library")
+  await page.goto("/settings/metadata-sources")
+  for (const size of sizes) {
+    await page.setViewportSize(size)
+    await heading(page, "元数据来源")
+  }
+  if (page.viewportSize().width >= 768) {
+    await page.getByRole("navigation", { name: "面包屑" }).getByRole("link", { name: "设置" }).click()
+  } else {
+    await page.locator(".iread-metadata-sources__back").click()
+  }
+  await page.waitForURL("**/settings")
+  for (const size of sizes) {
+    await page.setViewportSize(size)
+    await heading(page, "设置")
+  }
+  const longSeries = "Coastline".repeat(10)
+  for (const [query, title, selector] of [
+    ["scope=text", "搜索正文", "#text-search-title"],
+    ["manage=trash", "回收站", "#organize-title"],
+    ["manage=series&shelf=series%3A" + longSeries, longSeries, "#organize-title"],
+  ]) {
+    await page.goto("/library?" + query)
+    for (const size of sizes) {
+      await page.setViewportSize(size)
+      await heading(page, title, true, selector)
+    }
+    await page.getByRole("link", { name: "返回书库", exact: true }).click()
+    await page.waitForURL(url => url.pathname === "/library" && !url.searchParams.has("manage") && !url.searchParams.has("scope"))
+  }
+}
+
+async function mobile(page, sizes, id, capture) {
+  await pages(page, sizes, id, capture)
   await page.goto("/excerpts")
   await page.getByLabel("搜索书摘内容").waitFor()
   for (const size of sizes) {
     await bottomOnly(page, size)
+    await heading(page, "书摘")
     await page.keyboard.press("Control+b")
     assert.equal(await menu(page).count(), 0)
   }
@@ -63,6 +162,7 @@ async function mobile(page, sizes, id) {
   await open.waitFor()
   for (const size of sizes.slice().reverse()) {
     await bottomOnly(page, size)
+    await heading(page, "书库")
     await open.scrollIntoViewIfNeeded()
     const box = await open.boundingBox()
     assert.ok(box.x >= 0 && box.x + box.width <= size.width + 1)
@@ -92,6 +192,7 @@ async function desktop(page, id) {
       assert.ok(await toggle.evaluate(el => el === document.activeElement))
     }
     assert.equal(await page.locator(bottom).count(), 0)
+    await heading(page, "首页", false)
   }
   await toggle.click()
   await menu(page).waitFor()
@@ -114,13 +215,13 @@ try {
   const id = await uploadFixture(base, api, "epub", richEpub())
   const saved = await api.requestJson("PATCH", "/api/v1/books/" + id + "/metadata/manual", { data: { series, seriesIndex: 1 } })
   assert.equal(saved.status, 200)
-  const options = { baseURL: base.origin, serviceWorkers: "block", storageState: await ctx.storageState() }
+  const options = { baseURL: base.origin, locale: "zh-CN", serviceWorkers: "block", storageState: await ctx.storageState() }
   const computer = await browser.newPage(options)
   computer.setDefaultTimeout(6500)
   await desktop(computer, id)
   await computer.close()
   console.log("PASS 普通电脑 320–1440 全程无底栏，固定、抽屉、跨断点、系列与阅读")
-  const phone = [screen(390, 844), screen(844, 390)]
+  const phone = [screen(390, 844), screen(844, 390), screen(320, 640)]
   const tablet = [screen(820, 1180), screen(1180, 820)]
   for (const [name, sizes, overrides, installed] of [
     ["手机网页", phone, { isMobile: true, hasTouch: true }],
@@ -133,7 +234,7 @@ try {
     page.setDefaultTimeout(6500)
     if (installed) await page.addInitScript(() => Object.defineProperty(navigator, "standalone", { value: true }))
     if (name === "iPad 桌面 UA") await page.addInitScript(() => Object.defineProperty(navigator, "maxTouchPoints", { value: 5 }))
-    await mobile(page, sizes, id)
+    await mobile(page, sizes, id, shots && name === "手机 PWA")
     await page.close()
     console.log("PASS", name, "横竖屏、底栏、书架系列及沉浸阅读")
   }
