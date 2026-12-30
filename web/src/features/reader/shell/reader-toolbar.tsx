@@ -27,6 +27,10 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
+import { Switch } from "@/components/ui/switch"
+import { MobileProgress, type MobileNavigation } from "./mobile-progress"
+import type { useMiniStatus } from "./use-mini-status"
+import { useReaderViewport } from "../use-reader-viewport"
 import { ReaderSlider as Slider } from "./reader-slider"
 import {
   Tooltip,
@@ -287,6 +291,8 @@ export function ReaderTopToolbar({
 }
 
 interface ReaderBottomToolbarProps {
+  mini: ReturnType<typeof useMiniStatus>
+  navigation: MobileNavigation
   visible: boolean
   mobile: boolean
   format: BookFormat | null
@@ -317,6 +323,8 @@ interface ReaderBottomToolbarProps {
 }
 
 export function ReaderBottomToolbar({
+  mini,
+  navigation,
   visible,
   mobile,
   format,
@@ -347,11 +355,13 @@ export function ReaderBottomToolbar({
 }: ReaderBottomToolbarProps) {
   const { value } = useAppearance()
   const buttonSize = buttonSizeForDensity(value.density)
+  const moreRef = useRef<HTMLDivElement>(null)
   const [jumpValue, setJumpValue] = useState("")
   const [jumpError, setJumpError] = useState<string | null>(null)
   const focusStageAfterJump = useRef(false)
   const moreTrigger = useRef<HTMLButtonElement>(null)
   const [moreOpen, setMoreOpenState] = useState(false)
+  useReaderViewport(moreRef, mobile && moreOpen, false, true)
   const moreGeneration = useRef(0)
   const setMoreOpen = (open: boolean) => {
     moreGeneration.current++
@@ -428,13 +438,27 @@ export function ReaderBottomToolbar({
   }
 
   return (
+    <>
+    {mobile && !visible && engineReady && !failed && mini.enabled && percent !== null && (
+      <div className="iread-reader-mini" data-reader-mini>
+        <span>{navigation.chapters?.title ?? (page ? "当前页" : "阅读进度")}</span>
+        {page !== null && pageCount && <span>{page}/{pageCount}</span>}
+        <span>{formatProgressPercent(percent)}</span>
+      </div>
+    )}
     <footer
+      data-mobile-progress={mobile || undefined}
       className="iread-reader-shell__bottombar"
       data-reader-toolbar
       inert={!visible}
       aria-hidden={!visible}
       aria-busy={!failed && !engineReady}
     >
+      {mobile ? <>
+        <span className="iread-reader-shell__position-text iread-sr-only" id="reader-mobile-position">{positionText}</span>
+        <MobileProgress navigation={navigation} page={page} pageCount={pageCount}
+        percent={percent} status={compactStatus} ready={canNavigate && !failed} onNextPage={onNextPage}
+        onPreviousPage={onPreviousPage} /></> : <>
       <div className="iread-reader-shell__position">
         <span className="iread-reader-shell__position-text iread-reader-shell__position-text--wide">
           {positionText}
@@ -670,6 +694,7 @@ export function ReaderBottomToolbar({
         </form>
       ) : null}
 
+      </>}
       {showMore ? (
         <Button
           type="button"
@@ -698,16 +723,30 @@ export function ReaderBottomToolbar({
             const visibleTarget = target?.getClientRects().length ? target : stageRef.current
             visibleTarget?.focus({ preventScroll: true })
           }}
+          ref={moreRef}
           data-reader-more-menu
         >
           <SheetHeader>
             <SheetTitle>更多阅读工具</SheetTitle>
-            <SheetDescription>
-              窄屏下收纳缩放、布局、旋转与页码跳转。
+            <SheetDescription className={mobile ? "iread-sr-only" : undefined}>
+              调整可用的阅读选项。
             </SheetDescription>
           </SheetHeader>
           <div className="iread-reader-more__body">
-            {!zoomAvailable && !isPdf && !jumpAvailable ? (
+            {mobile && <>
+              <div className="iread-reader-more__group">
+                <label className="iread-reader-more__toggle">
+                  极简状态栏
+                  <Switch checked={mini.enabled} onCheckedChange={mini.change} aria-label="极简状态栏" />
+                </label>
+                <p className="iread-reader-more__label">{mini.sessionOnly ? "本机存储不可用，设置仅本次生效。" : "工具栏隐藏时保留阅读进度，仅在本机生效。"}</p>
+              </div>
+              {navigation.chapters?.hasChapters && <div className="iread-reader-more__row">
+                <Button variant="outline" disabled={!canNavigate} onClick={() => { setMoreOpen(false); onPreviousPage() }}>上一页</Button>
+                <Button variant="outline" disabled={!canNavigate} onClick={() => { setMoreOpen(false); onNextPage() }}>下一页</Button>
+              </div>}
+            </>}
+            {!mobile && !zoomAvailable && !isPdf && !jumpAvailable ? (
               <p className="iread-reader-more__label">
                 当前模式暂无可调工具。
               </p>
@@ -888,5 +927,6 @@ export function ReaderBottomToolbar({
         </SheetContent>
       </Sheet>
     </footer>
+    </>
   )
 }

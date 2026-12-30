@@ -218,8 +218,8 @@ export function ReaderTocPanel({
     return false
   }, [entries, isPdf, manifest, pdfEntries, pdfPageCount])
   const tocErrorMessage = isNotFoundError(manifestError)
-    ? "阅读清单接口尚未接入（后端未实现），当前无法加载目录。"
-    : describeApiError(manifestError, { fallback: "无法加载目录。" })
+    ? "没有找到最新的阅读清单，请刷新后重试。"
+    : describeApiError(manifestError, { fallback: "请检查连接后重试。" })
 
   return (
     <Tabs

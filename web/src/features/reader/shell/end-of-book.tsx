@@ -42,7 +42,7 @@ export function EndOfBook({ id, series, close, leave, save }: {
     }
   }
   return <AlertDialog open onOpenChange={open => { if (!open && !busy) close() }}>
-    <AlertDialogContent>
+    <AlertDialogContent data-reader-alert>
       <AlertDialogHeader>
         <AlertDialogTitle>已到全书末尾</AlertDialogTitle>
         <AlertDialogDescription>

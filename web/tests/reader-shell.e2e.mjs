@@ -1424,7 +1424,7 @@ async function main() {
         page: view?.renderer?.page ?? null,
       }
     })
-    await mobile.getByRole("button", { name: "下一处" }).click()
+    await mobile.getByRole("button", { name: /下一章|下一页/ }).click()
     await mobile.waitForFunction(
       (previous) => {
         const view = document.querySelector("[data-reader-epub] foliate-view")
@@ -1466,6 +1466,7 @@ async function main() {
         .textContent()) ?? "",
       /位置 \d+%/,
     )
+    if (await mobile.locator('.iread-reader-shell[data-toolbars="hidden"]').count()) await mobile.touchscreen.tap(422, 195)
     await mobile.locator('.iread-reader-shell[data-toolbars="visible"]').waitFor()
     assert.equal(await mobile.getByRole("button", { name: "阅读设置" }).isVisible(), true)
     await mobile.setViewportSize({ width: 390, height: 844 })

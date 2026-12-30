@@ -108,6 +108,9 @@ export interface EpubReaderEngine extends ReaderEngine {
   navigateToAnnotation(item: ReaderAnnotation): Promise<ReaderEngineResult>
   navigateToChapter(location: ReaderLocation): Promise<ReaderEngineResult>
   verifyChapterTarget(location: ReaderLocation): Promise<ReaderEngineResult>
+  getSeekOrigin(): ReaderLocation | null
+  getVisibleTocId(): string | null
+  seekPercent(percent: number): Promise<ReaderEngineResult>
   getRestartPosition(): ReaderLocation | null
   setReadingAnnotations(items: ReaderAnnotation[]): void
   getReadingCoverageSample(): ReadingCoverageSample | null

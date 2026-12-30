@@ -1917,7 +1917,7 @@ async function main() {
         index: contents[0]?.index ?? null,
         page: view?.renderer?.page ?? null,
         positionText:
-          document.querySelector(".iread-reader-shell__position-text-compact")
+          document.querySelector(".iread-reader-shell__position-text")
             ?.textContent?.trim() ?? "",
       }
     })
@@ -1967,7 +1967,7 @@ async function main() {
         index: contents[0]?.index ?? null,
         page: view?.renderer?.page ?? null,
         positionText:
-          document.querySelector(".iread-reader-shell__position-text-compact")
+          document.querySelector(".iread-reader-shell__position-text")
             ?.textContent?.trim() ?? "",
         visualScale: window.visualViewport?.scale ?? 1,
         hasSelection: (() => {

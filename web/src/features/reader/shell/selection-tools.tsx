@@ -38,19 +38,46 @@ export function ReaderSelectionTools({
 }) {
   const [translation, setTranslation] = useState<TranslationState | null>(null)
   const translationHintId = useId()
+  const translated = useRef<HTMLElement | null>(null)
   const position = useRef<HTMLDivElement | null>(null)
   const request = useRef<AbortController | null>(null)
   const marked = selection ? annotations.find(item => item.available && sameSelection(selection, item)) : undefined
 
   useEffect(() => () => request.current?.abort(), [])
+  const translating = translation !== null
   useLayoutEffect(() => {
-    const node = position.current
-    if (!node || !selection) return
-    const left = Math.max(8, Math.min(selection.left, window.innerWidth - node.offsetWidth - 8))
-    const top = selection.top - node.offsetHeight - 12
-    node.style.left = `${left}px`
-    node.style.top = `${top > 8 ? top : Math.min(window.innerHeight - node.offsetHeight - 8, selection.top + 30)}px`
-  }, [selection])
+    const node = translating ? translated.current : position.current
+    const area = node?.parentElement
+    if (!node || !area) return
+    const bars = area.closest(".iread-reader-shell")?.querySelectorAll<HTMLElement>("[data-reader-toolbar]")
+    const reposition = () => {
+      const box = area.getBoundingClientRect()
+      let top = box.top, bottom = box.bottom
+      bars?.forEach(bar => {
+        const bounds = bar.getBoundingClientRect()
+        if (!bounds.height) return
+        if (bounds.top < window.innerHeight / 2) top = Math.max(top, bounds.bottom + 6)
+        else bottom = Math.min(bottom, bounds.top - 6)
+      })
+      const available = Math.max(1, bottom - top)
+      node.style.maxHeight = Math.min(available, translating ? window.innerHeight * 0.48 : available) + "px"
+      if (translating || !selection) {
+        node.style.top = bottom - node.offsetHeight - box.top + "px"
+        return
+      }
+      const above = selection.top - node.offsetHeight - 12
+      const y = above >= top ? above : selection.top + 30
+      const x = Math.min(selection.left, box.right - node.offsetWidth)
+      node.style.left = Math.max(0, x - box.left) + "px"
+      node.style.top = Math.max(top, Math.min(bottom - node.offsetHeight, y)) - box.top + "px"
+    }
+    const observer = new ResizeObserver(reposition)
+    observer.observe(area)
+    observer.observe(node)
+    bars?.forEach(bar => observer.observe(bar))
+    reposition()
+    return () => observer.disconnect()
+  }, [selection, translating])
 
   const translate = async (quote: string, to: TranslationLanguage) => {
     request.current?.abort()
@@ -71,9 +98,10 @@ export function ReaderSelectionTools({
     }
   }
 
+  if (!selection && !translation) return null
   return (
-    <>
-      {selection ? (
+    <div className="iread-reader-floating-area">
+      {selection && !translation ? (
         <div ref={position} className="iread-reader-selection-tools" role="group" aria-label="选区操作"
           data-reader-selection-tools
           onPointerDown={event => {
@@ -112,7 +140,7 @@ export function ReaderSelectionTools({
         </div>
       ) : null}
       {translation ? (
-        <section className="iread-reader-translation" aria-label="在线翻译" data-reader-selection-tools data-reader-translation>
+        <section ref={translated} className="iread-reader-translation" aria-label="在线翻译" data-reader-selection-tools data-reader-translation>
           <header className="iread-reader-translation__header">
             <strong>在线翻译</strong>
             <Button size="icon-sm" variant="ghost" aria-label="关闭翻译" onClick={() => {
@@ -135,6 +163,6 @@ export function ReaderSelectionTools({
           ) : null}
         </section>
       ) : null}
-    </>
+    </div>
   )
 }

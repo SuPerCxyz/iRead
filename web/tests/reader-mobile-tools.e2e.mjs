@@ -72,13 +72,14 @@ try {
     assert.equal(await page.locator("[data-reader-toolbar]:visible").count(), 0)
     await toggle(page)
     console.log("PASS", format, "空闲隐藏、点击往返、正文尺寸不变")
-    if (format === "epub" || format === "md" || format === "cbz") {
+    if (format === "md") {
+      assert.equal(await page.getByRole("button", { name: /进入全屏|全屏说明/ }).count(), 0)
+    } else if (format === "epub" || format === "cbz") {
       await button(page, format === "cbz" ? "进入全屏" : "全屏说明").tap()
       const dialog = page.getByRole("dialog", { name: "全屏阅读" })
       await dialog.waitFor()
       const message = await dialog.textContent()
       if (format === "epub") assert.match(message, /Safari.*添加到主屏幕/)
-      else if (format === "md") assert.doesNotMatch(message, /安装|添加到主屏幕/)
       else assert.match(message, /未允许进入全屏/)
       await page.keyboard.press("Escape")
       await dialog.waitFor({ state: "hidden" })

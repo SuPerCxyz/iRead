@@ -1,9 +1,25 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useInstalledPwa } from "@/pwa/install-mode"
+import { isRecord } from "@/lib/api"
+import { readSettingSource, readSettingValue } from "./settings-model"
+import { useMobileReader } from "./use-mobile-tools"
 import type { BookReaderOverrides, ReaderProfile } from "../types"
 import { ReaderSettingsDraft } from "./settings-draft"
 import { fetchBookReaderOverrides, fetchReaderGlobalSettings, putBookReaderOverrides } from "./reader-api"
 import { readerQueryKeys } from "./query-keys"
+
+// 仅影响显示和引擎的有效值，不能混入自动保存队列或“设为全局默认”。
+export function withReaderMargins(values: Record<string, unknown> | undefined,
+  sources: Record<string, unknown> | undefined, mobileApp: boolean) {
+  const source = readSettingSource(sources, "reflow", "verticalMargin")
+  const value = readSettingValue(values, "reflow", "verticalMargin")
+  if (source === "book" || source === "global" || (source === null && value !== undefined)) return values
+  const verticalMargin = mobileApp ? 2 : 4
+  if (value === verticalMargin) return values
+  const reflow = isRecord(values?.reflow) ? values.reflow : {}
+  return { ...values, reflow: { ...reflow, verticalMargin } }
+}
 
 export function useReaderSettingsDraft(
   bookId: string,
@@ -11,7 +27,10 @@ export function useReaderSettingsDraft(
   record: BookReaderOverrides | undefined,
   profile: ReaderProfile,
   persist = true,
+  reflow = false,
 ) {
+  const installed = useInstalledPwa()
+  const mobile = useMobileReader()
   const client = useQueryClient()
   const global = useQuery({ queryKey: readerQueryKeys.globalSettings(), queryFn: ({ signal }) => fetchReaderGlobalSettings(signal), enabled: fileVersion !== null, retry: false })
   const controller = useMemo(() => {
@@ -44,10 +63,13 @@ export function useReaderSettingsDraft(
     window.addEventListener("online", save); window.addEventListener("pagehide", save); document.addEventListener("visibilitychange", hidden)
     return () => { save(); controller.dispose(); window.removeEventListener("online", save); window.removeEventListener("pagehide", save); document.removeEventListener("visibilitychange", hidden) }
   }, [controller, fileVersion, persist])
+  const values = state.reset ? state.globalValue : record?.effectiveValues
+  const fieldSources = state.reset ? undefined : record?.fieldSources
+  const effectiveValues = useMemo(() => reflow ? withReaderMargins(values, fieldSources, installed && mobile) : values,
+    [reflow, values, fieldSources, installed, mobile])
   return {
     ...state, change: controller.change, flush: controller.flush, resetBook: controller.reset, acknowledgePromotion: controller.acknowledgePromotion,
-    effectiveValues: state.reset ? state.globalValue : record?.effectiveValues,
-    fieldSources: record?.fieldSources,
+    effectiveValues, fieldSources,
     profile,
     loadServer: async () => { await controller.waitForFlight(); const current = await fetchBookReaderOverrides(bookId, profile); controller.discard(current); client.setQueryData(readerQueryKeys.bookOverrides(bookId, fileVersion ?? "pending", profile), current) },
     keepLocal: async () => { await controller.waitForFlight(); const current = await fetchBookReaderOverrides(bookId, profile); controller.configure(current); return controller.flush(current.revision) },

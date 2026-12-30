@@ -21,7 +21,7 @@ function protectedInteraction() {
   return isTextInputTarget(active) ||
     (active?.closest(bar) && active.matches("button:focus-visible, [role=slider]:focus-visible, a:focus-visible")) ||
     document.getSelection()?.isCollapsed === false ||
-    document.querySelector('[data-reader-more-menu][data-state="open"], [data-reader-toolbar] [aria-invalid="true"], .iread-document-sync[role="alert"]')
+    document.querySelector('[data-reader-seek-dialog], [data-reader-seeking], [data-reader-more-menu][data-state="open"], [data-reader-toolbar] [aria-invalid="true"], .iread-document-sync[role="alert"]')
 }
 
 // 只在用户实际阅读时提前收起，排版或恢复阅读位置触发的滚动不算操作。

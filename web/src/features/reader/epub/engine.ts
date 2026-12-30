@@ -56,6 +56,7 @@ import type { ReaderCacheRuntime } from "../session/reader-cache-runtime"
 import type { EpubSearchMatch, ReaderAnnotation, ReaderSelection, ReadingCoverageSample } from "../reading-tools"
 import { epubPreviewTextMap, epubSectionLabels, epubTextMap, epubVirtualLayout, epubVirtualPage, epubVirtualPageSection, epubVirtualPageSpan } from "./text-map"
 import { chapterFragment } from "./sanitize"
+import { seekPageAnchor, seekTarget } from "./seek"
 import { findCurrentTocEntry, findEpubTocEntryInRange, flattenToc } from "../shell/toc"
 import {
   EPUB_CUSTOM_FONT_NAME,
@@ -683,6 +684,67 @@ export class EpubEngine implements EpubReaderEngine {
 
   getLocation(): ReaderLocation | null {
     return this.lastLocation
+  }
+
+  getSeekOrigin(): ReaderLocation | null {
+    const visible = this.visibleReflowLocation()
+    const renderer = this.view?.renderer
+    if (!renderer?.scrolled || !renderer.viewSize || visible?.locatorType !== "epub-cfi") return visible
+    const index = visible.locatorPayload.spineIndex
+    const fractions = this.view?.getSectionFractions() ?? []
+    const start = fractions[index], end = fractions[index + 1]
+    if (index !== this.currentIndex() || !(end > start)) return visible
+    const chapterProgress = Math.min(1, renderer.start / renderer.viewSize)
+    return { ...visible, progressPercent: (start + chapterProgress * (end - start)) * 100,
+      locatorPayload: { ...visible.locatorPayload, chapterProgress } }
+  }
+
+  getVisibleTocId(): string | null {
+    const location = this.lastLocation
+    const doc = this.currentContentDocument()
+    const range = this.view?.lastLocation?.range
+    if (!this.manifest || location?.locatorType !== "epub-cfi" || !doc || !range ||
+      range.startContainer.ownerDocument !== doc || !doc.body.contains(range.startContainer)) return null
+    return findEpubTocEntryInRange(flattenToc(this.manifest.toc), location.locatorPayload, doc, range)
+  }
+
+  private seekRequest: { index: number; error?: string; measuring: boolean } | null = null
+
+  async seekPercent(percent: number): Promise<ReaderEngineResult> {
+    const target = this.manifest && seekTarget(this.manifest, percent)
+    if (!target) return fail("当前图书没有可用的进度位置。", false)
+    this.cancelReflowRestore()
+    this.zoomGuardUntil = 0
+    return this.enqueueNavigation(async () => {
+      const renderer = this.view?.renderer
+      if (!renderer || !this.ensureMounted()) return fail("阅读引擎尚未就绪。", true)
+      const { index, fraction } = target
+      const request: NonNullable<typeof this.seekRequest> = { index, measuring: false }
+      this.seekRequest = request
+      const previous = this.currentContentDocument()
+      let entered = false
+      try {
+        await renderer.goTo({ index, anchor: doc => {
+          entered = true
+          if (doc !== previous) {
+            // 新文档的 CSS 生效后再读取页数，避免以出版方原始字号计算位置。
+            request.measuring = true
+            this.applyReaderStyles()
+            renderer.render()
+            request.measuring = false
+          }
+          return renderer.scrolled ? fraction : seekPageAnchor(fraction, renderer.pages)
+        } })
+        if (!entered || this.currentIndex() !== index || this.chapterErrors.has(index)) {
+          return fail(request.error ?? this.chapterErrors.get(index) ?? "进度跳转失败，请重试。", true)
+        }
+        return { ok: true }
+      } catch (error) {
+        return fail(describeError(error), true)
+      } finally {
+        this.seekRequest = null
+      }
+    })
   }
 
   getRestartPosition(): ReaderLocation | null {
@@ -1792,6 +1854,11 @@ export class EpubEngine implements EpubReaderEngine {
         throw abortError()
       }
       const message = describeError(error)
+      if (this.seekRequest?.index === index) {
+        // Foliate 对取消会保留旧文档。把真实失败交给进度控件，允许重试。
+        this.seekRequest.error = message
+        throw abortError()
+      }
       this.chapterErrors.set(index, message)
       this.showOverlay(message, index)
       const previous = this.builtChapters.get(index)
@@ -2087,6 +2154,7 @@ export class EpubEngine implements EpubReaderEngine {
   }
 
   private readonly handleRelocate = (event: Event): void => {
+    if (this.seekRequest?.measuring) return
     if (this.renderingEpoch !== null && this.renderingEpoch !== this.navigationEpoch) return
     const detail = (event as CustomEvent<FoliateRelocateDetail>).detail
     const manifest = this.manifest
@@ -2115,7 +2183,7 @@ export class EpubEngine implements EpubReaderEngine {
             scrolled: renderer.scrolled,
             page: renderer.page,
             pages: renderer.pages,
-            atEnd: renderer.atEnd,
+            atEnd: renderer.atEnd && (!renderer.scrolled || renderer.end >= renderer.viewSize - 1),
           })
     const relocateDetail =
       visibleFraction === null

@@ -649,8 +649,8 @@ async function assertBottomBarLayout(page) {
         `${prefix}：底栏必须禁止换行`,
       )
       assert.ok(
-        metrics.bar.rect.height <= 64,
-        `${prefix}：底栏必须物理单行，实际高度 ${metrics.bar.rect.height}`,
+        metrics.bar.rect.height <= (viewport.width < 768 ? 92 : 64),
+        `${prefix}：底栏高度超限，实际高度 ${metrics.bar.rect.height}`,
       )
       assert.ok(
         metrics.bar.scrollWidth <= metrics.bar.clientWidth + 1,
@@ -852,8 +852,8 @@ async function measureBottomBarAcrossViewports(page, phase) {
       assert.ok(snapshot !== null, `${prefix}：底栏缺失`)
       assert.equal(snapshot.flexWrap, "nowrap", `${prefix}：底栏必须禁止换行`)
       assert.ok(
-        snapshot.height > 0 && snapshot.height <= 64,
-        `${prefix}：底栏必须物理单行，实际高度 ${snapshot.height}`,
+        snapshot.height > 0 && snapshot.height <= (viewport.width < 768 ? 92 : 64),
+        `${prefix}：底栏高度超限，实际高度 ${snapshot.height}`,
       )
       assert.equal(
         snapshot.hintCount,
@@ -1178,7 +1178,7 @@ async function main() {
     })
     contexts.push(desktopContext)
 
-    logStep("加载态底栏：与 ready 同构、物理单行、无 engine-hint、PDF 控件禁用")
+    logStep("加载态底栏：与 ready 同构、高度受限、无 engine-hint、PDF 控件禁用")
     const loadingContext = await browser.newContext({
       baseURL: webBase,
       viewport: { width: 1440, height: 900 },
@@ -2149,7 +2149,7 @@ async function main() {
     await page.getByRole("button", { name: "关闭面板", exact: true }).click()
     await externalToc.waitFor({ state: "hidden" })
 
-    logStep("五档视口：底栏物理单行且无横向溢出")
+    logStep("五档视口：底栏高度稳定且无横向溢出")
     await assertBottomBarLayout(page)
 
     // 手机段开始前关闭桌面页：避免同一会话的两个页面并发写进度/轮换 CSRF，
@@ -2246,7 +2246,7 @@ async function main() {
     await mobile.keyboard.press("Escape")
     await mobileSettings.waitFor({ state: "hidden" })
 
-    logStep("手机 390x844：底栏单行与“⋯ 更多”逐项可用")
+    logStep("手机 390x844：手机双行底栏与“⋯ 更多”逐项可用")
     const mobileBar = await mobile.evaluate(() => {
       const bar = document.querySelector(".iread-reader-shell__bottombar")
       const rect = bar?.getBoundingClientRect()
@@ -2262,7 +2262,7 @@ async function main() {
           document.querySelector("[data-reader-more-trigger]") !== null,
       }
     })
-    assert.ok(mobileBar.height > 0 && mobileBar.height <= 64, `手机底栏必须单行，实际 ${mobileBar.height}`)
+    assert.ok(mobileBar.height > 0 && mobileBar.height <= 92, `手机双行底栏高度超限，实际 ${mobileBar.height}`)
     assert.equal(mobileBar.flexWrap, "nowrap")
     assert.ok(mobileBar.scrollWidth <= mobileBar.clientWidth + 1, "手机底栏不得横向溢出")
     assert.ok(

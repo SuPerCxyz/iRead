@@ -24,6 +24,9 @@ import { describeApiError } from "@/features/library/errors"
 import type { BookDetail } from "@/features/library/types"
 import { useMobileReader, useMobileTools } from "./use-mobile-tools"
 import { useReaderFullscreen } from "./use-reader-fullscreen"
+import { getChapterNavigation } from "./reader-progress-model"
+import { useMiniStatus } from "./use-mini-status"
+import { useReaderEstimate } from "./use-reader-estimate"
 import { ReaderFullscreenGuide } from "./reader-fullscreen-guide"
 
 import {
@@ -173,6 +176,10 @@ const PDF_LAYOUT_ORDER: PdfLayoutMode[] = [
 const PDF_MIN_SCALE = 0.25
 const PDF_MAX_SCALE = 4
 
+function hasActivity(book: BookDetail | OfflineBook["book"] | undefined): book is BookDetail {
+  return !!book && "progress" in book
+}
+
 function progressPositionLabel(location: ReaderLocation | null): string {
   if (location === null) {
     return "位置未知"
@@ -210,6 +217,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     tocTriggerRef, settingsTriggerRef, searchTriggerRef, tocCloseFocusRef, searchCloseFocusRef,
     openPanel, closePanel, togglePin, startNavigation, isCurrentNavigation, finishNavigation,
   } = useReaderPanels(stageRef)
+  const [bottomTocTrigger, setBottomTocTrigger] = useState<HTMLButtonElement | null>(null)
   const [jumpOrigin, setJumpOrigin] = useState<{ engine: ReaderEngine; location: ReaderLocation } | null>(null)
   const [sessionLocation, setSessionLocation] = useState<ReaderLocation | null>(
     null,
@@ -219,7 +227,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
   const [exitPhase, setExitPhase] = useState<ReaderExitPhase>("idle")
   const [exitMessage, setExitMessage] = useState<string | null>(null)
   const [guide, setGuide] = useState<string | null>(null)
-  const { fullscreen, canFullscreen, fullscreenHelp, toggleFullscreen } = useReaderFullscreen(isMobile, isMobile ? setGuide : setNotice)
+  const { installed, fullscreen, canFullscreen, fullscreenHelp, toggleFullscreen } = useReaderFullscreen(isMobile, isMobile ? setGuide : setNotice)
   const [engineReady, setEngineReady] = useState(false)
   const [pdfOpenFailed, setPdfOpenFailed] = useState(false)
   const [settingsBootstrapKey, setSettingsBootstrapKey] = useState<string | null>(null)
@@ -288,7 +296,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
   const cacheLifecycleRef = useRef(0)
   const mountBarrierRef = useRef<Promise<void>>(Promise.resolve())
 
-  const bookQuery = useQuery({
+  const bookQuery = useQuery<BookDetail | OfflineBook["book"]>({
     queryKey: documentPreview ? [...readerQueryKeys.book(bookId), "document"] :
       offlineBook ? [...readerQueryKeys.book(bookId), "offline", offlineBook.id] : readerQueryKeys.book(bookId),
     queryFn: ({ signal }) => offlineBook ? Promise.resolve(offlineBook.book) : fetchBookDetail(bookId, signal),
@@ -367,6 +375,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     settingsQuery.data,
     readerProfile,
     !readOnlyTools,
+    manifest?.format === "epub",
   )
   const settingsDraftValues = settingsDraft.values
   const settingsPending =
@@ -598,6 +607,12 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
   const title = book?.title || "阅读器"
 
   const metrics = useReaderViewport(stageRef)
+  const mini = useMiniStatus()
+  // 只在本机开启时预留空间。分页已有的下边距按 8px 分档抵扣，
+  // 使用宿主高度而不是会随开关变化的内层排版高度，避免反复重排。
+  const lowerMargin = manifest?.format === "epub" && epubSettings.pagination !== "scroll"
+    ? Math.max(0, metrics.height - 96) * (epubSettings.verticalMargin ?? 0) / 100 : 0
+  const miniSpace = isMobile && mini.enabled ? Math.max(0, 3 - Math.floor(lowerMargin / 8)) : 0
   const epubViewport = useReaderViewport(
     epubHostRef,
     shell.panel === "settings" && manifest?.format === "epub",
@@ -1545,7 +1560,9 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
         setNotice("阅读引擎尚未接入。")
         return false
       }
-      const origin = rememberOrigin ? engine.getLocation?.() ?? latestLocationRef.current : null
+      const origin = rememberOrigin
+        ? (isEpubReaderEngine(engine) ? engine.getSeekOrigin() : engine.getLocation?.()) ?? latestLocationRef.current
+        : null
       userNavigatedRef.current = true
       let result
       if (annotation && (isPdfReaderEngine(engine) || isEpubReaderEngine(engine))) {
@@ -1871,13 +1888,24 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
   )
 
   const seekPercent = useCallback(
-    (percent: number) => {
-      if (pageCount === null) {
-        return
+    async (percent: number) => {
+      if (!canNavigate || !engine || !Number.isFinite(percent) || percent < 0 || percent > 100) return false
+      if (isEpubReaderEngine(engine)) {
+        const origin = engine.getSeekOrigin()
+        setNotice(null)
+        userNavigatedRef.current = true
+        const result = await engine.seekPercent(percent)
+        if (engine !== activeEngineRef.current) return false
+        if (!result.ok) {
+          setNotice(result.reason)
+          return false
+        }
+        if (origin) setJumpOrigin({ engine, location: origin })
+        return true
       }
-      jumpToPage(pageForProgressPercent(percent, pageCount))
-    },
-    [jumpToPage, pageCount],
+      if (pageCount === null) return false
+      return await jumpToPage(pageForProgressPercent(percent, pageCount), isMobile) ?? false
+    }, [canNavigate, engine, isMobile, jumpToPage, pageCount],
   )
 
   const selectTocItem = useCallback(
@@ -2087,6 +2115,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
 
   const onContentInput = gestures.onContentInput
   const toggleToc = useCallback(() => {
+    setBottomTocTrigger(null)
     if (tocOpen) closePanel("toc")
     else openPanel("toc")
   }, [closePanel, openPanel, tocOpen])
@@ -2095,6 +2124,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     const handleReaderKey = (event: KeyboardEvent, fromContent: boolean) => {
       // iframe 内转发的事件已由引擎在转发前 preventDefault，这里不能再按
       // defaultPrevented 跳过，否则正文里的方向键/空格永远不生效。
+      if (document.querySelector("[data-reader-seek-dialog]")) return
       if (guide || showEnd || (!fromContent && event.defaultPrevented) || event.isComposing) {
         return
       }
@@ -2274,6 +2304,25 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
   const searchFormat = !restartPending && engineReady && manifest?.readingCapabilities.canRead && engine?.capabilities.canSearch
     ? manifest.format === "pdf" ? "PDF" : (bookQuery.data?.format ?? "epub").toUpperCase()
     : null
+  const chapterNavigation = useMemo(() => {
+    if (!isMobile || !manifest || !tocLocation || !engineReady) return null
+    const visibleId = isEpubReaderEngine(engine) ? engine.getVisibleTocId() : null
+    return getChapterNavigation(manifest, tocLocation, pageCount, pdfOutline ?? undefined, visibleId)
+  }, [isMobile, manifest, tocLocation, pageCount, pdfOutline, engine, engineReady])
+  const ratedBook = hasActivity(book) ? book : null
+  const estimate = useReaderEstimate(bookId, ratedBook?.readingActivity?.totalSeconds, ratedBook?.progress?.progressPercent ?? null,
+    isMobile && !preview && !offline && !ratedBook?.finished)
+  const returnTo = jumpOrigin && jumpOrigin.engine === engine ? async () => {
+    const ok = await navigateTo(jumpOrigin.location)
+    if (ok) setJumpOrigin(current => current === jumpOrigin ? null : current)
+    return ok
+  } : undefined
+  const panelSections = [
+    "目录",
+    manifest?.format === "pdf" && isPdfReaderEngine(engine) && engine.getPageCount() > 0 && "页面预览",
+    !preview && "书签",
+    !preview && annotations.supported && "标注",
+  ].filter(Boolean).join("、")
   const activeNotice = offline ? notice ?? progressSyncMessage : progressSyncMessage ?? notice
   const restartBodyError = bookQuery.isError || manifestQuery.isError || manifest?.readingCapabilities.canRead === false ||
     engineError !== null || chapterFailure !== null || pdfOpenFailed
@@ -2283,6 +2332,8 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
       <main
         className="iread-reader-shell"
         data-toolbars={shell.toolbars}
+        data-reader-mini-space={miniSpace || undefined}
+        data-installed-reader={installed && isMobile || undefined}
         data-panel={shell.panel ?? (tocOpen ? "toc" : "none")}
         data-reader-toc-docked={dockedToc || undefined}
         data-reader-settings-pending={settingsPending ? "" : undefined}
@@ -2325,11 +2376,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
           tocOnly={preview}
           searchFormat={searchFormat}
           onOpenSearch={() => openPanel("search")}
-          onReturnToLocation={jumpOrigin && jumpOrigin.engine === engine ? () => {
-            void navigateTo(jumpOrigin.location).then(ok => {
-              if (ok) setJumpOrigin(current => current === jumpOrigin ? null : current)
-            })
-          } : undefined}
+          onReturnToLocation={isMobile ? undefined : returnTo}
           tocTriggerRef={tocTriggerRef}
           settingsTriggerRef={settingsTriggerRef}
           searchTriggerRef={searchTriggerRef}
@@ -2348,9 +2395,9 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
             mobile={!sidebars}
             sidebar={sidebars ? "left" : undefined}
             pin={sidebars ? { pinned, onToggle: togglePin } : undefined}
-            title={sidebars ? "阅读导航" : preview ? "目录" : "目录、页面、书签与标注"}
-            description={preview ? "查看本书目录。" : "查看本书目录、页面预览、书签和标注。"}
-            restoreFocusRef={tocTriggerRef}
+            title="阅读导航"
+            description={"查看本书" + panelSections + "。"}
+            restoreFocusRef={bottomTocTrigger && !sidebars ? { current: bottomTocTrigger } : tocTriggerRef}
             closeFocusRef={tocCloseFocusRef}
             onOpenChange={(open) => open ? openPanel("toc") : closePanel("toc")}
           >
@@ -2566,6 +2613,19 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
         )}
 
         <ReaderBottomToolbar
+          key={bookId}
+          mini={mini}
+          navigation={{
+            manifest, outline: pdfOutline ?? undefined, chapters: chapterNavigation, estimate,
+            seek: seekPercent, returnTo,
+            openToc: trigger => { setBottomTocTrigger(trigger); openPanel("toc") },
+            chapter: direction => {
+              const target = chapterNavigation?.[direction]
+              const destination = direction === "next" ? chapterNavigation?.nextDestination : chapterNavigation?.previousDestination
+              return target ? navigateTo(target, undefined, true, undefined,
+                target.locatorType === "epub-anchor" ? true : destination) : Promise.resolve(false)
+            },
+          }}
           visible={shell.toolbars === "visible"}
           mobile={isMobile}
           format={format}
@@ -2578,7 +2638,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
           onPreviousPage={() => { hide(); requestPage("previous") }}
           onNextPage={() => { hide(); requestPage("next") }}
           onSeekPercent={seekPercent}
-          onJumpToPage={jumpToPage}
+          onJumpToPage={page => jumpToPage(page, isMobile)}
           stageRef={stageRef}
           pdfView={effectivePdfView}
           onPdfZoomIn={() => stepPdfZoom(1.15)}
@@ -2654,7 +2714,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
             }
           }}
         >
-          <AlertDialogContent>
+          <AlertDialogContent data-reader-alert>
             <AlertDialogHeader>
               <AlertDialogTitle>阅读进度冲突</AlertDialogTitle>
               <AlertDialogDescription>
@@ -2722,7 +2782,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
             }
           }}
         >
-          <AlertDialogContent>
+          <AlertDialogContent data-reader-alert>
             <AlertDialogHeader>
               <AlertDialogTitle>阅读位置尚未同步</AlertDialogTitle>
               <AlertDialogDescription>

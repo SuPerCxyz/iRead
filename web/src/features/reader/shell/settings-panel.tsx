@@ -460,7 +460,8 @@ export function ReaderSettingsPanel({
         : field.defaultValue
     const source: ReaderSettingSource | "pending" = hasPending
       ? "pending"
-      : readSettingSource(overrides.fieldSources, group.id, field.key) ??
+      : readSettingSource(autoSave.fieldSources, group.id, field.key) ??
+        (autoSave.reset ? readSettingValue(autoSave.globalValue, group.id, field.key) !== undefined ? "global" : "built-in" : null) ??
         (bookValue === undefined ? "built-in" : "book")
     const id = `reader-setting-${group.id}-${field.key}`
     const displayField = customFontsAvailable ? fieldWithReaderFonts(field, value, fonts.data ?? []) : field

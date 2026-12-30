@@ -3,6 +3,7 @@ import { ListTree, Maximize, Minimize } from "lucide-react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { QueryError } from "@/features/library/components/query-error"
 import type { DocumentSession, DocumentPosition } from "@/features/library/document-position"
@@ -142,7 +143,7 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
   const toolbarRef = useRef<HTMLDivElement>(null)
   const mobile = useMobileReader()
   const [guide, setGuide] = useState<string | null>(null)
-  const { fullscreen, fullscreenHelp, toggleFullscreen } = useReaderFullscreen(mobile, setGuide)
+  const { fullscreen, fullscreenHelp, canFullscreen, toggleFullscreen } = useReaderFullscreen(mobile, setGuide)
   const [tools, dispatch] = useReducer(readerShellReducer, INITIAL_READER_SHELL_STATE)
   const paused = !windows.length || open || !!failure || guide !== null
   const visible = !mobile || tools.toolbars === "visible" || paused
@@ -352,6 +353,12 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
   if (windows.length === 0) return <p role="status">正在打开文档…</p>
   const first = windows[0]
   const last = windows.at(-1) ?? first
+  const range = (
+    <ScrollArea className="iread-reader-panel__scroll">
+      {open ? <ReadingRangePanel bookId={preview.bookId} version={preview.fileVersion} unit="line" total={first.lines}
+        load={load} onJump={jump} getCurrentPosition={sidebars ? () => visiblePosition(false)?.line ?? null : () => openPosition.current} /> : null}
+    </ScrollArea>
+  )
 
   return (
     <div className="iread-document-preview__text" onKeyDown={event => {
@@ -363,7 +370,7 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
       <ReaderFullscreenGuide message={guide} close={() => setGuide(null)} />
       <div className="iread-document-preview__text-toolbar" ref={toolbarRef} data-reader-toolbar
         data-toolbars={visible ? "visible" : "hidden"} inert={!visible} aria-hidden={!visible}>
-        {mobile && <Button variant="ghost" size="icon-sm" onClick={() => void toggleFullscreen()}
+        {(fullscreen || (mobile && canFullscreen)) && <Button variant="ghost" size="icon-sm" onClick={() => void toggleFullscreen()}
           aria-label={fullscreenHelp ? "全屏说明" : fullscreen ? "退出全屏" : "进入全屏"}>
           {fullscreen ? <Minimize aria-hidden /> : <Maximize aria-hidden />}
         </Button>}
@@ -382,13 +389,15 @@ export function DocumentTextReader({ preview, refresh, session }: { session: Doc
         </form>}
       </div>
       <div className="iread-document-preview__text-columns">
-        <ReaderPanelFrame kind="toc" title="目录" description="查看选定范围的原文。" open={open} mobile={!sidebars}
+        <ReaderPanelFrame kind="toc" title={mobile ? "阅读导航" : "目录"} description="查看选定范围的原文。" open={open} mobile={!sidebars}
           sidebar={sidebars ? "left" : undefined} pin={sidebars ? { pinned, onToggle: () => setPinned(value => !value) } : undefined}
           restoreFocusRef={triggerRef} closeFocusRef={closeFocusRef} onOpenChange={changeOpen}>
-          <ScrollArea className="iread-reader-panel__scroll">
-            {open ? <ReadingRangePanel bookId={preview.bookId} version={preview.fileVersion} unit="line" total={first.lines}
-              load={load} onJump={jump} getCurrentPosition={sidebars ? () => visiblePosition(false)?.line ?? null : () => openPosition.current} /> : null}
-          </ScrollArea>
+          {mobile ? <Tabs defaultValue="source" className="iread-reader-panel__tabs">
+            <TabsList className="iread-reader-panel__tabs-list">
+              <TabsTrigger value="source" data-reader-panel-focus>目录</TabsTrigger>
+            </TabsList>
+            <TabsContent value="source" className="iread-reader-panel__tab-content">{range}</TabsContent>
+          </Tabs> : range}
         </ReaderPanelFrame>
         <div ref={contentRef} className="iread-document-preview__source" aria-label="文档正文" tabIndex={-1}
           onPointerDown={gestures.onPointerDown} onPointerMove={gestures.onPointerMove}

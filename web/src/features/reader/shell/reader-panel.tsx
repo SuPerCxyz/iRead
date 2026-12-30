@@ -114,7 +114,7 @@ export function ReaderPanelFrame({
           ) : mobile ? (
             <>
               <DrawerTitle>{title}</DrawerTitle>
-              <DrawerDescription className={kind === "settings" ? "iread-sr-only" : undefined}>{description}</DrawerDescription>
+              <DrawerDescription className="iread-sr-only">{description}</DrawerDescription>
             </>
           ) : (
             <>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { isInstalledPwa } from "@/pwa/install-mode"
+import { isInstalledPwa, useInstalledPwa } from "@/pwa/install-mode"
 
 function guidance(reason: string) {
   if (isInstalledPwa()) return reason + "已在独立窗口阅读，系统状态栏由设备控制。"
@@ -11,6 +11,7 @@ function guidance(reason: string) {
 }
 
 export function useReaderFullscreen(mobile: boolean, notify: (message: string | null) => void) {
+  const installed = useInstalledPwa()
   const [fullscreen, setFullscreen] = useState(() => Boolean(document.fullscreenElement))
   const supported = document.fullscreenEnabled === true && typeof document.documentElement.requestFullscreen === "function"
   useEffect(() => {
@@ -19,7 +20,8 @@ export function useReaderFullscreen(mobile: boolean, notify: (message: string | 
     return () => document.removeEventListener("fullscreenchange", changed)
   }, [])
   const toggleFullscreen = useCallback(async () => {
-    if (!supported) {
+    if (installed && !document.fullscreenElement) return
+    if (!supported && !document.fullscreenElement) {
       if (mobile) notify(guidance("当前浏览器不支持网页全屏。"))
       return
     }
@@ -30,6 +32,6 @@ export function useReaderFullscreen(mobile: boolean, notify: (message: string | 
       if (document.fullscreenElement) notify("未能退出全屏，请使用系统返回或退出全屏操作。")
       else notify(mobile ? guidance("浏览器未允许进入全屏。") : "当前浏览器不允许进入全屏。")
     }
-  }, [mobile, notify, supported])
-  return { fullscreen, canFullscreen: supported || mobile, toggleFullscreen, fullscreenHelp: !supported }
+  }, [installed, mobile, notify, supported])
+  return { fullscreen, installed, canFullscreen: fullscreen || (!installed && (supported || mobile)), toggleFullscreen, fullscreenHelp: !supported && !fullscreen }
 }
