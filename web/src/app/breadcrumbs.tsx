@@ -21,8 +21,6 @@ interface Crumb {
 function buildCrumbs(pathname: string, search: string): Crumb[] {
   const path = normalizePathname(pathname)
 
-  if (path === "/novels") return [{ label: "首页", to: "/" }, { label: "网络小说" }]
-  if (path.startsWith("/novels/")) return [{ label: "网络小说", to: "/novels" }, { label: "小说详情" }]
   if (path === "/") {
     return [{ label: "首页" }]
   }

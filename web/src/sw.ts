@@ -46,9 +46,7 @@ for (const group of groups) {
   readers.set(group, reader)
 }
 
-// 简繁字典按用户选择加载，不随应用壳下载。
-precacheAndRoute(manifest.filter(entry => !groupOf(entry) &&
-  !/\/(?:opencc-simplified|opencc-traditional|STPhrases)-[\w-]+\.js$/.test(typeof entry === "string" ? entry : entry.url)))
+precacheAndRoute(manifest.filter(entry => !groupOf(entry)))
 
 registerRoute(
   ({ url }) => {

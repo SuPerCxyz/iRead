@@ -10,9 +10,6 @@ import { NotFoundPage } from "@/pages/not-found-page"
 import { isShellPath, SHELL_PATHS } from "@/lib/path"
 import { isDownloadedLibrary } from "@/features/offline/routes"
 
-const NovelShelf = lazy(() => import("@/features/novels/shelf"))
-const NovelDetail = lazy(() => import("@/features/novels/detail"))
-const NovelReader = lazy(() => import("@/features/novels/reader"))
 const OrganizePage = lazy(() => import("@/pages/organize-page").then(module => ({ default: module.OrganizePage })))
 const TextSearchPage = lazy(() => import("@/pages/text-search-page").then(module => ({ default: module.TextSearchPage })))
 const ExcerptsPage = lazy(() => import("@/pages/excerpts-page").then(module => ({ default: module.ExcerptsPage })))
@@ -41,8 +38,6 @@ export function AppRoutes() {
           {knownPath ? <>
             <Route caseSensitive path={SHELL_PATHS.home} element={<HomePage />} />
             <Route caseSensitive path={SHELL_PATHS.library} element={<LibraryRoute />} />
-            <Route caseSensitive path={SHELL_PATHS.novels} element={<NovelShelf />} />
-            <Route caseSensitive path={SHELL_PATHS.novel} element={<NovelDetail key={pathname} />} />
             <Route caseSensitive path={SHELL_PATHS.book} element={<BookPage />} />
             <Route caseSensitive path={SHELL_PATHS.excerpts} element={<ExcerptsPage />} />
             <Route caseSensitive path={SHELL_PATHS.settings} element={<SettingsPage />} />
@@ -52,7 +47,6 @@ export function AppRoutes() {
         </Route>
         {knownPath ? <>
           <Route caseSensitive path={SHELL_PATHS.documentPreview} element={<DocumentPreviewPage />} />
-          <Route caseSensitive path={SHELL_PATHS.novelReader} element={<NovelReader key={pathname} />} />
           <Route caseSensitive path={SHELL_PATHS.reader} element={<ReaderPage />} />
         </> : null}
       </Route>

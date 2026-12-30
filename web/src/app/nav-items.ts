@@ -1,4 +1,4 @@
-import { Bookmark, BookOpenText, House, Library, Settings } from "lucide-react"
+import { Bookmark, House, Library, Settings } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 
 import { METADATA_SOURCES_PATH, normalizePathname } from "@/lib/path"
@@ -27,12 +27,6 @@ export const APP_NAV_ITEMS: AppNavItem[] = [
         normalized === "/library" || normalized.startsWith("/books/")
       )
     },
-  },
-  {
-    title: "网络小说",
-    url: "/novels",
-    icon: BookOpenText,
-    isActive: pathname => /^\/novels(?:\/|$)/.test(pathname),
   },
   {
     title: "书摘",

@@ -12,7 +12,7 @@ import (
 
 func TestKnownClientRoutesServeIndex(t *testing.T) {
 	env := newTestEnv(t)
-	routes := []string{"/", "/library", "/library?scope=reading", "/novels", "/novels/abc", "/novels/abc/read?chapter=3", "/settings", "/settings?group=cache",
+	routes := []string{"/", "/library", "/library?scope=reading", "/settings", "/settings?group=cache",
 		"/books/Book-ABC", "/books/Book-ABC/preview", "/books/Book%20ABC/preview?title=old%20book", "/read/Book-ABC/",
 		"/excerpts", "/excerpts/", "/excerpts?book=book-1",
 		"/settings/metadata-sources", "/settings/metadata-sources/", "/settings/metadata-sources?from=library"}
@@ -40,7 +40,7 @@ func TestKnownClientRoutesServeIndex(t *testing.T) {
 func TestUnknownClientPathServesIndexWith404(t *testing.T) {
 	env := newTestEnv(t)
 	for _, route := range []string{
-		"/nope", "/deep/unknown/path", "/novels/abc/other", "/novels/%2f/read", "/novels/abc/%72ead", "/books/a/b", "/excerpts/unknown", "/settings/metadata-sources/unknown",
+		"/nope", "/deep/unknown/path", "/novels", "/novels/abc", "/novels/abc/read?chapter=3", "/novels/abc/other", "/novels/%2f/read", "/novels/abc/%72ead", "/books/a/b", "/excerpts/unknown", "/settings/metadata-sources/unknown",
 		"/Library?scope=reading", "/Excerpts", "/Settings", "/settings/Metadata-Sources", "/Settings/metadata-sources",
 		"/Books/Book-ABC", "/books/Book-ABC/Preview", "/Read/Book-ABC",
 		"/%6cibrary", "/libr%61ry", "/books/Book/%70review", "/books/%2e%2e/library",
@@ -345,6 +345,24 @@ func TestStaticNoDirectoryListing(t *testing.T) {
 		}
 		if recorder.Code != http.StatusNotFound {
 			t.Fatalf("%s status = %d", target, recorder.Code)
+		}
+	}
+}
+
+func TestRetiredRoutes(t *testing.T) {
+	env := newAuthenticatedTestEnv(t)
+	for _, route := range []string{
+		"GET /novels", "POST /novels", "POST /novels/preview", "PUT /novels/sites/site",
+		"GET /novels/id", "POST /novels/id/refresh", "GET /novels/id/sources/source/chapters",
+		"GET /novels/id/chapters/ch", "POST /novels/id/chapters/ch", "PUT /novels/id/progress",
+		"GET /novels/id/preferences", "PUT /novels/id/preferences", "GET /novels/id/annotations",
+		"PUT /novels/id/annotations", "DELETE /novels/id/annotations/m", "DELETE /novels/id/cache",
+		"DELETE /novels/id/sources/source", "DELETE /novels/id",
+	} {
+		method, path, _ := strings.Cut(route, " ")
+		rec := env.request(method, "/api/v1"+path, "{}", "application/json")
+		if rec.Code != http.StatusNotFound || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
+			t.Errorf("%s status = %d, body = %q", route, rec.Code, rec.Body.String())
 		}
 	}
 }

@@ -52,7 +52,6 @@ type Options struct {
 
 // Server 是阶段2 HTTP 处理器集合。
 type Server struct {
-	novelNet         novelNetwork
 	siyuan           siyuanConfig
 	store            *store.Store
 	webDir           string
@@ -274,7 +273,6 @@ func (s *Server) Close() error {
 // Handler 返回带中间件的完整 HTTP 处理器。
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	s.registerNovels(mux)
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc(apiHealthPath, s.handleAPIHealth)
 	mux.HandleFunc(authStatusPath, s.handleAuthStatus)

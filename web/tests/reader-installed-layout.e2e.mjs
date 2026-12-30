@@ -28,8 +28,32 @@ async function inspect(page, tag) {
     return errors
   })
   assert.deepEqual(gaps, [], tag)
-  if (shots && ["library", "cache", "novels", "epub", "pdf"].includes(tag)) {
+  if (shots && ["library", "cache", "epub", "pdf"].includes(tag)) {
     await page.screenshot({ path: shots + "/" + tag + "-" + page.viewportSize().width + ".png" })
+  }
+}
+
+async function navigation(page, mobile) {
+  await page.goto("/")
+  const menu = page.locator(mobile ? ".iread-mobile-nav" : '[data-sidebar="content"] [data-sidebar="menu"]').first()
+  await menu.waitFor()
+  const links = menu.locator(':scope > ul > li > a, :scope > li > a')
+  const routes = ["/", "/library", "/excerpts", "/settings"]
+  assert.deepEqual(await links.evaluateAll(items => items.map(item => item.pathname)), routes)
+  assert.deepEqual(await links.allInnerTexts(), ["首页", "书库", "书摘", "设置"])
+  if (mobile) {
+    const boxes = await links.evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()))
+    const width = page.viewportSize().width
+    assert.ok(boxes.every(box => Math.abs(box.width - boxes[0].width) <= 1 && box.width >= width / 4 - 8 &&
+      box.x >= 0 && box.right <= width + 1 && box.y === boxes[0].y), JSON.stringify(boxes))
+  }
+  for (const path of routes.slice(1)) {
+    const link = menu.locator('a[href="' + path + '"]').first()
+    if (mobile) await link.tap()
+    else await link.click()
+    await page.waitForURL(url => url.pathname === path)
+    await menu.locator('a[aria-current="page"][href="' + path + '"]').waitFor()
+    await page.locator("main h1,main h2").first().waitFor()
   }
 }
 
@@ -37,7 +61,7 @@ async function sections(page, id) {
   const settings = ["appearance", "bookshelf", "reading", "cache", "tasks", "privacy", "backups", "account"]
   const paths = Object.fromEntries(settings.map(name => [name, "/settings?group=" + name]))
   Object.assign(paths, { metadata: "/settings/metadata-sources", home: "/", library: "/library",
-    book: "/books/" + id, excerpts: "/excerpts", novels: "/novels" })
+    book: "/books/" + id, excerpts: "/excerpts" })
   for (const [name, path] of Object.entries(paths)) {
     await page.goto(path)
     await page.locator("main h1,main h2").first().waitFor()
@@ -132,6 +156,7 @@ try {
       isMobile: width < 768, hasTouch: width < 768, serviceWorkers: "block" })
     page.setDefaultTimeout(7000)
     if (installed) await page.addInitScript(() => Object.defineProperty(navigator, "standalone", { value: true }))
+    await navigation(page, width < 768)
     if (installed || width > 768) await sections(page, epub)
     if (width < 768) {
       await reader(page, "epub", epub, installed)

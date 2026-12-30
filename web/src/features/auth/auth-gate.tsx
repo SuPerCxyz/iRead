@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
-import { matchPath, Outlet, useLocation, useNavigate } from "react-router-dom"
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react"
+import { Outlet, useLocation, useNavigate } from "react-router-dom"
 
-import { safeReturnTo, SHELL_PATHS } from "@/lib/path"
-import { captureOfflineAccess, isOfflineNetworkError, offlineGeneration, subscribeOfflineAccess, supportsOfflineBooks } from "@/features/offline/access"
+import { safeReturnTo } from "@/lib/path"
+import { isOfflineNetworkError, supportsOfflineBooks } from "@/features/offline/access"
 import { OfflineGate } from "@/features/offline/offline-gate"
 import { isDownloadedLibrary, requestsOfflineBook } from "@/features/offline/routes"
 
@@ -28,29 +28,6 @@ function buildFallback(
   if (oidcFailed) params.delete("oidc")
   const nextSearch = params.toString()
   return `${pathname}${nextSearch.length > 0 ? `?${nextSearch}` : ""}${hash}`
-}
-
-function accessStamp() {
-  return offlineGeneration() ?? captureOfflineAccess().changes
-}
-
-// 仅保留本次已认证、已挂载的同一本小说。冷开、跳到其他书或撤销授权均不能复用。
-function OpenNovelGate() {
-  const { phase, status } = useAuth()
-  const stamp = useSyncExternalStore(subscribeOfflineAccess, accessStamp)
-  const [opened, setOpened] = useState(() => phase === "authenticated" ? stamp : null)
-  if (opened === null) {
-    if (phase !== "authenticated") return <OfflineGate />
-    setOpened(stamp)
-    return <Outlet />
-  }
-  if (opened !== stamp || !status?.authenticated) {
-    return <main className="iread-page iread-recovery">
-      <p role="alert">登录状态已变化。请重新验证后继续阅读。</p>
-      <a href={window.location.pathname}>重新验证</a>
-    </main>
-  }
-  return <Outlet />
 }
 
 export function AuthGate() {
@@ -112,12 +89,6 @@ export function AuthGate() {
 
   if (phase === "loading" && !authenticated) {
     return <AuthLoadingScreen />
-  }
-
-  if (status?.authenticated && !devNoAuth && target === currentTarget &&
-      matchPath({ path: SHELL_PATHS.novelReader, caseSensitive: true }, location.pathname) &&
-      (authenticated || (phase === "error" && isOfflineNetworkError(error)))) {
-    return <OpenNovelGate key={location.pathname} />
   }
 
   if (phase === "error" && !authenticated) {
