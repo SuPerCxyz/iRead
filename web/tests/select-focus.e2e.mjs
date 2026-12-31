@@ -46,17 +46,61 @@ async function softPicker(picker, focused) {
   const state = await picker.evaluate(async el => {
     await Promise.allSettled(el.getAnimations().map(a => a.finished))
     const css = getComputedStyle(el)
-    const border = ["Top", "Right", "Bottom", "Left"].map(side =>
-      css["border" + side + "Width"] === "0px" || css["border" + side + "Color"] === "rgba(0, 0, 0, 0)")
+    const probe = document.createElement("span")
+    probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none"
+    document.body.append(probe)
+    probe.style.backgroundColor = "var(--card)"
+    const card = getComputedStyle(probe).backgroundColor
+    probe.style.backgroundColor = ""
+    probe.style.border = "1px solid var(--border)"
+    const expectedBorder = getComputedStyle(probe).borderTopColor
+    probe.remove()
+    const canvas = document.createElement("canvas")
+    canvas.width = canvas.height = 1
+    const ctx = canvas.getContext("2d")
+    const rgba = color => {
+      ctx.clearRect(0, 0, 1, 1)
+      ctx.fillStyle = color
+      ctx.fillRect(0, 0, 1, 1)
+      return [...ctx.getImageData(0, 0, 1, 1).data]
+    }
+    const background = css.backgroundColor
+    const backgroundRgba = rgba(background)
+    const borders = ["Top", "Right", "Bottom", "Left"].map(side => ({
+      width: Number.parseFloat(css["border" + side + "Width"]),
+      color: css["border" + side + "Color"],
+    }))
+    const borderRgba = rgba(borders[0].color)
+    const borderDistance = Math.hypot(
+      borderRgba[0] - backgroundRgba[0],
+      borderRgba[1] - backgroundRgba[1],
+      borderRgba[2] - backgroundRgba[2],
+    )
     return {
-      active: el.matches(":focus"), border, shadow: css.boxShadow,
+      active: el.matches(":focus"), hovered: el.matches(":hover"),
+      background, card, backgroundRgba,
+      borderVisible: borders.every(side => side.width >= 1) && borderRgba[3] > 0 &&
+        borderDistance >= 8 && borderDistance <= 96,
+      borderConsistent: borders.every(side =>
+        side.width === borders[0].width && side.color === borders[0].color &&
+        side.color === expectedBorder),
+      shadow: css.boxShadow,
       height: el.getBoundingClientRect().height,
       line: css.outlineStyle === "none" || css.outlineWidth === "0px" || css.outlineColor === "rgba(0, 0, 0, 0)",
     }
   })
-  assert.ok(state.active === focused && state.border.every(Boolean) && state.line &&
-    Math.abs(state.height - 36) < 1 &&
-    (focused ? state.shadow !== "none" && !state.shadow.includes("inset") && !state.shadow.includes("0px 0px 0px 2px") : state.shadow === "none"), JSON.stringify(state))
+  assert.ok(state.active === focused, JSON.stringify(state))
+  if (!focused && !state.hovered) {
+    assert.equal(state.background, state.card, JSON.stringify(state))
+    assert.ok(state.backgroundRgba[3] === 255 && state.backgroundRgba.slice(0, 3).every(channel => channel >= 245),
+      "浅色主题字段背景应为白色/卡片色：" + JSON.stringify(state))
+  }
+  assert.ok(state.borderVisible && state.borderConsistent, "字段应使用一致且可见的柔和边框：" + JSON.stringify(state))
+  assert.ok(state.line, "指针模式保持无外轮廓：" + JSON.stringify(state))
+  assert.ok(Math.abs(state.height - 36) < 1, "字段高度应保持 36px：" + JSON.stringify(state))
+  assert.ok(focused
+    ? state.shadow !== "none" && !state.shadow.includes("inset") && !state.shadow.includes("0px 0px 0px 2px")
+    : state.shadow === "none", JSON.stringify(state))
 }
 
 async function settings(page, mobile) {
@@ -84,6 +128,8 @@ async function settings(page, mobile) {
   await page.getByRole("heading", { name: "书库视图" }).waitFor()
   assert.equal(new URL(page.url()).searchParams.get("group"), "bookshelf")
   const view = page.locator('[id$="-view-mode"][data-slot="select-trigger"]').first()
+  await view.waitFor()
+  await softPicker(view, false)
   await view.click()
   await page.getByRole("listbox").waitFor()
   await ring(view)
@@ -92,6 +138,7 @@ async function settings(page, mobile) {
   await change(picker, "appearance")
   const custom = page.locator("#light-preset")
   await custom.waitFor()
+  await softPicker(custom, false)
   const original = await custom.innerText()
   await custom.click()
   await page.getByRole("listbox").waitFor()

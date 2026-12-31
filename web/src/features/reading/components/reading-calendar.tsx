@@ -29,6 +29,30 @@ function describeDay(day: ReadingCalendarDay): string {
   return `${day.date} · 有阅读`
 }
 
+function formatMonthRange(dates: string[]): string {
+  const months: { year: string; month: string }[] = []
+  for (const date of dates) {
+    const year = date.slice(0, 4)
+    const month = String(Number(date.slice(5, 7)))
+    const previous = months[months.length - 1]
+    if (
+      previous === undefined ||
+      previous.year !== year ||
+      previous.month !== month
+    ) {
+      months.push({ year, month })
+    }
+  }
+  const firstYear = months[0]?.year
+  const crossYear =
+    firstYear !== undefined && months.some((item) => item.year !== firstYear)
+  return months
+    .map(({ year, month }) =>
+      crossYear ? `${year}年${month}月` : `${month}月`,
+    )
+    .join(" · ")
+}
+
 function buildMonthLabels(
   weeks: (CalendarSlot | null)[][],
   firstDate: string,
@@ -164,6 +188,9 @@ export function ReadingCalendar({
   if (days === 30) {
     return (
       <div className="iread-home-streak" data-days={days}>
+        <p className="iread-home-streak__month-range">
+          {formatMonthRange(dates)}
+        </p>
         <div
           ref={calendar}
           className="iread-home-streak__calendar iread-home-streak__calendar--rows"

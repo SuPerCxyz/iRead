@@ -1,4 +1,4 @@
-import { Check, Ellipsis, LayoutGrid, List } from "lucide-react"
+import { Check, EllipsisVertical, LayoutGrid, List } from "lucide-react"
 import { DropdownMenu } from "radix-ui"
 import { useState, type RefObject } from "react"
 import { Link } from "react-router-dom"
@@ -99,7 +99,7 @@ export function LibraryToolbar({ shelfTitle, count, filtering, searchText, searc
       <DropdownMenu.Root modal={false}>
         <DropdownMenu.Trigger asChild>
           <Button type="button" variant={compact ? "ghost" : "outline"} size="icon" aria-label="更多书库操作" title="更多书库操作">
-            <Ellipsis aria-hidden="true" />
+            <EllipsisVertical aria-hidden="true" />
           </Button>
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>

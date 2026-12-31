@@ -679,13 +679,15 @@ html:not(.dark):not([data-palette])[data-accent="green"] {
   --iread-page-gap: calc(var(--spacing) * 6);
   --iread-mobile-nav-height: 0px;
   --iread-mobile-nav-offset: calc(var(--iread-mobile-nav-height) + env(safe-area-inset-bottom));
-  /* 标准字段与普通按钮共用高度；紧凑图标和筛选 chip 保留单独语义尺寸。 */
+  /* 标准字段共用高度、卡片色表面与柔和边框；紧凑图标和筛选 chip 保留单独语义尺寸。 */
   --iread-control-height: calc(var(--spacing) * 9);
   --iread-control-radius: var(--radius-md);
-  --iread-control-surface: color-mix(in srgb, var(--foreground) 6%, var(--card));
+  --iread-control-surface: var(--card);
   --iread-control-surface-hover: color-mix(in srgb, var(--foreground) 9%, var(--card));
+  --iread-control-border: var(--border);
   --iread-chip-height: calc(var(--spacing) * 8);
   --iread-streak-weeks: 53;
+  --iread-streak-cell-size: 1.75rem;
 }
 
 html[data-density="compact"] {
@@ -749,7 +751,7 @@ html[data-density="relaxed"] {
   textarea,
   [data-slot="select-trigger"]
 ) {
-  border: 1px solid transparent;
+  border: 1px solid var(--iread-control-border);
   border-radius: var(--iread-control-radius);
   background-color: var(--iread-control-surface);
   box-shadow: none;
@@ -2741,8 +2743,17 @@ html:has([data-bottom-navigation]) {
 
 /* 连续阅读热力图：桌面按周列，移动与独立窗口按自然周行。 */
 .iread-home-streak {
+  --iread-streak-gap: .25rem;
   min-width: 0;
   color: var(--muted-foreground);
+}
+
+.iread-home-streak__month-range {
+  margin: 0 0 var(--iread-streak-gap);
+  color: inherit;
+  font-size: .75rem;
+  line-height: 1.25;
+  white-space: nowrap;
 }
 
 .iread-home-streak__calendar {
@@ -2751,14 +2762,14 @@ html:has([data-bottom-navigation]) {
 }
 
 .iread-home-streak__calendar--rows {
-  --iread-streak-gap: .25rem;
-  width: min(100%, 17rem);
-  row-gap: .25rem;
+  width: fit-content;
+  max-width: 100%;
+  row-gap: var(--iread-streak-gap);
 }
 
 .iread-home-streak__row-weekdays {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, var(--iread-streak-cell-size)));
   column-gap: var(--iread-streak-gap);
   font-size: .625rem;
   line-height: 1;
@@ -2767,7 +2778,7 @@ html:has([data-bottom-navigation]) {
 
 .iread-home-streak__rows {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, var(--iread-streak-cell-size)));
   gap: var(--iread-streak-gap);
 }
 
@@ -7126,7 +7137,7 @@ html:has(.iread-reader-shell, .iread-document-preview) { min-width: 0; }
   [data-slot="button"][data-search-field-trigger="true"] {
   height: var(--iread-control-height);
   min-height: var(--iread-control-height);
-  border: 1px solid transparent;
+  border: 1px solid var(--iread-control-border);
   border-radius: var(--iread-control-radius);
   background-color: var(--iread-control-surface);
   box-shadow: none;

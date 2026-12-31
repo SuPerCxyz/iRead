@@ -87,15 +87,40 @@ async function layout(page, width, height) {
     const rect = box.getBoundingClientRect()
     const controls = [...box.querySelectorAll('input[type="search"],button')]
       .filter(el => el.offsetWidth && el.getAttribute("aria-label") !== "清空搜索")
+    const probe = document.createElement("span")
+    probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none"
+    document.body.append(probe)
+    probe.style.backgroundColor = "var(--card)"
+    const card = getComputedStyle(probe).backgroundColor
+    probe.remove()
+    const canvas = document.createElement("canvas")
+    canvas.width = canvas.height = 1
+    const ctx = canvas.getContext("2d")
+    const rgba = color => {
+      ctx.clearRect(0, 0, 1, 1)
+      ctx.fillStyle = color
+      ctx.fillRect(0, 0, 1, 1)
+      return [...ctx.getImageData(0, 0, 1, 1).data]
+    }
     return { width: document.documentElement.scrollWidth, left: rect.left, right: rect.right, height: rect.height,
+      card, cardRgba: rgba(card),
       items: controls.map(el => {
         const r = el.getBoundingClientRect()
         const css = getComputedStyle(el)
+        const backgroundRgba = rgba(css.backgroundColor)
+        const borderRgba = rgba(css.borderTopColor)
         return {
           name: el.getAttribute("aria-label") || el.textContent,
           field: el.hasAttribute("data-search-field-trigger"),
+          hovered: el.matches(":hover"),
           height: r.height, x: r.x, y: r.y + r.height / 2, end: r.right,
-          background: css.backgroundColor, borderColor: css.borderTopColor,
+          background: css.backgroundColor, backgroundRgba,
+          borderColor: css.borderTopColor, borderWidth: Number.parseFloat(css.borderTopWidth), borderRgba,
+          borderDistance: Math.hypot(
+            borderRgba[0] - backgroundRgba[0],
+            borderRgba[1] - backgroundRgba[1],
+            borderRgba[2] - backgroundRgba[2],
+          ),
           shadow: css.boxShadow, radius: css.borderTopLeftRadius,
         }
       }) }
@@ -107,9 +132,21 @@ async function layout(page, width, height) {
   const others = [book, ...items.filter(el => ["筛选", "导出"].includes(el.name))]
   assert.equal(others.length, 3, JSON.stringify(positions))
   assert.ok([search, ...others].every(node => Math.abs(node.height - 36) < 1), JSON.stringify(positions))
+  assert.ok(positions.cardRgba[3] === 255 && positions.cardRgba.slice(0, 3).every(channel => channel >= 245),
+    "浅色主题卡片应为白色")
+  for (const control of [search, book]) {
+    if (!control.hovered) {
+      assert.equal(control.background, positions.card, "字段应使用主题卡片色")
+      assert.deepEqual(control.backgroundRgba, positions.cardRgba, "字段应使用主题卡片色")
+    }
+    assert.ok(control.borderWidth >= 1 && control.borderRgba[3] > 0 &&
+      control.borderDistance >= 8 && control.borderDistance <= 96,
+      "字段应使用可见柔和边框：" + JSON.stringify(control))
+  }
   assert.equal(book.field, true, "非 icon-only 的 picker 触发器应使用字段语义")
-  assert.equal(book.background, search.background, "picker 触发器应与输入框共享柔和表面")
-  assert.equal(book.borderColor, search.borderColor, "picker 触发器应使用透明边框")
+  assert.equal(book.background, search.background, "picker 触发器应与输入框共享卡片色表面")
+  assert.equal(book.borderColor, search.borderColor, "picker 触发器应与输入框共享可见柔和边框")
+  assert.equal(book.borderWidth, search.borderWidth, "picker 触发器应与输入框共享边框宽度")
   assert.equal(book.radius, search.radius, "picker 触发器应与输入框共享圆角")
   assert.equal(book.shadow, "none", "picker 触发器不应保留默认阴影")
   const filterAction = items.find(el => el.name === "筛选")
@@ -117,7 +154,8 @@ async function layout(page, width, height) {
   assert.ok(filterAction && exportAction, JSON.stringify(positions))
   assert.ok(
     [filterAction, exportAction].every(action =>
-      action.background !== book.background && action.borderColor !== book.borderColor),
+      action.field === false && action.shadow !== "none" && action.shadow !== book.shadow &&
+      action.backgroundRgba[3] === 255 && action.borderRgba[3] > 0),
     "普通筛选与导出动作应保留 outline 语义",
   )
   assert.ok(others.every(el => Math.abs(el.y - book.y) <= 4 && el.end <= positions.right + 1), JSON.stringify(positions))

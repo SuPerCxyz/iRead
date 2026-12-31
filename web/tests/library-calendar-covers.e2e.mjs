@@ -11,6 +11,19 @@ const browser = await ({ chromium, webkit })[engine].launch()
 const options = { baseURL: base.origin, locale: "zh-CN", timezoneId: "Asia/Shanghai" }
 const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
 const day = offset => new Date(Date.parse(today) - offset * 86400000).toISOString().slice(0, 10)
+function monthRangeLabel(endDate, days) {
+  const months = []
+  for (let offset = days - 1; offset >= 0; offset -= 1) {
+    const date = new Date(Date.parse(endDate) - offset * 86400000).toISOString().slice(0, 10)
+    const year = date.slice(0, 4)
+    const month = String(Number(date.slice(5, 7)))
+    const previous = months.at(-1)
+    if (!previous || previous.year !== year || previous.month !== month) months.push({ year, month })
+  }
+  const crossYear = months.length > 0 && months.some(item => item.year !== months[0].year)
+  return months.map(({ year, month }) =>
+    crossYear ? `${year}年${month}月` : `${month}月`).join(" · ")
+}
 const readingSessions = [365, 364, 210, 190, 92, 91, 90, 89, 24, 19, 14, 11, 10, 7, 6, 4, 2, 1, 0]
   .map((offset, index) => ({
     offset,
@@ -139,6 +152,13 @@ async function calendar(page, api, name, days) {
   const cells = page.locator("[data-home-streak-day]")
   await cells.nth(days - 1).waitFor()
   assert.equal(await cells.count(), days)
+  const monthRange = page.locator(".iread-home-streak__month-range")
+  if (days === 30) {
+    await monthRange.waitFor({ state: "visible" })
+    assert.equal((await monthRange.textContent())?.trim(), monthRangeLabel(today, days))
+  } else {
+    assert.equal(await monthRange.count(), 0)
+  }
   const layout = await cells.evaluateAll(nodes => nodes.map(n => {
     const r = n.getBoundingClientRect()
     return {
@@ -183,6 +203,12 @@ async function calendar(page, api, name, days) {
   if (days === 30) {
     assert.equal(xs.size, 7)
     assert.ok([5, 6].includes(ys.size))
+    assert.ok(Math.abs(gridInfo.columnGap - 4) <= .5 && Math.abs(gridInfo.rowGap - 4) <= .5,
+      `30 天热力图横纵间距应约 4px：${gridInfo.columnGap}/${gridInfo.rowGap}`)
+    for (const cell of layout) {
+      assert.ok(Math.abs(cell.width - 28) <= 1 && Math.abs(cell.height - 28) <= 1,
+        `30 天日期块应约 28px：${cell.date} ${cell.width}×${cell.height}`)
+    }
     const placeholders = await page.locator(".iread-home-streak__placeholder").evaluateAll(nodes => nodes.map(node => {
       const rect = node.getBoundingClientRect()
       return {
@@ -555,7 +581,9 @@ async function library(page, api, name) {
   await menu.waitFor()
   if (!mobile) await page.waitForFunction(() => document.activeElement.closest(".iread-book-list__actions"))
   if (mobile) {
-    await button(page, "更多书库操作").tap()
+    const more = button(page, "更多书库操作")
+    await assertVerticalActions(more, "移动端书库顶栏更多操作")
+    await more.tap()
     await page.getByRole("menuitem", { name: "多选" }).tap()
   } else await button(page, "多选").click()
   await row.locator(".iread-book-select").click()
@@ -603,6 +631,13 @@ async function yearBoundary(page, days) {
       await route.fulfill({ response, json })
     })
     await page.goto("/")
+    if (days === 30) {
+      const range = page.locator(".iread-home-streak__month-range")
+      await range.waitFor({ state: "visible" })
+      assert.equal((await range.textContent())?.trim(), monthRangeLabel(end, days))
+    } else {
+      assert.equal(await page.locator(".iread-home-streak__month-range").count(), 0)
+    }
     const daysShown = page.locator("[data-home-streak-day]")
     await daysShown.nth(days - 1).waitFor()
     assert.equal(await daysShown.count(), days)

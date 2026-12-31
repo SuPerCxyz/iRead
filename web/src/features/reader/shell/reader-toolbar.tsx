@@ -4,7 +4,7 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
-  Ellipsis,
+  EllipsisVertical,
   ListTree,
   Maximize,
   Minimize,
@@ -708,7 +708,7 @@ export function ReaderBottomToolbar({
           data-reader-more-trigger
           onClick={() => setMoreOpen(true)}
         >
-          <Ellipsis aria-hidden="true" />
+          <EllipsisVertical aria-hidden="true" />
         </Button>
       ) : null}
 
