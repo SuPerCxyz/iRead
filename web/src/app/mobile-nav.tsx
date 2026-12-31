@@ -4,11 +4,15 @@ import { SidebarMenuButton } from "@/components/ui/sidebar"
 
 import { APP_NAV_ITEMS } from "./nav-items"
 
-export function MobileNav() {
+export function MobileNav({ installed }: { installed: boolean }) {
   const location = useLocation()
 
   return (
-    <nav className="iread-mobile-nav" aria-label="主要导航">
+    <nav
+      className="iread-mobile-nav"
+      data-installed-pwa={installed ? "true" : undefined}
+      aria-label="主要导航"
+    >
       <ul className="iread-mobile-nav__list">
         {APP_NAV_ITEMS.map((item) => {
           const isActive = item.isActive(location.pathname)

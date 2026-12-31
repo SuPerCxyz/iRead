@@ -11,8 +11,28 @@ const browser = await ({ chromium, webkit })[engine].launch()
 const options = { baseURL: base.origin, locale: "zh-CN", timezoneId: "Asia/Shanghai" }
 const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
 const day = offset => new Date(Date.parse(today) - offset * 86400000).toISOString().slice(0, 10)
+const readingSessions = [365, 364, 210, 190, 92, 91, 90, 89, 24, 19, 14, 11, 10, 7, 6, 4, 2, 1, 0]
+  .map((offset, index) => ({
+    offset,
+    seconds: offset === 4 ? 0 : [60, 120, 180, 240][index % 4],
+  }))
 const count = 104
 const button = (page, name) => page.getByRole("button", { name, exact: true })
+async function assertVerticalActions(locator, context) {
+  await locator.waitFor({ state: "visible" })
+  await locator.scrollIntoViewIfNeeded()
+  const icon = locator.locator("svg")
+  await icon.waitFor({ state: "visible" })
+  assert.equal(await icon.count(), 1, context)
+  assert.ok(
+    await icon.evaluate((node) => node.classList.contains("lucide-ellipsis-vertical")),
+    `${context}应使用竖向三点图标`,
+  )
+  assert.ok(
+    await icon.evaluate((node) => !node.classList.contains("lucide-ellipsis")),
+    `${context}不应使用横向省略号`,
+  )
+}
 const shot = async (page, name) => {
   if (process.env.IREAD_PANEL_SHOTS) await page.screenshot({
     path: process.env.IREAD_PANEL_SHOTS + "/" + engine + "-" + name + ".jpg", quality: 95, animations: "disabled",
@@ -82,11 +102,12 @@ async function seed(context, api) {
     assert.ok(Date.now() - start < 40000, "等待封面索引")
     await new Promise(resolve => setTimeout(resolve, 150))
   }
-  for (const offset of [365, 364, 210, 190, 92, 91, 90, 89, 24, 19, 14, 11, 10, 7, 6, 4, 2, 1, 0]) {
-    const startedAt = day(offset) + "T00:00:00+08:00"
+  for (const item of readingSessions) {
+    const startedAt = day(item.offset) + "T00:00:00+08:00"
+    const elapsed = Math.max(item.seconds, 60)
     assert.equal((await api.post("/api/v1/reading/sessions", {
-      bookId: ids[0], profile: "web", runId: randomUUID(), durationSeconds: offset === 4 ? 0 : 60,
-      startedAt, endedAt: new Date(Date.parse(startedAt) + 60000).toISOString(),
+      bookId: ids[0], profile: "web", runId: randomUUID(), durationSeconds: item.seconds,
+      startedAt, endedAt: new Date(Date.parse(startedAt) + elapsed * 1000).toISOString(),
     })).status, 201)
   }
   for (const [i, id] of ids.slice(-12).entries()) {
@@ -103,48 +124,140 @@ async function seed(context, api) {
 
 async function calendar(page, api, name, days) {
   const year = (await api.get("/api/v1/reading/stats?range=year&tz=Asia%2FShanghai")).payload.data
-  const dates = year.recentReadingDates
-  assert.deepEqual(dates, [364, 210, 190, 92, 91, 90, 89, 24, 19, 14, 11, 10, 7, 6, 2, 1, 0].map(day))
+  const recent = readingSessions.filter(item => item.offset < 365 && item.seconds > 0)
+  assert.deepEqual(year.recentReadingDates, recent.map(item => day(item.offset)))
+  assert.deepEqual(year.recentReadingDays, recent.map(item => ({ date: day(item.offset), seconds: item.seconds })))
   assert.equal(year.currentStreak, 3)
   assert.equal(year.longestStreak, 4)
-  assert.ok(!Object.hasOwn((await api.get("/api/v1/reading/stats?range=week")).payload.data, "recentReadingDates"))
+  const week = (await api.get("/api/v1/reading/stats?range=week")).payload.data
+  assert.ok(!Object.hasOwn(week, "recentReadingDates"))
+  assert.ok(!Object.hasOwn(week, "recentReadingDays"))
   await page.goto("/")
+  assert.equal(await page.locator("[data-home-streak]").count(), 0)
+  assert.equal(await page.locator(".iread-home-streak__summary, .iread-home-streak__status").count(), 0)
+  assert.equal(await page.getByText("最长 4 天", { exact: true }).count(), 0)
   const cells = page.locator("[data-home-streak-day]")
   await cells.nth(days - 1).waitFor()
-  await page.locator('[data-home-streak="3"]').waitFor()
   assert.equal(await cells.count(), days)
-  assert.equal(await page.locator("[data-home-streak]").innerText(), "3")
-  await page.getByText("最长 4 天", { exact: true }).waitFor()
   const layout = await cells.evaluateAll(nodes => nodes.map(n => {
     const r = n.getBoundingClientRect()
-    return [n.dataset.homeStreakDay, n.dataset.active, r.left, r.top, r.right]
+    return {
+      date: n.dataset.homeStreakDay,
+      active: n.dataset.active,
+      level: Number(n.dataset.level),
+      label: n.getAttribute("aria-label"),
+      title: n.getAttribute("title"),
+      left: r.left,
+      top: r.top,
+      width: r.width,
+      height: r.height,
+    }
   }))
-  assert.deepEqual(layout.map(row => row[0]), Array.from({ length: days }, (_, n) => day(days - 1 - n)))
-  assert.deepEqual(layout.filter(row => row[1] === "true").map(row => row[0]), dates.filter(date => date >= day(days - 1)))
-  assert.equal(new Set(layout.map(row => Math.round(row[3]))).size, 7)
-  const weeks = new Set(layout.map(row => Math.round(row[2]))).size
+  assert.deepEqual(layout.map(row => row.date), Array.from({ length: days }, (_, n) => day(days - 1 - n)))
+  assert.deepEqual(
+    layout.filter(row => row.active === "true").map(row => row.date),
+    readingSessions.filter(item => item.offset < days && item.seconds > 0).map(item => day(item.offset)),
+  )
+  const grid = page.locator(".iread-home-streak__rows, .iread-home-streak__calendar--columns").first()
+  const gridInfo = await grid.evaluate(el => {
+    const style = getComputedStyle(el)
+    const rect = el.getBoundingClientRect()
+    return {
+      left: rect.left,
+      weeksVariable: style.getPropertyValue("--iread-streak-weeks").trim(),
+      rowGap: Number.parseFloat(style.rowGap),
+      columnGap: Number.parseFloat(style.columnGap),
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }
+  })
+  assert.ok(gridInfo.rowGap > 0 && Math.abs(gridInfo.rowGap - gridInfo.columnGap) <= 0.01,
+    `热力图横纵间距应一致：${gridInfo.columnGap}/${gridInfo.rowGap}`)
+  assert.ok(gridInfo.scrollWidth <= gridInfo.clientWidth + 1, "热力图不得横向滚动")
+  for (const cell of layout) {
+    assert.ok(cell.width > 0 && Math.abs(cell.width - cell.height) <= 0.75,
+      `日期块应为正方形：${cell.date} ${cell.width}×${cell.height}`)
+  }
+  const xs = new Set(layout.map(row => Math.round(row.left)))
+  const ys = new Set(layout.map(row => Math.round(row.top)))
   if (days === 30) {
-    assert.ok([5, 6].includes(weeks))
-    assert.ok(await page.locator(".iread-home-streak__scroll").evaluate(el => el.scrollWidth <= el.clientWidth + 1))
-    assert.ok(layout[0][2] >= 0)
-  } else assert.equal(weeks, 53)
-  assert.ok(layout.at(-1)[4] <= page.viewportSize().width && layout.at(-1)[2] > 0, "今日应在可视区域")
+    assert.equal(xs.size, 7)
+    assert.ok([5, 6].includes(ys.size))
+    const placeholders = await page.locator(".iread-home-streak__placeholder").evaluateAll(nodes => nodes.map(node => {
+      const rect = node.getBoundingClientRect()
+      return {
+        width: rect.width,
+        height: rect.height,
+        visibility: getComputedStyle(node).visibility,
+      }
+    }))
+    assert.ok(placeholders.length > 0, "首尾不完整周应使用不可见占位")
+    for (const placeholder of placeholders) {
+      assert.equal(placeholder.visibility, "hidden")
+      assert.ok(Math.abs(placeholder.width - placeholder.height) <= 0.75)
+    }
+    for (const cell of layout) {
+      const column = Math.round((cell.left - gridInfo.left) / (cell.width + gridInfo.columnGap))
+      const weekday = (new Date(cell.date + "T00:00:00Z").getUTCDay() + 6) % 7
+      assert.equal(column, weekday, `${cell.date} 应位于自然周对应列`)
+    }
+  } else {
+    assert.equal(gridInfo.weeksVariable, "53", "365 天应共用 --iread-streak-weeks=53")
+    assert.equal(xs.size, 53, `365 天应铺满 53 个自然周，实际 ${xs.size}`)
+    assert.equal(ys.size, 7)
+    assert.ok(
+      await page.locator(".iread-home-streak__month").evaluateAll(nodes =>
+        nodes.filter(node => (node.textContent ?? "").trim().length > 0).length,
+      ) >= 10,
+    )
+    assert.ok(await page.locator(".iread-home-streak__weekday").filter({ hasText: /\S/ }).count() >= 4)
+  }
+  const levelColors = await page.locator(".iread-home-streak").evaluate(root => {
+    const colors = {}
+    for (const level of [0, 1, 2, 3, 4]) {
+      const cell = root.querySelector(`[data-home-streak-day][data-level="${level}"]`)
+      colors[level] = cell ? getComputedStyle(cell, "::before").backgroundColor : null
+    }
+    return colors
+  })
+  assert.ok(Object.values(levelColors).every(Boolean), JSON.stringify(levelColors))
+  assert.equal(new Set(Object.values(levelColors)).size, 5, "0 分钟与四档阅读时长应使用不同颜色")
+  assert.equal(
+    await page.locator('[data-home-streak-day="' + today + '"]').getAttribute("aria-label"),
+    today + " · 阅读 3 分钟",
+  )
+  assert.equal(
+    await page.locator('[data-home-streak-day="' + day(4) + '"]').getAttribute("aria-label"),
+    day(4) + " · 无阅读",
+  )
+  assert.ok(layout.at(-1).left + layout.at(-1).width <= page.viewportSize().width && layout.at(-1).left > 0,
+    "今日应在可视区域")
   await cells.last().scrollIntoViewIfNeeded()
   await shot(page, name + "-calendar")
   await edge(page.locator(".iread-home-widget").first())
   await edge(page.locator(".iread-home__continue").first())
-  const status = page.locator(".iread-home-streak__status")
+
   await cells.last().click()
-  await status.filter({ hasText: today }).waitFor()
-  const active = await status.innerText()
-  await cells.nth(days - 5).click()
-  await status.filter({ hasText: day(4) }).waitFor()
-  assert.notEqual((await status.innerText()).replace(day(4), ""), active.replace(today, ""))
-  await cells.nth(days - 5).press("Home")
+  assert.equal(await cells.last().getAttribute("aria-pressed"), "true")
+  assert.notEqual(await cells.last().evaluate(el => getComputedStyle(el).boxShadow), "none")
+  await page.locator('[data-home-streak-day="' + day(4) + '"]').click()
+  assert.equal(await page.locator('[data-home-streak-day="' + day(4) + '"]').getAttribute("aria-pressed"), "true")
+  assert.equal(await cells.last().getAttribute("aria-pressed"), "false")
+  assert.equal(await page.locator('[data-home-streak-day][aria-pressed="true"]').count(), 1)
+
+  await cells.last().focus()
+  await page.keyboard.press("ArrowLeft")
+  await page.waitForFunction(date => document.activeElement?.dataset.homeStreakDay === date,
+    day(days === 30 ? 1 : 7))
+  await cells.last().focus()
+  await page.keyboard.press("ArrowUp")
+  await page.waitForFunction(date => document.activeElement?.dataset.homeStreakDay === date,
+    day(days === 30 ? 7 : 1))
+  await page.keyboard.press("Home")
   await page.waitForFunction(date => document.activeElement?.dataset.homeStreakDay === date, day(days - 1))
-  await cells.first().press("End")
+  await page.keyboard.press("End")
   await page.waitForFunction(date => document.activeElement?.dataset.homeStreakDay === date, today)
-  console.log("PASS", name, days, "天含今日，空日、跨年、首尾、当前与最长连续")
+  console.log("PASS", name, days, "天自然周日历、正方形、间距、色阶、键盘与无障碍")
 }
 
 async function view(page, api, mode, columns, ratio) {
@@ -186,7 +299,7 @@ async function run() {
     if (mobile) await page.addInitScript(() => Object.defineProperty(navigator, "standalone", { value: true }))
     if (process.argv.includes("--baseline")) {
       await page.goto("/")
-      await page.locator("[data-home-streak]").waitFor()
+      await page.locator(".iread-home-streak__day").first().waitFor()
       await shot(page, name + "-old-calendar")
       for (const mode of ["grid", "list"]) {
         await view(page, api, mode, 4, "3:4")
@@ -208,6 +321,16 @@ async function run() {
     page.setDefaultTimeout(6500)
     if (app) await page.addInitScript(() => Object.defineProperty(navigator, "standalone", { value: true }))
     await calendar(page, api, name, name === "narrow" ? 365 : 30)
+    await nav(page, touch || app, app)
+    if (name === "mobile" || name === "installed") {
+      await page.goto("/library")
+      await assertVerticalActions(
+        page.locator("[data-book-actions-trigger]").first(),
+        name + " 更多操作",
+      )
+      await page.goto("/")
+      await page.locator("[data-home-streak-day]").last().waitFor()
+    }
     if (app) {
       const days = page.locator(".iread-home-streak__day")
       const cell = await days.first().boundingBox()
@@ -218,7 +341,7 @@ async function run() {
     if (touch) {
       await page.setViewportSize({ width: height, height: width })
       await page.locator('[data-home-streak-day]').last().scrollIntoViewIfNeeded()
-      assert.ok(await page.locator(".iread-home-streak__scroll").evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+      assert.ok(await page.locator(".iread-home-streak__calendar").evaluate(el => el.scrollWidth <= el.clientWidth + 1))
     }
     if (name === "mobile" || name === "narrow") await yearBoundary(page, name === "mobile" ? 30 : 365)
     await page.close()
@@ -331,9 +454,14 @@ async function edge(locator, nested = false) {
     : surface.shadow !== "none" && surface.color !== "rgba(0, 0, 0, 0)"), JSON.stringify([locator.toString(), surface]))
 }
 
-async function nav(page, mobile) {
+async function nav(page, mobile, installed = false) {
   const target = page.locator(".iread-mobile-nav")
   if (!mobile) return target.waitFor({ state: "hidden" })
+  assert.equal(
+    await target.getAttribute("data-installed-pwa"),
+    installed ? "true" : null,
+    "底栏应仅在独立安装窗口中标记 PWA",
+  )
   const style = () => target.evaluate(el => {
     const css = getComputedStyle(el)
     const alpha = color => {
@@ -349,7 +477,10 @@ async function nav(page, mobile) {
     await page.emulateMedia({ colorScheme })
     await page.waitForFunction(dark => document.documentElement.classList.contains("dark") === dark, colorScheme === "dark")
     const [position, line, blur, bg, bottom, edge] = await style()
-    assert.ok(Math.abs(bg - (colorScheme === "dark" ? .68 : .64)) < .012 && Math.abs(edge - .08) < .012, JSON.stringify([colorScheme, bg, edge]))
+    const expected = installed
+      ? (colorScheme === "dark" ? .54 : .50)
+      : (colorScheme === "dark" ? .68 : .64)
+    assert.ok(Math.abs(bg - expected) < .012 && Math.abs(edge - .08) < .012, JSON.stringify([colorScheme, installed, bg, edge]))
     assert.ok(position === "fixed" && line === "1px" && blur.includes("blur(20px)") && bottom === page.viewportSize().height, JSON.stringify([position, line, blur, bg, bottom]))
   }
   if (engine === "chromium") {
@@ -371,10 +502,11 @@ async function nav(page, mobile) {
 async function library(page, api, name) {
   const mobile = name === "phone"
   await view(page, api, "grid", 4, "3:4")
-  await nav(page, mobile)
+  await nav(page, mobile, mobile)
   const width = await covers(page, false, 4 / 3)
   await shot(page, name + "-grid")
   const first = page.locator(".iread-book-card").first()
+  await assertVerticalActions(first.locator("[data-book-actions-trigger]"), "网格卡片更多操作")
   const actions = first.locator(".iread-book-card__actions button")
   if (mobile) await actions.tap()
   else await actions.click()
@@ -404,6 +536,7 @@ async function library(page, api, name) {
   const rows = page.locator(".iread-book-list__item")
   const row = rows.first()
   const menu = row.locator(".iread-book-list__actions button")
+  await assertVerticalActions(row.locator("[data-book-actions-trigger]"), "列表更多操作")
   assert.ok(await row.evaluate(el => {
     const s = getComputedStyle(el)
     const title = getComputedStyle(el.querySelector(".iread-book-list__title"))
@@ -452,13 +585,21 @@ async function library(page, api, name) {
 // 仅固定浏览器时钟和年统计返回，跨年、闰日不依赖测试机当前日期。
 async function yearBoundary(page, days) {
   const range = "**/api/v1/reading/stats?**"
-  for (const [end, earlier] of [["2025-01-02", "2024-12-31"], ["2024-03-01", "2024-02-29"]]) {
+  for (const [index, [end, earlier]] of [["2025-01-02", "2024-12-31"], ["2024-03-01", "2024-02-29"]].entries()) {
     await page.clock.setFixedTime(new Date(end + "T08:00:00+08:00"))
     await page.route(range, async route => {
       if (new URL(route.request().url()).searchParams.get("range") !== "year") return route.continue()
       const response = await route.fetch()
       const json = await response.json()
       json.data.recentReadingDates = [earlier, end]
+      if (index === 0) {
+        json.data.recentReadingDays = [
+          { date: earlier, seconds: 120 },
+          { date: end, seconds: 60 },
+        ]
+      } else {
+        delete json.data.recentReadingDays
+      }
       await route.fulfill({ response, json })
     })
     await page.goto("/")
@@ -469,7 +610,10 @@ async function yearBoundary(page, days) {
     await marked.nth(1).waitFor()
     assert.deepEqual(await marked.evaluateAll(days => days.map(el => el.dataset.homeStreakDay)), [earlier, end])
     await marked.first().click()
-    await page.getByRole("status").filter({ hasText: earlier + " · 有阅读" }).waitFor()
+    assert.equal(await marked.first().getAttribute("aria-pressed"), "true")
+    const label = await marked.first().getAttribute("aria-label")
+    assert.equal(label, index === 0 ? earlier + " · 阅读 2 分钟" : earlier + " · 有阅读")
+    assert.equal(await marked.first().getAttribute("title"), label)
     await page.unroute(range)
   }
 }

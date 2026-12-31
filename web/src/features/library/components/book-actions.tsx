@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { BookOpen, BookmarkPlus, CircleCheck, Database, Download, Ellipsis, Heart, Info, Pencil, RefreshCw, RotateCcw } from "lucide-react"
+import { BookOpen, BookmarkPlus, CircleCheck, Database, Download, EllipsisVertical, Heart, Info, Pencil, RefreshCw, RotateCcw } from "lucide-react"
 import { DropdownMenu } from "radix-ui"
 import { useRef, useState, type ComponentProps } from "react"
 import { createPath, Link, useLocation, useNavigate } from "react-router-dom"
@@ -189,7 +189,7 @@ export function BookActions({
             data-book-actions-trigger
             aria-label={`更多操作《${book.title}》`}
           >
-            <Ellipsis aria-hidden="true" />
+            <EllipsisVertical aria-hidden="true" />
             {inline && !iconOnly ? <span className="iread-book-actions__label">更多</span> : null}
           </Button>
         </DropdownMenu.Trigger>

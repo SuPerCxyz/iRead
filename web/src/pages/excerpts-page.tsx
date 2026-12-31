@@ -85,12 +85,13 @@ export function ExcerptsPage() {
             bookTitle={bookId ? bookLabel : "全部书摘"} search={keyword}
             disabled={input.trim() !== keyword || !first?.items.length} />
           {chips.length > 0 && <div className="iread-excerpts__chips" role="group" aria-label="已选筛选条件">
-            {chips.map(chip => <Button key={chip.key} size="sm" variant="secondary"
+            {chips.map(chip => <Button key={chip.key} size="sm" variant="secondary" className="iread-chip"
               title={chip.value} aria-label={"移除" + chip.label + "：" + chip.value}
               onClick={() => chip.key === "search" ? select({}, true) : select({ [chip.key]: "" })}>
               <span>{chip.value}</span><X />
             </Button>)}
-            <Button variant="ghost" size="sm" onClick={() => select({ book: "", type: "", color: "", tag: "" }, true)}>清除筛选</Button>
+            <Button variant="ghost" size="sm" className="iread-chip"
+              onClick={() => select({ book: "", type: "", color: "", tag: "" }, true)}>清除筛选</Button>
           </div>}
         </header>
         <div className="iread-excerpts__summary">

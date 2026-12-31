@@ -10,6 +10,7 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
 
+import { parseShelfParam } from "@/features/library/shelves/shelf"
 import { isDownloadedLibrary } from "@/features/offline/routes"
 import { METADATA_SOURCES_PATH, normalizePathname } from "@/lib/path"
 
@@ -28,8 +29,13 @@ function buildCrumbs(pathname: string, search: string): Crumb[] {
   if (path === "/library") {
     const params = new URLSearchParams(search)
     const manage = params.get("manage")
+    const legacySeries = params.get("series")?.trim()
+    const shelf = parseShelfParam(params.get("shelf")) ??
+      (legacySeries ? parseShelfParam(`series:${legacySeries}`) : null)
+    const seriesTitle = shelf?.kind === "series" ? shelf.name : ""
     const current = params.get("scope") === "text" ? "搜索正文"
-      : manage === "series" ? "管理系列" : manage === "trash" ? "回收站" : manage !== null ? "批量整理"
+      : manage === "series" ? (seriesTitle || "批量整理")
+      : manage === "trash" ? "回收站" : manage !== null ? "批量整理"
       : isDownloadedLibrary(path, search) ? "已下载" : null
     return current ? [{ label: "首页", to: "/" }, { label: "书库", to: "/library" }, { label: current }]
       : [{ label: "首页", to: "/" }, { label: "书库" }]

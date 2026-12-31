@@ -61,7 +61,7 @@ async function checkDownloads(page, id) {
   await page.reload()
   await content.locator("summary").click()
   assert.equal(await limit.inputValue(), "18")
-  await page.getByRole("link", { name: "返回书库", exact: true }).click()
+  await page.locator(".iread-topbar__back").click()
   await page.waitForURL(base.origin + "/library")
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
   await page.goto("/books/" + id)
@@ -95,7 +95,7 @@ async function checkDownloads(page, id) {
   await cdp?.detach()
   await ctx.setOffline(false)
   if (await button(page, "重新连接").isVisible()) await button(page, "重新连接").click({ timeout: 1200 }).catch(() => {})
-  await page.getByRole("link", { name: "返回书库", exact: true }).waitFor()
+  await page.locator(".iread-topbar__back").waitFor()
 }
 
 async function inspectPages(page, id) {

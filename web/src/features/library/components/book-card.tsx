@@ -26,7 +26,7 @@ interface BookCardProps {
   libraryDetail?: LibraryDetailOrigin
   onAddToShelf?: (restoreFocus: (event: Event) => void) => void
   onFeedback?: (feedback: BookActionFeedback) => void
-  /** compact：首页最近添加小卡，只保留封面 + 2 行标题 + 小进度点。 */
+  /** compact：首页最近添加小卡，只保留封面 + 2 行标题。 */
   variant?: "standard" | "compact"
 }
 
@@ -65,14 +65,6 @@ export function BookCard({
           aria-label={coverLabel}
         >
           <BookCover book={book} variant="grid" ratio="2:3" />
-          {book.progress !== null ? (
-            <span
-              className="iread-book-card__compact-dot"
-              data-progress-dot
-              title={`已读 ${formatProgressPercent(book.progress.progressPercent)}`}
-              aria-hidden="true"
-            />
-          ) : null}
         </Link>
         <Link
           className="iread-book-card__link"

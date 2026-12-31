@@ -6,11 +6,15 @@ import {
   parseReadingGoal,
   parseReadingStats,
   readingBarLevel,
+  readingCalendarWeekCount,
+  readingCalendarDays,
   readingDateInTimeZone,
   readingDaySeries,
+  readingHeatLevel,
   readingWeekDates,
   recentReadingDates,
   remainingReadingCopy,
+  shiftReadingDate,
   validateGoalTarget,
 } from "../src/features/reading/types"
 
@@ -220,9 +224,28 @@ it("includes today and leap day in a rolling 365-day calendar, independently of 
   expect(dates).toContain("2024-02-29")
   expect(dates[364]).toBe("2025-01-01")
   const recent = ["2024-02-29", "2025-01-01"]
-  expect(parseReadingStats({ ...STATS_PAYLOAD, range: "year", recentReadingDates: recent }).recentReadingDates).toEqual(recent)
+  const recentDays = [
+    { date: "2024-02-29", seconds: 120 },
+    { date: "2025-01-01", seconds: 60 },
+  ]
+  const parsed = parseReadingStats({
+    ...STATS_PAYLOAD,
+    range: "year",
+    recentReadingDates: recent,
+    recentReadingDays: recentDays,
+  })
+  expect(parsed.recentReadingDates).toEqual(recent)
+  expect(parsed.recentReadingDays).toEqual(recentDays)
   expect(parseReadingStats(STATS_PAYLOAD).recentReadingDates).toBeUndefined()
+  expect(parseReadingStats(STATS_PAYLOAD).recentReadingDays).toBeUndefined()
   expect(() => parseReadingStats({ ...STATS_PAYLOAD, recentReadingDates: [null] })).toThrow()
+  expect(() => parseReadingStats({ ...STATS_PAYLOAD, recentReadingDays: "nope" })).toThrow()
+  expect(() =>
+    parseReadingStats({
+      ...STATS_PAYLOAD,
+      recentReadingDays: [{ date: "2025-01-01", seconds: 0 }],
+    }),
+  ).toThrow()
 })
 
 it("lays out the latest thirty days across a year boundary in up to six weeks", () => {
@@ -231,4 +254,103 @@ it("lays out the latest thirty days across a year boundary in up to six weeks", 
   expect(dates[0]).toBe("2025-12-07")
   expect(dates.at(-1)).toBe("2026-01-05")
   expect(readingWeekDates(dates[0]).indexOf(dates[0])).toBe(6)
+  expect(readingCalendarWeekCount(dates)).toBe(6)
+})
+
+it("lays out every rolling 365-day window as 53 natural weeks", () => {
+  for (let index = 0; index < 7; index += 1) {
+    const dates = recentReadingDates(shiftReadingDate("2026-11-16", index), 365)
+    expect(dates).toHaveLength(365)
+    expect(readingCalendarWeekCount(dates)).toBe(53)
+  }
+})
+
+describe("reading heat levels", () => {
+  it("maps positive durations to four relative levels and keeps zero gray", () => {
+    expect(readingHeatLevel(0, 100)).toBe(0)
+    expect(readingHeatLevel(-1, 100)).toBe(0)
+    expect(readingHeatLevel(25, 100)).toBe(1)
+    expect(readingHeatLevel(26, 100)).toBe(2)
+    expect(readingHeatLevel(50, 100)).toBe(2)
+    expect(readingHeatLevel(51, 100)).toBe(3)
+    expect(readingHeatLevel(75, 100)).toBe(3)
+    expect(readingHeatLevel(76, 100)).toBe(4)
+    expect(readingHeatLevel(100, 100)).toBe(4)
+    expect(readingHeatLevel(10, 0)).toBe(1)
+  })
+
+  it("uses recentReadingDays relative to the visible window", () => {
+    const dates = recentReadingDates("2026-11-16", 30)
+    const stats = parseReadingStats({
+      ...STATS_PAYLOAD,
+      range: "year",
+      recentReadingDays: [
+        { date: "2025-01-01", seconds: 3600 },
+        { date: dates[0], seconds: 100 },
+        { date: dates[dates.length - 1], seconds: 1000 },
+      ],
+    })
+    const days = readingCalendarDays(dates, stats, "2026-11-16")
+    expect(days[0]).toMatchObject({
+      date: dates[0],
+      seconds: 100,
+      state: "true",
+      hasSeconds: true,
+      level: 1,
+    })
+    expect(days[1]).toMatchObject({
+      state: "false",
+      seconds: 0,
+      level: 0,
+    })
+    expect(days.at(-1)).toMatchObject({
+      date: dates[dates.length - 1],
+      seconds: 1000,
+      state: "true",
+      level: 4,
+    })
+  })
+
+  it("falls back to recentReadingDates and byDay for older servers", () => {
+    const dates = recentReadingDates("2026-01-03", 30)
+    const stats = parseReadingStats({
+      ...STATS_PAYLOAD,
+      range: "year",
+      recentReadingDates: ["2025-12-31", "2026-01-03"],
+      byDay: [
+        { date: "2026-01-03", seconds: 600 },
+        { date: "2026-01-02", seconds: 300 },
+      ],
+    })
+    const days = readingCalendarDays(dates, stats, "2026-01-03")
+    expect(days.find((day) => day.date === "2025-12-31")).toMatchObject({
+      state: "true",
+      hasSeconds: false,
+      level: 1,
+    })
+    expect(days.find((day) => day.date === "2026-01-03")).toMatchObject({
+      state: "true",
+      hasSeconds: true,
+      seconds: 600,
+      level: 4,
+    })
+    expect(days.find((day) => day.date === "2025-12-30")).toMatchObject({
+      state: "false",
+      level: 0,
+    })
+  })
+
+  it("keeps old-year dates unknown when only natural-year byDay is available", () => {
+    const dates = recentReadingDates("2026-01-03", 30)
+    const stats = parseReadingStats({ ...STATS_PAYLOAD, range: "year" })
+    const days = readingCalendarDays(dates, stats, "2026-01-03")
+    expect(days.find((day) => day.date === "2025-12-31")).toMatchObject({
+      state: "unknown",
+      level: 0,
+    })
+    expect(days.find((day) => day.date === "2026-01-01")).toMatchObject({
+      state: "false",
+      level: 0,
+    })
+  })
 })

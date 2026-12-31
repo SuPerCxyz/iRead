@@ -14,6 +14,11 @@ import (
 )
 
 type readingStatsResponse struct {
+	RecentReadingDates *[]string `json:"recentReadingDates"`
+	RecentReadingDays  *[]struct {
+		Date    string `json:"date"`
+		Seconds int64  `json:"seconds"`
+	} `json:"recentReadingDays"`
 	ReadingDays     int64 `json:"readingDays"`
 	TotalSeconds    int64 `json:"totalSeconds"`
 	CurrentStreak   int   `json:"currentStreak"`
@@ -597,6 +602,9 @@ func TestReadingStatsRecentReadingDates(t *testing.T) {
 	if dates := stats("year").RecentReadingDates; dates == nil || len(*dates) != 0 {
 		t.Fatalf("empty dates = %v", dates)
 	}
+	if days := stats("year").RecentReadingDays; days == nil || len(*days) != 0 {
+		t.Fatalf("empty days = %v", days)
+	}
 	for _, item := range []struct {
 		date    string
 		seconds int
@@ -621,13 +629,26 @@ func TestReadingStatsRecentReadingDates(t *testing.T) {
 	if year.RecentReadingDates == nil || !slices.Equal(*year.RecentReadingDates, []string{"2024-02-29", "2025-01-01", "2025-02-27"}) || year.ReadingDays != 2 || year.TotalSeconds != 120 || len(year.ByDay) != 2 || year.CurrentStreak != 1 || year.LongestStreak != 2 {
 		t.Fatalf("year: %+v", year)
 	}
+	if year.RecentReadingDays == nil || len(*year.RecentReadingDays) != 3 ||
+		(*year.RecentReadingDays)[0].Date != "2024-02-29" || (*year.RecentReadingDays)[0].Seconds != 120 ||
+		(*year.RecentReadingDays)[1].Date != "2025-01-01" || (*year.RecentReadingDays)[1].Seconds != 60 ||
+		(*year.RecentReadingDays)[2].Date != "2025-02-27" || (*year.RecentReadingDays)[2].Seconds != 60 {
+		t.Fatalf("recentReadingDays = %+v", year.RecentReadingDays)
+	}
 	utc := stats("year&tz=UTC")
 	if utc.RecentReadingDates == nil || !slices.Equal(*utc.RecentReadingDates, []string{"2024-02-29", "2024-12-31", "2025-02-27"}) || utc.ReadingDays != 1 {
 		t.Fatalf("UTC: %+v", utc)
 	}
+	if utc.RecentReadingDays == nil || len(*utc.RecentReadingDays) != 3 ||
+		(*utc.RecentReadingDays)[0].Date != "2024-02-29" || (*utc.RecentReadingDays)[0].Seconds != 60 ||
+		(*utc.RecentReadingDays)[1].Date != "2024-12-31" || (*utc.RecentReadingDays)[1].Seconds != 60 ||
+		(*utc.RecentReadingDays)[2].Date != "2025-02-27" || (*utc.RecentReadingDays)[2].Seconds != 60 {
+		t.Fatalf("UTC recentReadingDays = %+v", utc.RecentReadingDays)
+	}
 	for _, r := range []string{"week", "month"} {
 		rec := env.request(http.MethodGet, "/api/v1/reading/stats?range="+r, nil, "")
-		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "recentReadingDates") {
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "recentReadingDates") ||
+			strings.Contains(rec.Body.String(), "recentReadingDays") {
 			t.Errorf("unexpected calendar field on %s", r)
 		}
 	}

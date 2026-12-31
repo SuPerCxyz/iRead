@@ -83,7 +83,6 @@ export function StreakWidget({
     return (
       <div className="iread-home-widget" aria-busy="true">
         <Skeleton className="iread-home-widget__skeleton-label" />
-        <Skeleton className="iread-home-widget__skeleton-value" />
         <Skeleton className="iread-home-widget__skeleton-dots" />
       </div>
     )
@@ -96,24 +95,7 @@ export function StreakWidget({
     )
   }
   return (
-    <WidgetFrame
-      icon={Flame}
-      label="连续阅读"
-      footer={
-        <span
-          title={`历史最长连续 ${stats.longestStreak} 天`}
-          className="iread-home-widget__hint"
-        >
-          最长 {stats.longestStreak} 天
-        </span>
-      }
-    >
-      <p className="iread-home-widget__value">
-        <span data-home-streak={stats.currentStreak}>
-          {stats.currentStreak}
-        </span>
-        <span className="iread-home-widget__unit">天</span>
-      </p>
+    <WidgetFrame icon={Flame} label="连续阅读">
       <ReadingCalendar key={today + days} today={today} year={year} days={days} />
     </WidgetFrame>
   )

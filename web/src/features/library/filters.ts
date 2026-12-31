@@ -165,6 +165,13 @@ export function buildLibrarySearchParams(  filters: LibraryFilters,
   return params
 }
 
+/** 子页返回书库时只保留筛选条件，不携带 manage/scope/downloaded 等子页状态。 */
+export function libraryReturnPath(search: string | URLSearchParams): string {
+  const params = typeof search === "string" ? new URLSearchParams(search) : search
+  const query = buildLibrarySearchParams(parseLibraryFilters(params)).toString()
+  return "/library" + (query.length > 0 ? `?${query}` : "")
+}
+
 export function libraryFiltersKey(filters: LibraryFilters): string {
   return [
     filters.q,

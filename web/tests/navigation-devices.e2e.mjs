@@ -27,10 +27,13 @@ async function heading(page, title, isBottom = true, selector = '[data-slot="bre
     range.selectNodeContents(el)
     const text = range.getBoundingClientRect()
     const end = bar?.querySelector(".iread-topbar__end").getBoundingClientRect()
+    const clipped = style.overflow === "hidden" && style.textOverflow === "ellipsis"
+    const elementRight = el.getBoundingClientRect().right
     return {
       width: innerWidth, title: el.textContent, size: parseFloat(style.fontSize), weight: Number(style.fontWeight),
-      left: text.left, height: bar?.clientHeight,
-      fits: text.right <= (end?.left ?? innerWidth) + 1 && el.scrollWidth <= el.clientWidth + 1 &&
+      left: text.left, height: bar?.clientHeight, hasBack: Boolean(bar?.querySelector(".iread-topbar__back")),
+      fits: elementRight <= (end?.left ?? innerWidth) + 1 &&
+        (clipped || (text.right <= (end?.left ?? innerWidth) + 1 && el.scrollWidth <= el.clientWidth + 1)) &&
         document.documentElement.scrollWidth <= innerWidth + 1,
     }
   })
@@ -40,7 +43,8 @@ async function heading(page, title, isBottom = true, selector = '[data-slot="bre
   assert.equal(data.size, isBottom ? 20 : 14, reason)
   assert.equal(data.weight, isBottom ? 650 : 600, reason)
   if (data.height != null) assert.equal(data.height, 64, reason)
-  if (isBottom && (data.width < 768 || title === "首页" || !data.height) && title !== "书籍") {
+  if (isBottom && !data.hasBack &&
+    (data.width < 768 || title === "首页" || !data.height) && title !== "书籍") {
     assert.equal(data.left, 16, reason)
   }
 }
@@ -118,29 +122,32 @@ async function pages(page, sizes, id, capture) {
     await page.setViewportSize(size)
     await heading(page, "元数据来源")
   }
-  if (page.viewportSize().width >= 768) {
-    await page.getByRole("navigation", { name: "面包屑" }).getByRole("link", { name: "设置" }).click()
-  } else {
-    await page.locator(".iread-metadata-sources__back").click()
-  }
+  const metadataBack = page.locator(".iread-topbar__back")
+  assert.equal(await metadataBack.getAttribute("aria-label"), "返回设置")
+  await metadataBack.click()
   await page.waitForURL("**/settings")
   for (const size of sizes) {
     await page.setViewportSize(size)
     await heading(page, "设置")
   }
   const longSeries = "Coastline".repeat(10)
-  for (const [query, title, selector] of [
-    ["scope=text", "搜索正文", "#text-search-title"],
-    ["manage=trash", "回收站", "#organize-title"],
-    ["manage=series&shelf=series%3A" + longSeries, longSeries, "#organize-title"],
+  for (const [query, title] of [
+    ["scope=text", "搜索正文"],
+    ["manage=trash", "回收站"],
+    ["manage=series&shelf=series%3A" + longSeries, longSeries],
   ]) {
     await page.goto("/library?" + query)
+    const shelf = new URL(page.url()).searchParams.get("shelf")
     for (const size of sizes) {
       await page.setViewportSize(size)
-      await heading(page, title, true, selector)
+      await heading(page, title)
     }
-    await page.getByRole("link", { name: "返回书库", exact: true }).click()
-    await page.waitForURL(url => url.pathname === "/library" && !url.searchParams.has("manage") && !url.searchParams.has("scope"))
+    const back = page.locator(".iread-topbar__back")
+    assert.equal(await back.getAttribute("aria-label"), "返回书库")
+    await back.click()
+    await page.waitForURL(url => url.pathname === "/library" &&
+      !url.searchParams.has("manage") && !url.searchParams.has("scope") &&
+      url.searchParams.get("shelf") === shelf)
   }
 }
 

@@ -26,11 +26,13 @@ async function ring(control) {
       kind: el.getAttribute("aria-label") ?? el.tagName,
       width: s.outlineWidth, offset: s.outlineOffset, style: s.outlineStyle,
       active: el.matches(":focus") || el.dataset.state === "open",
-      shadow: s.boxShadow, left: box.left, right: box.right, viewport: document.documentElement.clientWidth,
+      shadow: s.boxShadow, left: box.left, right: box.right, height: box.height,
+      viewport: document.documentElement.clientWidth,
     }
   })
   assert.ok(state.active && state.width === "2px" && state.offset === "-2px" && state.style === "solid" &&
-    state.shadow === "none" && state.left >= -1 && state.right <= state.viewport + 1, JSON.stringify(state))
+    state.shadow === "none" && Math.abs(state.height - 36) < 1 &&
+    state.left >= -1 && state.right <= state.viewport + 1, JSON.stringify(state))
 }
 
 async function change(control, value) {
@@ -48,10 +50,12 @@ async function softPicker(picker, focused) {
       css["border" + side + "Width"] === "0px" || css["border" + side + "Color"] === "rgba(0, 0, 0, 0)")
     return {
       active: el.matches(":focus"), border, shadow: css.boxShadow,
+      height: el.getBoundingClientRect().height,
       line: css.outlineStyle === "none" || css.outlineWidth === "0px" || css.outlineColor === "rgba(0, 0, 0, 0)",
     }
   })
   assert.ok(state.active === focused && state.border.every(Boolean) && state.line &&
+    Math.abs(state.height - 36) < 1 &&
     (focused ? state.shadow !== "none" && !state.shadow.includes("inset") && !state.shadow.includes("0px 0px 0px 2px") : state.shadow === "none"), JSON.stringify(state))
 }
 

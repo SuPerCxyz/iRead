@@ -38,15 +38,17 @@ export function DownloadedBooksPage() {
   return (
     <main className="iread-page iread-offline-library" data-standalone={!connected || undefined}>
       <div className="iread-page__content">
-        <header className="iread-offline-library__header">
-          <h1 className={connected ? "iread-sr-only" : undefined} data-route-heading tabIndex={-1}>已下载</h1>
-          {connected ? <Button asChild variant="outline"><Link to="/library">返回书库</Link></Button> : (
+        {connected ? (
+          <h1 className="iread-sr-only" data-route-heading tabIndex={-1}>已下载</h1>
+        ) : (
+          <header className="iread-offline-library__header">
+            <h1 data-route-heading tabIndex={-1}>已下载</h1>
             <div className="iread-offline-actions">
               <Button type="button" variant="outline" onClick={() => void refresh({ background: true })}>重新连接</Button>
               <Button type="button" variant="outline" disabled={busy} onClick={() => void logout()}>退出登录</Button>
             </div>
-          )}
-        </header>
+          </header>
+        )}
         <section className="iread-panel iread-download-status" aria-label="本机下载概览">
           <OfflineDownloadUsage catalog={catalog} />
           {query.isSuccess && generation && <>

@@ -90,7 +90,14 @@ async function layout(page, width, height) {
     return { width: document.documentElement.scrollWidth, left: rect.left, right: rect.right, height: rect.height,
       items: controls.map(el => {
         const r = el.getBoundingClientRect()
-        return { name: el.getAttribute("aria-label") || el.textContent, height: r.height, x: r.x, y: r.y + r.height / 2, end: r.right }
+        const css = getComputedStyle(el)
+        return {
+          name: el.getAttribute("aria-label") || el.textContent,
+          field: el.hasAttribute("data-search-field-trigger"),
+          height: r.height, x: r.x, y: r.y + r.height / 2, end: r.right,
+          background: css.backgroundColor, borderColor: css.borderTopColor,
+          shadow: css.boxShadow, radius: css.borderTopLeftRadius,
+        }
       }) }
   }, toolbar)
   const { items } = positions
@@ -99,7 +106,20 @@ async function layout(page, width, height) {
   const book = items.find(el => el.name === "按书籍筛选书摘")
   const others = [book, ...items.filter(el => ["筛选", "导出"].includes(el.name))]
   assert.equal(others.length, 3, JSON.stringify(positions))
-  assert.ok([search, ...others].every(node => Math.abs(node.height - 44) < 1), JSON.stringify(positions))
+  assert.ok([search, ...others].every(node => Math.abs(node.height - 36) < 1), JSON.stringify(positions))
+  assert.equal(book.field, true, "非 icon-only 的 picker 触发器应使用字段语义")
+  assert.equal(book.background, search.background, "picker 触发器应与输入框共享柔和表面")
+  assert.equal(book.borderColor, search.borderColor, "picker 触发器应使用透明边框")
+  assert.equal(book.radius, search.radius, "picker 触发器应与输入框共享圆角")
+  assert.equal(book.shadow, "none", "picker 触发器不应保留默认阴影")
+  const filterAction = items.find(el => el.name === "筛选")
+  const exportAction = items.find(el => el.name === "导出")
+  assert.ok(filterAction && exportAction, JSON.stringify(positions))
+  assert.ok(
+    [filterAction, exportAction].every(action =>
+      action.background !== book.background && action.borderColor !== book.borderColor),
+    "普通筛选与导出动作应保留 outline 语义",
+  )
   assert.ok(others.every(el => Math.abs(el.y - book.y) <= 4 && el.end <= positions.right + 1), JSON.stringify(positions))
   if (width <= 390) {
     assert.ok(positions.height <= 132 && book.y - search.y >= 32, JSON.stringify(positions))

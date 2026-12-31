@@ -49,7 +49,6 @@ export function TextSearchPage() {
   const { state } = useLocation()
   const relocate = typeof state?.relocate === "string" ? Array.from(state.relocate.trim()).slice(0, 60).join("") : ""
   const fromLibrary = typeof state?.fromLibrary === "string" ? state.fromLibrary : ""
-  const back = fromLibrary ? "/library?" + fromLibrary : "/library"
   const keyword = params.get("q")?.trim() ?? relocate
   const [input, setInput] = useState(keyword)
   const [previous, setPrevious] = useState(keyword)
@@ -89,10 +88,7 @@ export function TextSearchPage() {
   const matches = query.data?.pages.flatMap(page => page.items) ?? []
   return <section className="iread-page iread-excerpts iread-text-search" aria-labelledby="text-search-title">
     <div className="iread-page__content iread-excerpts__content">
-      <header className="iread-excerpts__header">
-        <h1 id="text-search-title" data-route-heading tabIndex={-1}>搜索正文</h1>
-        <Button variant="ghost" asChild><Link to={back}>返回书库</Link></Button>
-      </header>
+      <h1 id="text-search-title" className="iread-sr-only" data-route-heading tabIndex={-1}>搜索正文</h1>
       {relocate && <p role="status">正按原文片段查找新位置，请核对版本和上下文。旧书摘仍保留。</p>}
       <div className="iread-panel iread-search-summary">
       <form className="iread-excerpts__header" onSubmit={event => {

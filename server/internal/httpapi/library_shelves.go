@@ -78,6 +78,7 @@ type readingYearGoalDTO struct {
 
 type readingStatsDTO struct {
 	RecentReadingDates *[]string           `json:"recentReadingDates,omitempty"`
+	RecentReadingDays  *[]readingDayDTO    `json:"recentReadingDays,omitempty"`
 	ReadingDays        int64               `json:"readingDays"`
 	TotalSeconds       int64               `json:"totalSeconds"`
 	CurrentStreak      int                 `json:"currentStreak"`
@@ -351,6 +352,11 @@ func (h *LibraryHandlers) handleReadingStats(w http.ResponseWriter, r *http.Requ
 	}
 	if rangeKey == "year" {
 		dto.RecentReadingDates = &stats.RecentReadingDates
+		recentDays := make([]readingDayDTO, 0, len(stats.RecentReadingDays))
+		for _, day := range stats.RecentReadingDays {
+			recentDays = append(recentDays, readingDayDTO{Date: day.Date, Seconds: day.Seconds})
+		}
+		dto.RecentReadingDays = &recentDays
 	}
 	for _, day := range stats.ByDay {
 		dto.ByDay = append(dto.ByDay, readingDayDTO{Date: day.Date, Seconds: day.Seconds})

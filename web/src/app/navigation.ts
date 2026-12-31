@@ -32,10 +32,10 @@ export function returnLabel(target: string): string {
   if (target === "/") {
     return "返回首页"
   }
-  if (target === "/library") {
+  if (target === DOWNLOADED_BOOKS_PATH) return "返回已下载"
+  if (target === "/library" || target.startsWith("/library?")) {
     return "返回书库"
   }
-  if (target === DOWNLOADED_BOOKS_PATH) return "返回已下载"
   if (target === "/settings" || target.startsWith("/settings?")) return "返回设置"
   if (target === "/excerpts" || target.startsWith("/excerpts?")) return "返回书摘"
   return "返回上一页"

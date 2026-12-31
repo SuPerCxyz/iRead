@@ -143,7 +143,10 @@ function defaultStats(state, range = "week") {
     { date: localDateDaysAgo(0), seconds: 4800 },
   ]
   return {
-    ...(range === "year" ? { recentReadingDates: byDay.map(item => item.date) } : {}),
+    ...(range === "year" ? {
+      recentReadingDates: byDay.map(item => item.date),
+      recentReadingDays: byDay,
+    } : {}),
     readingDays: byDay.length,
     totalSeconds: range === "year" ? 18_000 : 12_000,
     currentStreak: 3,
@@ -167,8 +170,9 @@ function defaultStats(state, range = "week") {
   }
 }
 
-function zeroStats(state) {
+function zeroStats(state, range = "week") {
   return {
+    ...(range === "year" ? { recentReadingDates: [], recentReadingDays: [] } : {}),
     readingDays: 0,
     totalSeconds: 0,
     currentStreak: 0,
@@ -181,7 +185,7 @@ function zeroStats(state) {
       state.goal === null
         ? null
         : { target: state.goal.targetBooks, finished: 0, percent: 0 },
-    range: "week",
+    range,
     tz: "Asia/Shanghai",
   }
 }
@@ -342,7 +346,11 @@ async function mockApi(page, state) {
       contentType: "application/json",
       body: JSON.stringify({
         data: state.zeroStats
-          ? zeroStats(state)
+          ? zeroStats(
+              state,
+              new URL(route.request().url()).searchParams.get("range") ??
+                "week",
+            )
           : defaultStats(
               state,
               new URL(route.request().url()).searchParams.get("range") ??
@@ -397,12 +405,199 @@ async function openPage(browser, baseUrl, state, viewport) {
 async function waitForDashboard(page) {
   await page.locator(".iread-home-widget").first().waitFor({ timeout: 15000 })
   await page.locator("[data-home-recent]").waitFor({ timeout: 15000 })
+  await page.locator("[data-home-streak-day]").first().waitFor({ timeout: 15000 })
 }
 
 function columnCount(page, selector) {
   return page
     .locator(selector)
     .evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(" ").length)
+}
+
+function weekdayIndex(date) {
+  const sundayFirst = new Date(date + "T00:00:00Z").getUTCDay()
+  return (sundayFirst + 6) % 7
+}
+
+async function calendarSnapshot(page) {
+  return page.locator(".iread-home-streak").evaluate((root) => {
+    const calendar = root.querySelector(".iread-home-streak__calendar")
+    if (!calendar) return null
+    const rows = root.querySelector(".iread-home-streak__rows")
+    const grid = rows ?? calendar
+    const gridRect = grid.getBoundingClientRect()
+    const style = getComputedStyle(grid)
+    const cells = [...root.querySelectorAll("[data-home-streak-day]")].map((node) => {
+      const rect = node.getBoundingClientRect()
+      return {
+        date: node.dataset.homeStreakDay ?? "",
+        active: node.dataset.active ?? "",
+        level: Number(node.dataset.level ?? "0"),
+        pressed: node.getAttribute("aria-pressed") === "true",
+        label: node.getAttribute("aria-label") ?? "",
+        title: node.getAttribute("title") ?? "",
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+      }
+    })
+    const placeholders = [...root.querySelectorAll(".iread-home-streak__placeholder")].map((node) => {
+      const rect = node.getBoundingClientRect()
+      return {
+        width: rect.width,
+        height: rect.height,
+        visibility: getComputedStyle(node).visibility,
+      }
+    })
+    const colors = {}
+    for (const level of [0, 1, 2, 3, 4]) {
+      const node = root.querySelector(`[data-home-streak-day][data-level="${level}"]`)
+      colors[level] = node
+        ? getComputedStyle(node, "::before").backgroundColor
+        : null
+    }
+    return {
+      className: calendar.className ?? "",
+      weeksVariable: getComputedStyle(calendar).getPropertyValue("--iread-streak-weeks").trim(),
+      gridLeft: gridRect.left,
+      rowGap: Number.parseFloat(style.rowGap),
+      columnGap: Number.parseFloat(style.columnGap),
+      scrollWidth: calendar.scrollWidth,
+      clientWidth: calendar.clientWidth,
+      cells,
+      placeholders,
+      colors,
+      months: [...root.querySelectorAll(".iread-home-streak__month")]
+        .map((node) => (node.textContent ?? "").trim())
+        .filter(Boolean),
+      weekdays: [
+        ...root.querySelectorAll(
+          ".iread-home-streak__weekday, .iread-home-streak__row-weekdays span",
+        ),
+      ]
+        .map((node) => (node.textContent ?? "").trim())
+        .filter(Boolean),
+    }
+  })
+}
+
+async function assertCalendarLayout(page, days) {
+  const snapshot = await calendarSnapshot(page)
+  assert.ok(snapshot !== null, "热力图容器应存在")
+  assert.equal(snapshot.cells.length, days, "热力图应包含全部自然日")
+  assert.ok(snapshot.rowGap > 0, "热力图纵向间距应大于 0")
+  assert.ok(
+    Math.abs(snapshot.rowGap - snapshot.columnGap) <= 0.01,
+    `热力图横纵间距应一致：${snapshot.columnGap}/${snapshot.rowGap}`,
+  )
+  for (const cell of snapshot.cells) {
+    assert.ok(
+      cell.width > 0 && Math.abs(cell.width - cell.height) <= 0.75,
+      `日期块应为正方形：${cell.date} ${cell.width}×${cell.height}`,
+    )
+  }
+  const unique = (values) => new Set(values.map((value) => Math.round(value)))
+  const xs = unique(snapshot.cells.map((cell) => cell.x))
+  const ys = unique(snapshot.cells.map((cell) => cell.y))
+  assert.ok(
+    snapshot.scrollWidth <= snapshot.clientWidth + 1,
+    "热力图不得横向滚动",
+  )
+  if (days === 30) {
+    assert.ok(snapshot.className.includes("--rows"), "30 天应使用自然周行")
+    assert.equal(xs.size, 7, "30 天热力图每行应有 7 个日期列")
+    assert.ok(ys.size === 5 || ys.size === 6, `30 天应跨 5–6 行，实际 ${ys.size}`)
+    assert.deepEqual(snapshot.weekdays, ["一", "二", "三", "四", "五", "六", "日"])
+    assert.ok(snapshot.placeholders.length > 0, "首尾不完整周应包含不可见占位")
+    for (const placeholder of snapshot.placeholders) {
+      assert.equal(placeholder.visibility, "hidden", "自然周占位必须不可见")
+      assert.ok(
+        placeholder.width > 0 &&
+          Math.abs(placeholder.width - placeholder.height) <= 0.75,
+        "占位块应与日期块同尺寸",
+      )
+    }
+    for (const cell of snapshot.cells) {
+      const column = Math.round(
+        (cell.x - snapshot.gridLeft) / (cell.width + snapshot.columnGap),
+      )
+      assert.equal(
+        column,
+        weekdayIndex(cell.date),
+        `${cell.date} 应落在周一至周日对应列`,
+      )
+    }
+  } else {
+    assert.ok(snapshot.className.includes("--columns"), "365 天应使用每周一列")
+    assert.equal(snapshot.weeksVariable, "53", "365 天应共用 --iread-streak-weeks=53")
+    assert.equal(xs.size, 53, `365 天应铺满 53 个自然周，实际 ${xs.size}`)
+    assert.equal(ys.size, 7, "365 天每周应有 7 行星期")
+    assert.ok(snapshot.months.length >= 10, "365 天应显示月份标签")
+    assert.ok(snapshot.weekdays.length >= 4, "365 天应显示星期标签")
+    const minY = Math.min(...snapshot.cells.map((cell) => cell.y))
+    for (const cell of snapshot.cells) {
+      const row = Math.round(
+        (cell.y - minY) / (cell.height + snapshot.rowGap),
+      )
+      assert.equal(
+        row,
+        weekdayIndex(cell.date),
+        `${cell.date} 应落在周一至周日对应行`,
+      )
+    }
+  }
+  const colors = [0, 1, 2, 3, 4].map((level) => snapshot.colors[level])
+  assert.ok(colors.every(Boolean), `应渲染 0–4 档颜色：${JSON.stringify(colors)}`)
+  assert.equal(new Set(colors).size, 5, "零时长与四档时长颜色应可区分")
+  const active = snapshot.cells.find((cell) => cell.active === "true")
+  const idle = snapshot.cells.find((cell) => cell.active === "false")
+  assert.ok(active && idle, "应同时包含有阅读与无阅读日期")
+  assert.match(active.label, new RegExp(`^${active.date} · 阅读 `))
+  assert.equal(active.title, active.label)
+  assert.equal(idle.label, `${idle.date} · 无阅读`)
+  assert.equal(idle.title, idle.label)
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+    true,
+    "页面不得因紧凑热力图横向溢出",
+  )
+}
+
+async function assertCalendarKeyboard(page, days) {
+  const cells = page.locator("[data-home-streak-day]")
+  const dates = await cells.evaluateAll((nodes) =>
+    nodes.map((node) => node.dataset.homeStreakDay ?? ""),
+  )
+  const activeDate = () =>
+    page.evaluate(() => document.activeElement?.dataset?.homeStreakDay ?? null)
+
+  await cells.last().focus()
+  await page.keyboard.press("ArrowLeft")
+  assert.equal(
+    await activeDate(),
+    dates[dates.length - 1 - (days === 30 ? 1 : 7)],
+    "水平方向键应按当前布局移动",
+  )
+  await cells.last().focus()
+  await page.keyboard.press("ArrowUp")
+  assert.equal(
+    await activeDate(),
+    dates[dates.length - 1 - (days === 30 ? 7 : 1)],
+    "垂直方向键应按当前布局移动",
+  )
+  await page.keyboard.press("Home")
+  assert.equal(await activeDate(), dates[0])
+  await page.keyboard.press("End")
+  assert.equal(await activeDate(), dates.at(-1))
+
+  await cells.nth(days - 5).click()
+  assert.equal(await cells.nth(days - 5).getAttribute("aria-pressed"), "true")
+  assert.equal(
+    await page.locator('[data-home-streak-day][aria-pressed="true"]').count(),
+    1,
+    "点选后只能有一个日期处于选中态",
+  )
 }
 
 async function main() {
@@ -455,9 +650,21 @@ async function main() {
       "首页应渲染 4 个统计 widget",
     )
     assert.equal(
-      await desktop.page.locator("[data-home-streak]").innerText(),
-      "3",
-      "连续阅读天数应显示真实 currentStreak",
+      await desktop.page.locator("[data-home-streak]").count(),
+      0,
+      "连续阅读卡片不再显示当前连续天数",
+    )
+    assert.equal(
+      await desktop.page
+        .locator(".iread-home-streak__summary, .iread-home-streak__status")
+        .count(),
+      0,
+      "连续阅读卡片不再显示日期、状态或窗口摘要",
+    )
+    assert.equal(
+      await desktop.page.getByText("最长 9 天", { exact: true }).count(),
+      0,
+      "连续阅读卡片不再显示最长连续天数",
     )
     assert.equal(
       await desktop.page.locator(".iread-home-streak__day").count(),
@@ -471,6 +678,40 @@ async function main() {
       5,
       "有阅读的日期应为实心点",
     )
+    assert.equal(
+      await desktop.page
+        .locator(".iread-book-card--compact [data-progress-dot], .iread-book-card__compact-dot")
+        .count(),
+      0,
+      "首页最近添加 compact 卡片不应再显示进度小圆点",
+    )
+    const widgetBoxes = await desktop.page
+      .locator(".iread-home-widget")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const box = node.getBoundingClientRect()
+          return { top: box.top, width: box.width }
+        }),
+      )
+    assert.ok(
+      Math.max(...widgetBoxes.map((box) => box.top)) -
+        Math.min(...widgetBoxes.map((box) => box.top)) <=
+        1,
+      "宽屏四张统计卡片应同一行",
+    )
+    assert.ok(
+      Math.max(...widgetBoxes.map((box) => box.width)) -
+        Math.min(...widgetBoxes.map((box) => box.width)) <=
+        1,
+      "宽屏四张统计卡片应等宽，连续阅读占约 1/4",
+    )
+    assert.equal(
+      await columnCount(desktop.page, ".iread-home__widgets"),
+      4,
+      "1920 宽度统计区应为四列等宽",
+    )
+    await assertCalendarLayout(desktop.page, 365)
+    await assertCalendarKeyboard(desktop.page, 365)
     assert.equal(
       await desktop.page.locator("[data-home-weekly-seconds]").innerText(),
       "3 小时 20 分",
@@ -606,20 +847,11 @@ async function main() {
         true,
         `${width} 宽度不得横向溢出`,
       )
-      if (width === 1024) {
-        assert.equal(
-          await columnCount(desktop.page, ".iread-home__widgets"),
-          3,
-          "1024 宽度统计区应为三列，日历占满首行",
-        )
-      }
-      if (width === 768) {
-        assert.equal(
-          await columnCount(desktop.page, ".iread-home__widgets"),
-          3,
-          "768 宽度统计区应为三列，日历占满首行",
-        )
-      }
+      assert.equal(
+        await columnCount(desktop.page, ".iread-home__widgets"),
+        width >= 1440 ? 4 : 2,
+        `${width} 宽度统计区列数不符合响应式规则`,
+      )
       await desktop.page.screenshot({
         path: `${SCREENSHOT_DIR}/iread-home-dashboard-${width}.png`,
         fullPage: true,
@@ -637,6 +869,11 @@ async function main() {
       ".iread-home__dashboard",
     )
     assert.equal(dashboardColumns, 1, "390 宽度仪表盘应纵向单列")
+    assert.equal(
+      await columnCount(desktop.page, ".iread-home__widgets"),
+      1,
+      "390 宽度统计区应单列",
+    )
     const recentStyle = await desktop.page
       .locator("[data-home-recent]")
       .evaluate((node) => {
@@ -904,7 +1141,7 @@ async function main() {
       "键盘 Tab 应能到达继续阅读入口",
     )
 
-    logStep("跨周边界：连续点阵使用年区间 recentReadingDates")
+    logStep("跨周边界：连续点阵使用年区间 recentReadingDays")
     const crossWeek = newState()
     const crossPage = await openPage(
       browser,
@@ -914,7 +1151,7 @@ async function main() {
     )
     contexts.push(crossPage.context)
     await waitForDashboard(crossPage.page)
-    // defaultStats 的 byDay 覆盖最近 7 天，年区间与周区间一致；
+    // defaultStats 的 byDay/recentReadingDays 覆盖最近 7 天，年区间与周区间一致；
     // 这里只断言点阵按日期匹配，不会把同一日期重复成实心。
     const activeDates = await crossPage.page
       .locator('.iread-home-streak__day[data-active="true"]')
@@ -929,7 +1166,7 @@ async function main() {
       "今天有阅读时应为实心点",
     )
 
-    logStep("零数据：显示引导而不是伪造数值")
+    logStep("零数据：保留空状态与引导")
     const zero = newState({ zeroStats: true })
     const zeroPage = await openPage(
       browser,
@@ -940,9 +1177,9 @@ async function main() {
     contexts.push(zeroPage.context)
     await waitForDashboard(zeroPage.page)
     assert.equal(
-      await zeroPage.page.locator("[data-home-streak]").innerText(),
-      "0",
-      "无阅读记录时连续天数应为 0",
+      await zeroPage.page.locator("[data-home-streak]").count(),
+      0,
+      "无阅读记录时也不显示当前连续天数",
     )
     assert.equal(
       await zeroPage.page.locator("[data-home-weekly-seconds]").innerText(),
@@ -955,6 +1192,24 @@ async function main() {
         .count(),
       0,
       "无记录时 365 天均不应标记为有阅读",
+    )
+    assert.equal(
+      await zeroPage.page.locator('[data-home-streak-day][data-active="unknown"]').count(),
+      0,
+      "新服务端空窗口应返回已知无阅读，而不是未知",
+    )
+    assert.equal(
+      await zeroPage.page.locator('[data-home-streak-day][data-level="0"]').count(),
+      365,
+      "无阅读时所有日期色阶为 0",
+    )
+    assert.equal(
+      await zeroPage.page
+        .locator("[data-home-streak-day]")
+        .last()
+        .getAttribute("aria-label"),
+      localDateDaysAgo(0) + " · 无阅读",
+      "空状态仍提供日期与无阅读语义",
     )
     assert.equal(
       await zeroPage.page.locator("[data-home-goal-setup]").count(),

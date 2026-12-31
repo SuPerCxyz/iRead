@@ -77,6 +77,7 @@ type ReadingBookTotal struct {
 // ReadingStatsData 是阅读统计聚合结果；时区换算已由调用方完成。
 type ReadingStatsData struct {
 	RecentReadingDates []string
+	RecentReadingDays  []ReadingDayTotal
 	ReadingDays        int64
 	TotalSeconds       int64
 	CurrentStreak      int
@@ -274,15 +275,27 @@ func (s *Store) ReadingStats(ctx context.Context, start, end, now time.Time, loc
 	if err != nil {
 		return ReadingStatsData{}, err
 	}
-	allDates, err := s.readingDaysAll(ctx, loc)
+	allDays, err := s.readingDayTotalsAll(ctx, loc)
 	if err != nil {
 		return ReadingStatsData{}, err
+	}
+	allDates := make([]string, len(allDays))
+	for index, day := range allDays {
+		allDates[index] = day.Date
 	}
 	today := now.In(loc)
 	current, longest := streakCounts(allDates, today)
 	// 连续天数仍取完整历史。日历按本地日截取，跨年和夏令时不按小时倒推。
-	first := sort.SearchStrings(allDates, today.AddDate(0, 0, -364).Format(time.DateOnly))
-	after := sort.SearchStrings(allDates, today.AddDate(0, 0, 1).Format(time.DateOnly))
+	firstDate := today.AddDate(0, 0, -364).Format(time.DateOnly)
+	todayDate := today.Format(time.DateOnly)
+	first := sort.Search(len(allDays), func(index int) bool { return allDays[index].Date >= firstDate })
+	after := sort.Search(len(allDays), func(index int) bool { return allDays[index].Date > todayDate })
+	recentDays := make([]ReadingDayTotal, 0, after-first)
+	recentDates := make([]string, 0, after-first)
+	for _, day := range allDays[first:after] {
+		recentDays = append(recentDays, day)
+		recentDates = append(recentDates, day.Date)
+	}
 	finished, err := s.CountScope(ctx, ScopeFinished, now)
 	if err != nil {
 		return ReadingStatsData{}, err
@@ -292,7 +305,8 @@ func (s *Store) ReadingStats(ctx context.Context, start, end, now time.Time, loc
 		return ReadingStatsData{}, err
 	}
 	return ReadingStatsData{
-		RecentReadingDates: allDates[first:after],
+		RecentReadingDates: recentDates,
+		RecentReadingDays:  recentDays,
 		ReadingDays:        int64(len(days)),
 		TotalSeconds:       total,
 		CurrentStreak:      current,
@@ -331,37 +345,38 @@ func (s *Store) readingStatsByBook(ctx context.Context, start, end time.Time) ([
 	return books, nil
 }
 
-// readingDaysAll 返回全部会话的本地日期集合，用于跨统计区间的连续天数。
-func (s *Store) readingDaysAll(ctx context.Context, loc *time.Location) ([]string, error) {
+// readingDayTotalsAll 返回全部会话的本地日时长，用于连续天数和滚动日历。
+func (s *Store) readingDayTotalsAll(ctx context.Context, loc *time.Location) ([]ReadingDayTotal, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT started_at FROM reading_sessions
+		SELECT started_at, duration_seconds FROM reading_sessions
 		WHERE duration_seconds > 0
 		ORDER BY started_at`)
 	if err != nil {
-		return nil, fmt.Errorf("store: 查询连续阅读日期失败: %w", err)
+		return nil, fmt.Errorf("store: 查询连续阅读日期与时长失败: %w", err)
 	}
 	defer rows.Close()
-	seen := make(map[string]struct{})
+	daySeconds := make(map[string]int64)
 	for rows.Next() {
 		var startedAt string
-		if err := rows.Scan(&startedAt); err != nil {
-			return nil, fmt.Errorf("store: 读取连续阅读日期失败: %w", err)
+		var seconds int64
+		if err := rows.Scan(&startedAt, &seconds); err != nil {
+			return nil, fmt.Errorf("store: 读取连续阅读日期与时长失败: %w", err)
 		}
 		parsed, err := parseStoreTime(startedAt)
 		if err != nil {
 			return nil, err
 		}
-		seen[parsed.In(loc).Format("2006-01-02")] = struct{}{}
+		daySeconds[parsed.In(loc).Format("2006-01-02")] += seconds
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: 遍历连续阅读日期失败: %w", err)
+		return nil, fmt.Errorf("store: 遍历连续阅读日期与时长失败: %w", err)
 	}
-	dates := make([]string, 0, len(seen))
-	for date := range seen {
-		dates = append(dates, date)
+	days := make([]ReadingDayTotal, 0, len(daySeconds))
+	for date, seconds := range daySeconds {
+		days = append(days, ReadingDayTotal{Date: date, Seconds: seconds})
 	}
-	sort.Strings(dates)
-	return dates, nil
+	sort.Slice(days, func(i, j int) bool { return days[i].Date < days[j].Date })
+	return days, nil
 }
 
 // streakCounts 从本地日期列表计算当前与最长连续天数。若今天尚未阅读但昨天

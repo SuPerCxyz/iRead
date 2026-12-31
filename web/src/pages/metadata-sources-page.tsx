@@ -1,8 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowLeft, Database, Plus } from "lucide-react"
+import { Database, Plus } from "lucide-react"
 import { useRef, useState } from "react"
 
-import { useReturnNavigation } from "@/app/use-return-navigation"
 import { PageEmpty } from "@/components/app/page-empty"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import {
@@ -28,7 +27,6 @@ const builtinNames: Record<string, string> = {
 }
 
 export function MetadataSourcesPage() {
-  const { goBack, label } = useReturnNavigation("/settings")
   const [editor, setEditor] = useState<{ source: MetadataSource | null } | null>(null)
   const [deletion, setDeletion] = useState<MetadataSource | null>(null)
   const [feedback, setFeedback] = useState<{ message: string; error?: boolean } | null>(null)
@@ -113,9 +111,6 @@ export function MetadataSourcesPage() {
         <SettingsNavigation active="metadata" />
         <div className="iread-settings__panel iread-metadata-sources__content">
           <header className="iread-metadata-sources__toolbar">
-            <Button type="button" variant="outline" className="iread-metadata-sources__back" onClick={goBack}>
-              <ArrowLeft aria-hidden="true" />{label}
-            </Button>
             <Button ref={newButton} type="button" disabled={query.data === undefined || change.isPending}
               onClick={(event) => openEditor(null, event.currentTarget)}>
               <Plus aria-hidden="true" />添加来源

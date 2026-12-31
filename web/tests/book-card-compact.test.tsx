@@ -41,7 +41,7 @@ function render(element: React.ReactElement): string {
 }
 
 describe("compact book card", () => {
-  it("renders only cover, two-line title and a progress dot", () => {
+  it("renders only cover and title without a progress dot", () => {
     const markup = render(
       <BookCard
         book={book({
@@ -58,7 +58,9 @@ describe("compact book card", () => {
     expect(markup).not.toContain("EPUB")
     expect(markup).not.toContain("已整理")
     expect(markup).not.toContain("data-slot=\"progress\"")
-    expect(markup).toContain("data-progress-dot=\"true\"")
+    expect(markup).not.toContain("data-progress-dot")
+    expect(markup).not.toContain("iread-book-card__compact-dot")
+    expect(markup).not.toContain("已读 42%")
   })
 
   it("opens details from the cover and title, including for an in-progress book", () => {
@@ -81,6 +83,19 @@ describe("compact book card", () => {
       <BookCard book={book()} from="/" variant="compact" />,
     )
     expect(markup).not.toContain("data-progress-dot")
+  })
+
+  it("keeps progress in the standard library card", () => {
+    const markup = render(
+      <BookCard
+        book={book({
+          progress: { progressPercent: 42, updatedAt: "2026-11-10T00:00:00Z" },
+        })}
+        from="/library"
+      />,
+    )
+    expect(markup).toContain('data-slot="progress"')
+    expect(markup).toContain("42%")
   })
 })
 

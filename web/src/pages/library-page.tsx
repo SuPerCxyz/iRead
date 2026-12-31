@@ -309,7 +309,7 @@ export function LibraryPage() {
         </> : toolbar}
 
         {(!showEmptyLibrary || selecting) && <div className="iread-library-scope">
-          {chips.map(({ key, label }) => <Button key={key} variant="secondary" size="sm"
+          {chips.map(({ key, label }) => <Button key={key} variant="secondary" size="sm" className="iread-chip"
             aria-label={"移除条件 " + label} disabled={selection.locked}
             onClick={() => {
               if (key === "q") setSearchText("")

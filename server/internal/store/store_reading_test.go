@@ -196,6 +196,13 @@ func TestReadingStatsAggregationStreakAndRange(t *testing.T) {
 	if stats.ReadingDays != 4 || len(stats.ByDay) != 4 || stats.ByDay[3].Date != "2026-11-14" {
 		t.Fatalf("byDay = %+v readingDays=%d", stats.ByDay, stats.ReadingDays)
 	}
+	if len(stats.RecentReadingDays) != 4 ||
+		stats.RecentReadingDays[0] != (ReadingDayTotal{Date: "2026-11-10", Seconds: 600}) ||
+		stats.RecentReadingDays[1] != (ReadingDayTotal{Date: "2026-11-11", Seconds: 300}) ||
+		stats.RecentReadingDays[2] != (ReadingDayTotal{Date: "2026-11-12", Seconds: 900}) ||
+		stats.RecentReadingDays[3] != (ReadingDayTotal{Date: "2026-11-14", Seconds: 1200}) {
+		t.Fatalf("recentReadingDays = %+v", stats.RecentReadingDays)
+	}
 	// 记录 11/10,11,12,14：当前连续 1 天（今天），最长 3 天。
 	if stats.CurrentStreak != 1 || stats.LongestStreak != 3 {
 		t.Fatalf("streak = %d/%d，期望 1/3", stats.CurrentStreak, stats.LongestStreak)

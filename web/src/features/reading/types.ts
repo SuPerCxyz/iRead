@@ -31,6 +31,7 @@ export interface ReadingStats {
   inProgressBooks: number
   byDay: ReadingDay[]
   recentReadingDates?: string[]
+  recentReadingDays?: ReadingDay[]
   byBook: ReadingBookStat[]
   yearGoal: ReadingYearGoal | null
   range: ReadingRange
@@ -124,6 +125,10 @@ export function parseReadingStats(value: unknown): ReadingStats {
   if (recent !== undefined && !Array.isArray(recent)) {
     protocolError("服务器返回的最近阅读日期无效。")
   }
+  const recentDays = value.recentReadingDays
+  if (recentDays !== undefined && !Array.isArray(recentDays)) {
+    protocolError("服务器返回的最近阅读时长无效。")
+  }
   const byBook = value.byBook
   if (!Array.isArray(byBook)) {
     protocolError("服务器返回的分书阅读统计无效。")
@@ -136,6 +141,21 @@ export function parseReadingStats(value: unknown): ReadingStats {
     finishedBooks: readCount(value, "finishedBooks", "已读完册数"),
     inProgressBooks: readCount(value, "inProgressBooks", "在读册数"),
     ...(recent && { recentReadingDates: recent.map((date) => readDate(date, "最近阅读日期")) }),
+    ...(recentDays && {
+      recentReadingDays: recentDays.map((day) => {
+        if (!isRecord(day)) {
+          protocolError("服务器返回的最近阅读时长无效。")
+        }
+        const seconds = readCount(day, "seconds", "最近阅读时长")
+        if (seconds <= 0) {
+          protocolError("服务器返回的最近阅读时长无效。")
+        }
+        return {
+          date: readDate(day.date, "最近阅读日期"),
+          seconds,
+        }
+      }),
+    }),
     byDay: byDay.map((day) => {
       if (!isRecord(day)) {
         protocolError("服务器返回的分日阅读统计无效。")
@@ -285,6 +305,15 @@ export function readingWeekDates(today: string): string[] {
   )
 }
 
+/** 把日期按周一首列排成自然周时占用的列数。 */
+export function readingCalendarWeekCount(dates: string[]): number {
+  if (dates.length === 0) {
+    return 0
+  }
+  const offset = readingWeekDates(dates[0]).indexOf(dates[0])
+  return Math.ceil((offset + dates.length) / 7)
+}
+
 /** 最近若干天（含今天），按时间升序。 */
 export function recentReadingDates(today: string, count = 7): string[] {
   return Array.from({ length: count }, (_, index) =>
@@ -317,6 +346,14 @@ export function readingBarLevel(
   seconds: number,
   maxSeconds: number,
 ): number {
+  return readingHeatLevel(seconds, maxSeconds)
+}
+
+/** 热力色阶 0–4；正时长按可见窗口最大单日时长相对分档。 */
+export function readingHeatLevel(
+  seconds: number,
+  maxSeconds: number,
+): number {
   if (!Number.isFinite(seconds) || seconds <= 0) {
     return 0
   }
@@ -325,6 +362,73 @@ export function readingBarLevel(
   }
   const ratio = seconds / maxSeconds
   return Math.max(1, Math.min(4, Math.ceil(ratio * 4)))
+}
+
+export type ReadingCalendarState = "true" | "false" | "unknown"
+
+export interface ReadingCalendarDay {
+  date: string
+  seconds: number
+  hasSeconds: boolean
+  state: ReadingCalendarState
+  level: number
+}
+
+export function readingCalendarDays(
+  dates: string[],
+  stats: ReadingStats | undefined,
+  today: string,
+): ReadingCalendarDay[] {
+  const recentDays = stats?.recentReadingDays
+  const recentDates = stats?.recentReadingDates
+  const byDay = stats?.byDay ?? []
+  const secondsByDate = new Map<string, number>()
+  const secondsSource = recentDays !== undefined ? recentDays : byDay
+  for (const day of secondsSource) {
+    if (!Number.isFinite(day.seconds) || day.seconds <= 0) {
+      continue
+    }
+    secondsByDate.set(day.date, (secondsByDate.get(day.date) ?? 0) + day.seconds)
+  }
+
+  let windowActive: Set<string> | undefined
+  if (recentDays !== undefined) {
+    windowActive = new Set(
+      recentDays.filter((day) => day.seconds > 0).map((day) => day.date),
+    )
+  } else if (recentDates !== undefined) {
+    windowActive = new Set(recentDates)
+  }
+  const byDayActive = new Set(
+    byDay.filter((day) => day.seconds > 0).map((day) => day.date),
+  )
+  const maxSeconds = dates.reduce(
+    (max, date) => Math.max(max, secondsByDate.get(date) ?? 0),
+    0,
+  )
+
+  return dates.map((date) => {
+    let state: ReadingCalendarState
+    if (windowActive !== undefined) {
+      state = windowActive.has(date) ? "true" : "false"
+    } else if (stats === undefined || date.slice(0, 4) !== today.slice(0, 4)) {
+      state = "unknown"
+    } else {
+      state = byDayActive.has(date) ? "true" : "false"
+    }
+
+    const seconds = secondsByDate.get(date) ?? 0
+    const hasSeconds =
+      recentDays !== undefined ||
+      (state !== "unknown" && (state === "false" || secondsByDate.has(date)))
+    const level =
+      state !== "true"
+        ? 0
+        : hasSeconds && seconds > 0
+          ? readingHeatLevel(seconds, maxSeconds)
+          : 1
+    return { date, seconds, hasSeconds, state, level }
+  })
 }
 
 const dateTimeFormatCache = new Map<string, Intl.DateTimeFormat>()

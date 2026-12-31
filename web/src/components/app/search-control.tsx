@@ -135,7 +135,8 @@ export function SearchControl({ value, onValueChange, onClear, clearLabel = "清
           align={picker ? "start" : "end"} inputRef={picker ? ref : undefined} onKeyDown={picker ? focusChoice : undefined}
           trigger={<Button type="button" variant={iconTriggers ? "ghost" : "outline"} size={iconTriggers ? "icon" : "default"}
             aria-label={panel.label} title={iconTriggers ? panel.label : undefined}
-            aria-describedby={hasDescription ? selectionId : undefined} className="iread-search-control__panel-trigger">
+            aria-describedby={hasDescription ? selectionId : undefined} className="iread-search-control__panel-trigger"
+            data-search-field-trigger={picker && !iconTriggers ? "true" : undefined}>
             {picker ? iconTriggers ? <Search aria-hidden="true" /> : <>{selection}<ChevronDown aria-hidden="true" /></> : <>
               <SlidersHorizontal aria-hidden="true" />{iconTriggers ? null : "筛选"}
               {panel.activeCount > 0 ? <span id={selectionId} className="iread-search-control__count">

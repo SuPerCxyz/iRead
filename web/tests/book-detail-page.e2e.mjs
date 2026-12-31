@@ -180,6 +180,16 @@ try {
       await records.last().locator("strong").filter({ hasText: /9.*6/ }).waitFor()
 
       const more = page.getByRole("button", { name: "更多操作《" + book.title + "》" })
+      assert.equal(
+        await more.locator("svg.lucide-ellipsis-vertical").count(),
+        1,
+        "详情更多操作应使用竖向三点",
+      )
+      assert.equal(
+        await more.locator("svg.lucide-ellipsis").count(),
+        0,
+        "详情更多操作不应使用横向省略号",
+      )
       await more.click()
       await page.getByRole("menuitem", { name: "离线下载", exact: true }).click()
       await page.waitForFunction(() => document.activeElement?.matches("[data-book-offline-heading]"))

@@ -52,8 +52,10 @@ function AppShellFrame() {
   const libraryRoute = useMatch({ path: SHELL_PATHS.library, caseSensitive: true })
   const { pathname, search } = useLocation()
   const installed = useInstalledPwa()
+  const params = new URLSearchParams(search)
+  const librarySubpage = params.has("manage") || params.get("scope") === "text"
   const hasLibraryHeader = (isMobile || bottomNavigationOnly) && libraryRoute !== null &&
-    isShellPath(pathname) && !isDownloadedLibrary(pathname, search)
+    isShellPath(pathname) && !isDownloadedLibrary(pathname, search) && !librarySubpage
 
   useLayoutEffect(() => {
     // 在定版 Provider 注册的冒泡监听前跳过快捷键，保留输入框默认行为。
@@ -83,7 +85,7 @@ function AppShellFrame() {
         <div className="iread-main">
           <Outlet />
         </div>
-        {bottomNavigationOnly && <MobileNav />}
+        {bottomNavigationOnly && <MobileNav installed={installed} />}
       </SidebarInset>
       <UploadDialog />
     </>

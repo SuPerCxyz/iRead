@@ -47,7 +47,6 @@ export function OrganizePage() {
   const filters = parseLibraryFilters(params)
   const trash = params.get("manage") === "trash"
   const series = params.get("manage") === "series" && filters.shelf?.kind === "series" ? filters.shelf.name : ""
-  const back = "/library?" + buildLibrarySearchParams(filters)
   const constrained = !!series && hasNarrowingFilters(filters)
   const [search, setSearch] = useState("")
   const [status, setStatus] = useState("all")
@@ -83,14 +82,18 @@ export function OrganizePage() {
   const scope = [series, ...libraryFilterSummary(filters).map(entry => entry.label), search].filter(Boolean).join(" · ")
   const canRead = (item: Volume) => item.status === "ready" && (item.canRead || item.canPreview)
   const next = items.find(item => !item.finished && canRead(item))
+  const showActions = !trash || (!!series && !!next)
   return <section className="iread-page iread-excerpts iread-organize" aria-labelledby="organize-title">
     <div className="iread-page__content iread-excerpts__content">
-      <header className="iread-excerpts__header">
-        <h1 id="organize-title" data-route-heading tabIndex={-1}>{series || (trash ? "回收站" : "批量整理")}</h1>
-        <Button variant="ghost" asChild><Link to={back}>返回书库</Link></Button>
-        {!trash && <Button variant="outline" asChild><Link to="/library?manage=trash">回收站</Link></Button>}
-        {series && next && <Button asChild><Link to={readerPath(next)}>继续阅读 · {next.title}</Link></Button>}
-      </header>
+      <h1 id="organize-title" className="iread-sr-only" data-route-heading tabIndex={-1}>
+        {series || (trash ? "回收站" : "批量整理")}
+      </h1>
+      {showActions && (
+        <header className="iread-excerpts__header">
+          {!trash && <Button variant="outline" asChild><Link to="/library?manage=trash">回收站</Link></Button>}
+          {series && next && <Button asChild><Link to={readerPath(next)}>继续阅读 · {next.title}</Link></Button>}
+        </header>
+      )}
       {series ? <section className="iread-panel iread-series-tools">
         <p>按卷号排序 · 已读完 {finished} / {allVolumes.length} 本。可在图书详情修改系列名和卷号。</p>
         {!!allVolumes.length && <Progress aria-label="系列完成进度" value={finished / allVolumes.length * 100} />}
