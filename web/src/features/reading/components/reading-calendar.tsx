@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useRef, useState, type KeyboardEvent } from "react"
+import { useMemo, useRef, useState, type KeyboardEvent } from "react"
 
 import {
   formatReadingDuration,
@@ -11,10 +11,9 @@ import {
 } from "../types"
 
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"]
-const COLUMN_WEEKDAYS = ["一", "", "三", "", "五", "", "日"]
+const CALENDAR_DAYS = 30
 
 type CalendarSlot = { day: ReadingCalendarDay; index: number }
-type MonthLabel = { label: string; align?: "end" }
 
 function describeDay(day: ReadingCalendarDay): string {
   if (day.state === "unknown") {
@@ -53,55 +52,19 @@ function formatMonthRange(dates: string[]): string {
     .join(" · ")
 }
 
-function buildMonthLabels(
-  weeks: (CalendarSlot | null)[][],
-  firstDate: string,
-): Map<number, MonthLabel> {
-  const candidates: { week: number; month: number }[] = []
-  for (const [weekIndex, week] of weeks.entries()) {
-    const firstOfMonth = week.find((slot) => slot?.day.date.endsWith("-01"))
-    if (firstOfMonth !== undefined && firstOfMonth !== null) {
-      candidates.push({
-        week: weekIndex,
-        month: Number(firstOfMonth.day.date.slice(5, 7)),
-      })
-    } else if (weekIndex === 0) {
-      candidates.push({
-        week: 0,
-        month: Number(firstDate.slice(5, 7)),
-      })
-    }
-  }
-
-  const labels = new Map<number, MonthLabel>()
-  for (const [index, candidate] of candidates.entries()) {
-    if (index === 0 && candidate.week === 0) {
-      const next = candidates[1]
-      if (next !== undefined && next.week < 4) {
-        continue
-      }
-    }
-    const remaining = weeks.length - candidate.week
-    labels.set(candidate.week, {
-      label: remaining <= 4 ? String(candidate.month) : `${candidate.month}月`,
-      ...(remaining <= 2 ? { align: "end" as const } : {}),
-    })
-  }
-  return labels
-}
-
 export function ReadingCalendar({
   today,
   year,
-  days,
 }: {
   today: string
   year?: ReadingStats
-  days: 30 | 365
 }) {
   const calendar = useRef<HTMLDivElement>(null)
-  const [selected, setSelected] = useState(days - 1)
-  const dates = useMemo(() => recentReadingDates(today, days), [today, days])
+  const [selected, setSelected] = useState(CALENDAR_DAYS - 1)
+  const dates = useMemo(
+    () => recentReadingDates(today, CALENDAR_DAYS),
+    [today],
+  )
   const dayData = useMemo(
     () => readingCalendarDays(dates, year, today),
     [dates, year, today],
@@ -137,16 +100,11 @@ export function ReadingCalendar({
       target = 0
     } else if (event.key === "End") {
       target = dates.length - 1
-    } else if (days === 30) {
+    } else {
       if (event.key === "ArrowLeft") target = index - 1
       else if (event.key === "ArrowRight") target = index + 1
       else if (event.key === "ArrowUp") target = index - 7
       else if (event.key === "ArrowDown") target = index + 7
-    } else {
-      if (event.key === "ArrowLeft") target = index - 7
-      else if (event.key === "ArrowRight") target = index + 7
-      else if (event.key === "ArrowUp") target = index - 1
-      else if (event.key === "ArrowDown") target = index + 1
     }
     if (target === undefined) {
       return
@@ -185,81 +143,27 @@ export function ReadingCalendar({
     />
   )
 
-  if (days === 30) {
-    return (
-      <div className="iread-home-streak" data-days={days}>
-        <p className="iread-home-streak__month-range">
-          {formatMonthRange(dates)}
-        </p>
-        <div
-          ref={calendar}
-          className="iread-home-streak__calendar iread-home-streak__calendar--rows"
-          role="group"
-          aria-label={`最近 ${days} 天阅读情况`}
-        >
-          <div className="iread-home-streak__row-weekdays" aria-hidden="true">
-            {WEEKDAYS.map((label) => (
-              <span key={label}>{label}</span>
-            ))}
-          </div>
-          <div className="iread-home-streak__rows">
-            {slots.map((slot, slotIndex) =>
-              slot === null
-                ? renderPlaceholder(`row-placeholder-${slotIndex}`)
-                : renderDay(slot),
-            )}
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  const weeks: (CalendarSlot | null)[][] = []
-  for (let index = 0; index < slots.length; index += 7) {
-    weeks.push(slots.slice(index, index + 7))
-  }
-  const monthLabels = buildMonthLabels(weeks, dates[0])
-
   return (
-    <div className="iread-home-streak" data-days={days}>
+    <div className="iread-home-streak" data-days={CALENDAR_DAYS}>
+      <p className="iread-home-streak__month-range">{formatMonthRange(dates)}</p>
       <div
         ref={calendar}
-        className="iread-home-streak__calendar iread-home-streak__calendar--columns"
+        className="iread-home-streak__calendar iread-home-streak__calendar--rows"
         role="group"
-        aria-label={`最近 ${days} 天阅读情况`}
+        aria-label={`最近 ${CALENDAR_DAYS} 天阅读情况`}
       >
-        <span
-          className="iread-home-streak__month-spacer"
-          aria-hidden="true"
-        />
-        {COLUMN_WEEKDAYS.map((label, index) => (
-          <span
-            key={index}
-            className="iread-home-streak__weekday"
-            aria-hidden="true"
-          >
-            {label}
-          </span>
-        ))}
-        {weeks.map((week, weekIndex) => {
-          const month = monthLabels.get(weekIndex)
-          return (
-            <Fragment key={weekIndex}>
-              <span
-                className="iread-home-streak__month"
-                data-align={month?.align}
-                aria-hidden="true"
-              >
-                {month?.label ?? ""}
-              </span>
-              {week.map((slot, dayIndex) =>
-                slot === null
-                  ? renderPlaceholder(`column-placeholder-${weekIndex}-${dayIndex}`)
-                  : renderDay(slot),
-              )}
-            </Fragment>
-          )
-        })}
+        <div className="iread-home-streak__row-weekdays" aria-hidden="true">
+          {WEEKDAYS.map((label) => (
+            <span key={label}>{label}</span>
+          ))}
+        </div>
+        <div className="iread-home-streak__rows">
+          {slots.map((slot, slotIndex) =>
+            slot === null
+              ? renderPlaceholder(`row-placeholder-${slotIndex}`)
+              : renderDay(slot),
+          )}
+        </div>
       </div>
     </div>
   )

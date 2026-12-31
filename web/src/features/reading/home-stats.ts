@@ -23,9 +23,10 @@ export function useHomeReadingStats() {
 }
 
 /**
- * 年区间同时供两处使用：
+ * 年区间同时供三处使用：
  * 1. 连续阅读的最近 365 天记录由年统计提供；
  * 2. `byBook` 在周区间内只是本周时长，继续阅读卡需要今年累计。
+ * 3. 本月阅读卡从 `byDay` 按当前自然月汇总，不新增接口。
  */
 export function useHomeYearReadingStats() {
   return useQuery({

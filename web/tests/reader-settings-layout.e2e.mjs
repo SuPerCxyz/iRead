@@ -53,6 +53,32 @@ function geometry(panel) {
   }
 }
 
+async function fieldMetrics(page, selector) {
+  return page.locator(selector).evaluate((node) => {
+    const field = node.closest(".iread-reader-settings__field")
+    if (!field) return null
+    const control = field.querySelector(".iread-reader-settings__control")
+    const select = field.querySelector(".iread-reader-settings__select")
+    const head = field.querySelector(".iread-reader-settings__field-head")
+    const label = field.querySelector('[data-slot="field-label"]')
+    if (!control || !select || !head || !label) return null
+    const selectRect = select.getBoundingClientRect()
+    const controlRect = control.getBoundingClientRect()
+    const style = getComputedStyle(select)
+    return {
+      duplicate: field.querySelector(".iread-reader-settings__value") !== null,
+      selectRatio: controlRect.width > 0 ? selectRect.width / controlRect.width : 0,
+      selectHeight: Math.round(selectRect.height),
+      borderRadius: style.borderRadius,
+      backgroundColor: style.backgroundColor,
+      borderColor: style.borderColor,
+      maxWidth: style.maxWidth,
+      headHeight: Math.round(head.getBoundingClientRect().height),
+      labelFlexGrow: getComputedStyle(label).flexGrow,
+    }
+  })
+}
+
 function verify(rect, mobile, pwa) {
   assert.equal(rect.pwa, pwa && mobile)
   assert.ok(rect.close && Math.abs(rect.titleOffset) <= 1)
@@ -217,6 +243,57 @@ try {
     }
     await context.close()
   }
+
+  {
+    const context = await browser.newContext({
+      baseURL: base.origin,
+      storageState,
+      viewport: { width: 1440, height: 900 },
+      serviceWorkers: "block",
+    })
+    const page = await context.newPage()
+    page.setDefaultTimeout(8000)
+    await open(page, id, false)
+    const readerField = await fieldMetrics(
+      page,
+      "#reader-setting-reflow-fontFamily",
+    )
+    assert.ok(readerField !== null, "阅读器设置应渲染字体下拉字段")
+    await page.goto("/settings?group=reading")
+    await page.getByTestId("reader-defaults").waitFor({ timeout: 10000 })
+    await page
+      .locator('[data-reader-format="epub"]')
+      .waitFor({ state: "visible" })
+    const globalField = await fieldMetrics(
+      page,
+      '[data-setting-path="reflow.fontFamily"]',
+    )
+    assert.ok(globalField !== null, "全局阅读默认应渲染字体下拉字段")
+    assert.equal(globalField.duplicate, false, "全局下拉字段不得重复显示值")
+    assert.equal(readerField.duplicate, false, "阅读器下拉字段不得重复显示值")
+    assert.ok(
+      Math.abs(globalField.selectRatio - 1) <= 0.01 &&
+        Math.abs(readerField.selectRatio - 1) <= 0.01,
+      `两处选择框都应占满控制列：${globalField.selectRatio}/${readerField.selectRatio}`,
+    )
+    for (const key of [
+      "selectHeight",
+      "borderRadius",
+      "backgroundColor",
+      "borderColor",
+      "maxWidth",
+      "headHeight",
+      "labelFlexGrow",
+    ]) {
+      assert.equal(
+        globalField[key],
+        readerField[key],
+        `全局与阅读器字段 ${key} 应一致`,
+      )
+    }
+    await context.close()
+  }
+
   const comic = zipReaderFixture([["p1.png", readFileSync(new URL("../public/pwa-192x192.png", import.meta.url))]])
   for (const [format, data] of [["pdf", pdfFixture()], ["cbz", comic]]) {
     const bookId = await uploadFixture(base, api, format, data)

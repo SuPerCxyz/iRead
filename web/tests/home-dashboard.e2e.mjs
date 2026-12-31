@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // 首页 Dashboard 浏览器验收：使用 web/dist 与 mock API，不启动后端。
-// 覆盖 4 个统计 widget、无数据引导、设置年度目标 PUT、在读/已读完跳转、
+// 覆盖 4 个统计 widget、无数据引导、设置年度目标 PUT、本月阅读卡、
 // 最近添加断点列数、390 横向滚动一行、继续阅读链接与键盘可达性。
 
 import assert from "node:assert/strict"
@@ -111,6 +111,50 @@ function localDateDaysAgo(days) {
   return formatter.format(now)
 }
 
+const DEFAULT_STATS_BY_DAY = [
+  [6, 600],
+  [4, 1800],
+  [2, 3600],
+  [1, 1200],
+  [0, 4800],
+]
+
+function defaultStatsByDay() {
+  return DEFAULT_STATS_BY_DAY.map(([daysAgo, seconds]) => ({
+    date: localDateDaysAgo(daysAgo),
+    seconds,
+  }))
+}
+
+function formatReadingDuration(seconds) {
+  const safe = Number.isFinite(seconds) && seconds > 0 ? seconds : 0
+  if (safe === 0) return "0 分钟"
+  if (safe < 60) return "不足 1 分钟"
+  const totalMinutes = Math.floor(safe / 60)
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  if (hours === 0) return `${minutes} 分钟`
+  if (minutes === 0) return `${hours} 小时`
+  return `${hours} 小时 ${minutes} 分`
+}
+
+function monthSummary(byDay, month) {
+  const secondsByDate = new Map()
+  for (const day of byDay) {
+    if (day.date.slice(0, 7) !== month || day.seconds <= 0) continue
+    secondsByDate.set(
+      day.date,
+      (secondsByDate.get(day.date) ?? 0) + day.seconds,
+    )
+  }
+  const values = [...secondsByDate.values()]
+  return {
+    totalSeconds: values.reduce((total, seconds) => total + seconds, 0),
+    readingDays: values.length,
+    longestSeconds: Math.max(0, ...values),
+  }
+}
+
 function book(index, overrides = {}) {
   const bookId = String(index).padStart(32, "0")
   return {
@@ -135,13 +179,10 @@ function book(index, overrides = {}) {
 }
 
 function defaultStats(state, range = "week") {
-  const byDay = [
-    { date: localDateDaysAgo(6), seconds: 600 },
-    { date: localDateDaysAgo(4), seconds: 1800 },
-    { date: localDateDaysAgo(2), seconds: 3600 },
-    { date: localDateDaysAgo(1), seconds: 1200 },
-    { date: localDateDaysAgo(0), seconds: 4800 },
-  ]
+  const byDay =
+    range === "year" && Array.isArray(state.yearByDay)
+      ? state.yearByDay
+      : defaultStatsByDay()
   return {
     ...(range === "year" ? {
       recentReadingDates: byDay.map(item => item.date),
@@ -193,6 +234,7 @@ function zeroStats(state, range = "week") {
 function newState(overrides = {}) {
   return {
     zeroStats: false,
+    yearByDay: null,
     hasProgress: true,
     statsFailures: 0,
     goal: null,
@@ -385,13 +427,14 @@ async function mockApi(page, state) {
   })
 }
 
-async function openPage(browser, baseUrl, state, viewport) {
+async function openPage(browser, baseUrl, state, viewport, fixedTime = null) {
   const context = await browser.newContext({
     viewport,
     locale: "zh-CN",
     serviceWorkers: "block",
   })
   const page = await context.newPage()
+  if (fixedTime !== null) await page.clock.setFixedTime(fixedTime)
   const errors = []
   page.on("pageerror", (error) => errors.push(error.message))
   await mockApi(page, state)
@@ -419,14 +462,36 @@ function weekdayIndex(date) {
   return (sundayFirst + 6) % 7
 }
 
+function monthRangeLabelForDates(dates) {
+  const months = []
+  for (const date of dates) {
+    const year = date.slice(0, 4)
+    const month = String(Number(date.slice(5, 7)))
+    const previous = months.at(-1)
+    if (
+      previous === undefined ||
+      previous.year !== year ||
+      previous.month !== month
+    ) {
+      months.push({ year, month })
+    }
+  }
+  const crossYear =
+    months.length > 0 && months.some((item) => item.year !== months[0].year)
+  return months
+    .map(({ year, month }) =>
+      crossYear ? `${year}年${month}月` : `${month}月`,
+    )
+    .join(" · ")
+}
+
 async function calendarSnapshot(page) {
   return page.locator(".iread-home-streak").evaluate((root) => {
     const calendar = root.querySelector(".iread-home-streak__calendar")
-    if (!calendar) return null
     const rows = root.querySelector(".iread-home-streak__rows")
-    const grid = rows ?? calendar
-    const gridRect = grid.getBoundingClientRect()
-    const style = getComputedStyle(grid)
+    if (!calendar || !rows) return null
+    const gridRect = rows.getBoundingClientRect()
+    const style = getComputedStyle(rows)
     const cells = [...root.querySelectorAll("[data-home-streak-day]")].map((node) => {
       const rect = node.getBoundingClientRect()
       return {
@@ -459,7 +524,7 @@ async function calendarSnapshot(page) {
     }
     return {
       className: calendar.className ?? "",
-      weeksVariable: getComputedStyle(calendar).getPropertyValue("--iread-streak-weeks").trim(),
+      monthRange: (root.querySelector(".iread-home-streak__month-range")?.textContent ?? "").trim(),
       gridLeft: gridRect.left,
       rowGap: Number.parseFloat(style.rowGap),
       columnGap: Number.parseFloat(style.columnGap),
@@ -468,13 +533,8 @@ async function calendarSnapshot(page) {
       cells,
       placeholders,
       colors,
-      months: [...root.querySelectorAll(".iread-home-streak__month")]
-        .map((node) => (node.textContent ?? "").trim())
-        .filter(Boolean),
       weekdays: [
-        ...root.querySelectorAll(
-          ".iread-home-streak__weekday, .iread-home-streak__row-weekdays span",
-        ),
+        ...root.querySelectorAll(".iread-home-streak__row-weekdays span"),
       ]
         .map((node) => (node.textContent ?? "").trim())
         .filter(Boolean),
@@ -482,7 +542,8 @@ async function calendarSnapshot(page) {
   })
 }
 
-async function assertCalendarLayout(page, days) {
+async function assertCalendarLayout(page) {
+  const days = 30
   const snapshot = await calendarSnapshot(page)
   assert.ok(snapshot !== null, "热力图容器应存在")
   assert.equal(snapshot.cells.length, days, "热力图应包含全部自然日")
@@ -491,10 +552,19 @@ async function assertCalendarLayout(page, days) {
     Math.abs(snapshot.rowGap - snapshot.columnGap) <= 0.01,
     `热力图横纵间距应一致：${snapshot.columnGap}/${snapshot.rowGap}`,
   )
+  assert.ok(
+    Math.abs(snapshot.rowGap - 4) <= 0.5 &&
+      Math.abs(snapshot.columnGap - 4) <= 0.5,
+    `热力图横纵间距应约 4px：${snapshot.columnGap}/${snapshot.rowGap}`,
+  )
   for (const cell of snapshot.cells) {
     assert.ok(
       cell.width > 0 && Math.abs(cell.width - cell.height) <= 0.75,
       `日期块应为正方形：${cell.date} ${cell.width}×${cell.height}`,
+    )
+    assert.ok(
+      Math.abs(cell.width - 28) <= 1 && Math.abs(cell.height - 28) <= 1,
+      `日期块应约 28px：${cell.date} ${cell.width}×${cell.height}`,
     )
   }
   const unique = (values) => new Set(values.map((value) => Math.round(value)))
@@ -504,48 +574,34 @@ async function assertCalendarLayout(page, days) {
     snapshot.scrollWidth <= snapshot.clientWidth + 1,
     "热力图不得横向滚动",
   )
-  if (days === 30) {
-    assert.ok(snapshot.className.includes("--rows"), "30 天应使用自然周行")
-    assert.equal(xs.size, 7, "30 天热力图每行应有 7 个日期列")
-    assert.ok(ys.size === 5 || ys.size === 6, `30 天应跨 5–6 行，实际 ${ys.size}`)
-    assert.deepEqual(snapshot.weekdays, ["一", "二", "三", "四", "五", "六", "日"])
-    assert.ok(snapshot.placeholders.length > 0, "首尾不完整周应包含不可见占位")
-    for (const placeholder of snapshot.placeholders) {
-      assert.equal(placeholder.visibility, "hidden", "自然周占位必须不可见")
-      assert.ok(
-        placeholder.width > 0 &&
-          Math.abs(placeholder.width - placeholder.height) <= 0.75,
-        "占位块应与日期块同尺寸",
-      )
-    }
-    for (const cell of snapshot.cells) {
-      const column = Math.round(
-        (cell.x - snapshot.gridLeft) / (cell.width + snapshot.columnGap),
-      )
-      assert.equal(
-        column,
-        weekdayIndex(cell.date),
-        `${cell.date} 应落在周一至周日对应列`,
-      )
-    }
-  } else {
-    assert.ok(snapshot.className.includes("--columns"), "365 天应使用每周一列")
-    assert.equal(snapshot.weeksVariable, "53", "365 天应共用 --iread-streak-weeks=53")
-    assert.equal(xs.size, 53, `365 天应铺满 53 个自然周，实际 ${xs.size}`)
-    assert.equal(ys.size, 7, "365 天每周应有 7 行星期")
-    assert.ok(snapshot.months.length >= 10, "365 天应显示月份标签")
-    assert.ok(snapshot.weekdays.length >= 4, "365 天应显示星期标签")
-    const minY = Math.min(...snapshot.cells.map((cell) => cell.y))
-    for (const cell of snapshot.cells) {
-      const row = Math.round(
-        (cell.y - minY) / (cell.height + snapshot.rowGap),
-      )
-      assert.equal(
-        row,
-        weekdayIndex(cell.date),
-        `${cell.date} 应落在周一至周日对应行`,
-      )
-    }
+  assert.ok(snapshot.className.includes("--rows"), "应使用自然周行布局")
+  assert.ok(!snapshot.className.includes("--columns"), "不应保留 365 天周列布局")
+  assert.equal(
+    snapshot.monthRange,
+    monthRangeLabelForDates(snapshot.cells.map((cell) => cell.date)),
+    "月份标识应与可见 30 天范围一致",
+  )
+  assert.equal(xs.size, 7, "热力图每行应有 7 个日期列")
+  assert.ok(ys.size === 5 || ys.size === 6, `30 天应跨 5–6 行，实际 ${ys.size}`)
+  assert.deepEqual(snapshot.weekdays, ["一", "二", "三", "四", "五", "六", "日"])
+  assert.ok(snapshot.placeholders.length > 0, "首尾不完整周应包含不可见占位")
+  for (const placeholder of snapshot.placeholders) {
+    assert.equal(placeholder.visibility, "hidden", "自然周占位必须不可见")
+    assert.ok(
+      placeholder.width > 0 &&
+        Math.abs(placeholder.width - placeholder.height) <= 0.75,
+      "占位块应与日期块同尺寸",
+    )
+  }
+  for (const cell of snapshot.cells) {
+    const column = Math.round(
+      (cell.x - snapshot.gridLeft) / (cell.width + snapshot.columnGap),
+    )
+    assert.equal(
+      column,
+      weekdayIndex(cell.date),
+      `${cell.date} 应落在周一至周日对应列`,
+    )
   }
   const colors = [0, 1, 2, 3, 4].map((level) => snapshot.colors[level])
   assert.ok(colors.every(Boolean), `应渲染 0–4 档颜色：${JSON.stringify(colors)}`)
@@ -564,7 +620,7 @@ async function assertCalendarLayout(page, days) {
   )
 }
 
-async function assertCalendarKeyboard(page, days) {
+async function assertCalendarKeyboard(page) {
   const cells = page.locator("[data-home-streak-day]")
   const dates = await cells.evaluateAll((nodes) =>
     nodes.map((node) => node.dataset.homeStreakDay ?? ""),
@@ -576,14 +632,14 @@ async function assertCalendarKeyboard(page, days) {
   await page.keyboard.press("ArrowLeft")
   assert.equal(
     await activeDate(),
-    dates[dates.length - 1 - (days === 30 ? 1 : 7)],
+    dates[dates.length - 2],
     "水平方向键应按当前布局移动",
   )
   await cells.last().focus()
   await page.keyboard.press("ArrowUp")
   assert.equal(
     await activeDate(),
-    dates[dates.length - 1 - (days === 30 ? 7 : 1)],
+    dates[dates.length - 8],
     "垂直方向键应按当前布局移动",
   )
   await page.keyboard.press("Home")
@@ -591,8 +647,8 @@ async function assertCalendarKeyboard(page, days) {
   await page.keyboard.press("End")
   assert.equal(await activeDate(), dates.at(-1))
 
-  await cells.nth(days - 5).click()
-  assert.equal(await cells.nth(days - 5).getAttribute("aria-pressed"), "true")
+  await cells.nth(25).click()
+  assert.equal(await cells.nth(25).getAttribute("aria-pressed"), "true")
   assert.equal(
     await page.locator('[data-home-streak-day][aria-pressed="true"]').count(),
     1,
@@ -649,6 +705,11 @@ async function main() {
       4,
       "首页应渲染 4 个统计 widget",
     )
+    assert.deepEqual(
+      await desktop.page.locator(".iread-home-widget__label").allInnerTexts(),
+      ["连续阅读", "本周阅读", "年度目标", "本月阅读"],
+      "第四张统计卡应为本月阅读",
+    )
     assert.equal(
       await desktop.page.locator("[data-home-streak]").count(),
       0,
@@ -668,8 +729,8 @@ async function main() {
     )
     assert.equal(
       await desktop.page.locator(".iread-home-streak__day").count(),
-      365,
-      "近 365 天应每日一格",
+      30,
+      "近 30 天应每日一格",
     )
     assert.equal(
       await desktop.page
@@ -710,8 +771,8 @@ async function main() {
       4,
       "1920 宽度统计区应为四列等宽",
     )
-    await assertCalendarLayout(desktop.page, 365)
-    await assertCalendarKeyboard(desktop.page, 365)
+    await assertCalendarLayout(desktop.page)
+    await assertCalendarKeyboard(desktop.page)
     assert.equal(
       await desktop.page.locator("[data-home-weekly-seconds]").innerText(),
       "3 小时 20 分",
@@ -732,21 +793,34 @@ async function main() {
       0,
       "未设置目标时不得显示伪造进度",
     )
+    const currentMonth = localDateDaysAgo(0).slice(0, 7)
+    const monthly = monthSummary(defaultStats(state, "year").byDay, currentMonth)
+    const monthlyCard = desktop.page
+      .locator(".iread-home-widget")
+      .filter({ hasText: "本月阅读" })
     assert.equal(
-      await desktop.page
-        .locator(".iread-home-shelves__item")
-        .nth(0)
-        .innerText(),
-      "4\n在读",
-      "在读数量应来自统计接口",
+      await monthlyCard
+        .locator("[data-home-monthly-seconds]")
+        .getAttribute("data-home-monthly-seconds"),
+      String(monthly.totalSeconds),
+      "本月阅读应只汇总当前自然月",
     )
     assert.equal(
-      await desktop.page
-        .locator(".iread-home-shelves__item")
-        .nth(1)
-        .innerText(),
-      "6\n已读完",
-      "已读完数量应来自统计接口",
+      await monthlyCard.locator("[data-home-monthly-seconds]").innerText(),
+      formatReadingDuration(monthly.totalSeconds),
+      "本月阅读应显示格式化累计时长",
+    )
+    assert.equal(
+      await monthlyCard.locator(".iread-home-widget__hint").innerText(),
+      monthly.readingDays === 0
+        ? "本月还没有阅读记录"
+        : `阅读 ${monthly.readingDays} 天 · 最长一天 ${formatReadingDuration(monthly.longestSeconds)}`,
+      "本月阅读应显示阅读天数与最长一天",
+    )
+    assert.equal(
+      await monthlyCard.locator("a").count(),
+      0,
+      "本月阅读卡不应保留书架计数链接",
     )
 
     const continueCard = desktop.page.locator(".iread-home__continue[data-book-id]")
@@ -852,6 +926,8 @@ async function main() {
         width >= 1440 ? 4 : 2,
         `${width} 宽度统计区列数不符合响应式规则`,
       )
+      await assertCalendarLayout(desktop.page)
+      if (width === 768) await assertCalendarKeyboard(desktop.page)
       await desktop.page.screenshot({
         path: `${SCREENSHOT_DIR}/iread-home-dashboard-${width}.png`,
         fullPage: true,
@@ -921,44 +997,23 @@ async function main() {
       path: `${SCREENSHOT_DIR}/iread-home-recent-390.png`,
     })
 
-    logStep("在读/已读完跳转与键盘可达性")
+    logStep("本月阅读卡无链接并保留四卡布局")
     await desktop.page.setViewportSize({ width: 1440, height: 900 })
     await desktop.page.waitForTimeout(120)
-    const readingLink = desktop.page.locator(
-      '.iread-home-shelves__item[href="/library?scope=reading"]',
-    )
-    await readingLink.focus()
     assert.equal(
-      await readingLink.evaluate((node) => document.activeElement === node),
-      true,
-      "在读入口应可键盘聚焦",
+      await desktop.page.locator(".iread-home-shelves").count(),
+      0,
+      "首页不得保留书架计数区域",
     )
-    await readingLink.press("Enter")
-    await desktop.page.waitForURL("**/library?scope=reading", {
-      timeout: 10000,
-    })
-    assert.match(
-      desktop.page.url(),
-      /\/library\?scope=reading$/,
-      "点击在读应跳转到书库在读范围",
+    assert.equal(
+      await desktop.page
+        .locator(".iread-home-widget")
+        .filter({ hasText: "本月阅读" })
+        .locator("a")
+        .count(),
+      0,
+      "本月阅读卡不提供链接入口",
     )
-    await desktop.page.goBack({ waitUntil: "domcontentloaded" })
-    await waitForDashboard(desktop.page)
-    const finishedLink = desktop.page.locator(
-      '.iread-home-shelves__item[href="/library?scope=finished"]',
-    )
-    await finishedLink.focus()
-    await finishedLink.press("Enter")
-    await desktop.page.waitForURL("**/library?scope=finished", {
-      timeout: 10000,
-    })
-    assert.match(
-      desktop.page.url(),
-      /\/library\?scope=finished$/,
-      "点击已读完应跳转到书库已读完范围",
-    )
-    await desktop.page.goBack({ waitUntil: "domcontentloaded" })
-    await waitForDashboard(desktop.page)
 
     logStep("设置年度目标：校验、PUT 与刷新")
     await desktop.page.locator("[data-home-goal-setup]").click()
@@ -1078,6 +1133,15 @@ async function main() {
       "统计失败时 4 个 widget 应显示暂不可用",
     )
     assert.equal(
+      await failingPage.page
+        .locator(".iread-home-widget")
+        .filter({ hasText: "本月阅读" })
+        .getByText("统计暂不可用", { exact: true })
+        .count(),
+      1,
+      "本月阅读卡错误态应显示统计暂不可用",
+    )
+    assert.equal(
       await failingPage.page.locator(".iread-book-card--compact").count(),
       BOOK_COUNT,
       "统计失败不得影响最近添加",
@@ -1123,18 +1187,9 @@ async function main() {
       }
       tabOrder.push(info)
     }
-    const focusableTargets = tabOrder.map((item) => item.href ?? item.text)
     assert.ok(
       tabOrder.every((item) => item.focusVisible),
       "键盘 Tab 焦点应带可见 focus ring",
-    )
-    assert.ok(
-      focusableTargets.some((target) => target.includes("scope=reading")),
-      "键盘 Tab 应能到达在读入口",
-    )
-    assert.ok(
-      focusableTargets.some((target) => target.includes("scope=finished")),
-      "键盘 Tab 应能到达已读完入口",
     )
     assert.ok(
       tabOrder.some((item) => `${item.ariaLabel} ${item.text}`.includes("继续阅读")),
@@ -1166,6 +1221,44 @@ async function main() {
       "今天有阅读时应为实心点",
     )
 
+    logStep("本月阅读：自然月与跨年一月过滤")
+    const january = newState({
+      yearByDay: [
+        { date: "2025-12-31", seconds: 7200 },
+        { date: "2026-01-01", seconds: 600 },
+        { date: "2026-01-02", seconds: 1800 },
+      ],
+    })
+    const januaryPage = await openPage(
+      browser,
+      baseUrl,
+      january,
+      { width: 1440, height: 900 },
+      new Date("2026-01-02T08:00:00+08:00"),
+    )
+    contexts.push(januaryPage.context)
+    await waitForDashboard(januaryPage.page)
+    const januaryCard = januaryPage.page
+      .locator(".iread-home-widget")
+      .filter({ hasText: "本月阅读" })
+    assert.equal(
+      await januaryCard
+        .locator("[data-home-monthly-seconds]")
+        .getAttribute("data-home-monthly-seconds"),
+      "2400",
+      "本月阅读不得混入上一年 12 月时长",
+    )
+    assert.equal(
+      await januaryCard.locator("[data-home-monthly-seconds]").innerText(),
+      "40 分钟",
+      "1 月本月阅读应显示当前自然月累计时长",
+    )
+    assert.equal(
+      await januaryCard.locator(".iread-home-widget__hint").innerText(),
+      "阅读 2 天 · 最长一天 30 分钟",
+      "1 月本月阅读应只统计当前自然月天数和最长一天",
+    )
+
     logStep("零数据：保留空状态与引导")
     const zero = newState({ zeroStats: true })
     const zeroPage = await openPage(
@@ -1191,7 +1284,7 @@ async function main() {
         .locator('.iread-home-streak__day[data-active="true"]')
         .count(),
       0,
-      "无记录时 365 天均不应标记为有阅读",
+      "无记录时 30 天均不应标记为有阅读",
     )
     assert.equal(
       await zeroPage.page.locator('[data-home-streak-day][data-active="unknown"]').count(),
@@ -1200,7 +1293,7 @@ async function main() {
     )
     assert.equal(
       await zeroPage.page.locator('[data-home-streak-day][data-level="0"]').count(),
-      365,
+      30,
       "无阅读时所有日期色阶为 0",
     )
     assert.equal(
@@ -1220,6 +1313,24 @@ async function main() {
       await zeroPage.page.locator("[data-home-weekly-seconds]").count(),
       1,
       "零数据仍渲染本周阅读数值，不使用占位符冒充时长",
+    )
+    assert.equal(
+      await zeroPage.page
+        .locator(".iread-home-widget")
+        .filter({ hasText: "本月阅读" })
+        .locator("[data-home-monthly-seconds]")
+        .innerText(),
+      "0 分钟",
+      "无记录时本月阅读应显示 0 分钟",
+    )
+    assert.equal(
+      await zeroPage.page
+        .locator(".iread-home-widget")
+        .filter({ hasText: "本月阅读" })
+        .locator(".iread-home-widget__hint")
+        .innerText(),
+      "本月还没有阅读记录",
+      "无记录时本月阅读应显示明确空状态",
     )
 
     logStep("无阅读进度：隐藏继续阅读，保留 4 个 widget")
@@ -1243,6 +1354,14 @@ async function main() {
       await noProgressPage.page.locator(".iread-home-widget").count(),
       4,
       "无进度时仍显示 4 个统计 widget",
+    )
+    assert.equal(
+      await noProgressPage.page
+        .locator(".iread-home-widget__label")
+        .filter({ hasText: "本月阅读" })
+        .count(),
+      1,
+      "无进度时仍显示本月阅读卡",
     )
     assert.equal(
       await noProgressPage.page

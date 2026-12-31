@@ -16,6 +16,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
+import { useInstalledPwa } from "@/pwa/install-mode"
 
 import {
   formatSettingValue,
@@ -173,7 +174,7 @@ function controlForField(
       <SelectTrigger id={id} className="iread-reader-settings__select">
         <SelectValue />
       </SelectTrigger>
-      <SelectContent>
+      <SelectContent className="iread-setting-options">
         {(field.options ?? []).map((option) => (
           <SelectItem key={option.value} value={option.value}>
             {option.label}
@@ -186,39 +187,58 @@ function controlForField(
 
 export function GlobalSettingField(props: GlobalSettingFieldProps) {
   const { group, field, value, source, dirty, error } = props
+  const installed = useInstalledPwa()
   const id = `reader-default-${group.id}-${field.key}`
   const display = settingDisplayValue(field, value)
   const range = settingRangeDescription(field)
+  const slider = field.control === "slider"
+  const toggle = field.control === "switch"
 
   return (
     <Field
       className="iread-reader-settings__field"
       data-setting-path={`${group.id}.${field.key}`}
+      data-control={field.control}
     >
       <div className="iread-reader-settings__field-head">
-        <FieldLabel htmlFor={id}>{field.label}</FieldLabel>
-        <div className="iread-reader-defaults__badges">
-          <Badge variant={source === "global" ? "secondary" : "outline"} data-source={source}>
-            {settingSourceLabel(source)}
-          </Badge>
-          <Badge
-            className="iread-reader-defaults__draft"
-            variant="outline"
-            data-pending={dirty || undefined}
-            aria-hidden={!dirty}
-          >
-            未保存
-          </Badge>
+        <FieldLabel htmlFor={id}>
+          <span>{field.label}</span>
+          {installed && slider ? (
+            <span aria-hidden="true" className="iread-reader-settings__value">
+              {formatSettingValue(field, value)}
+            </span>
+          ) : null}
+        </FieldLabel>
+        <div className="iread-reader-defaults__meta">
+          <div className="iread-reader-defaults__badges">
+            <Badge
+              variant={source === "global" ? "secondary" : "outline"}
+              data-source={source}
+            >
+              {settingSourceLabel(source)}
+            </Badge>
+            <Badge
+              className="iread-reader-defaults__draft"
+              variant="outline"
+              data-pending={dirty || undefined}
+              aria-hidden={!dirty}
+            >
+              未保存
+            </Badge>
+          </div>
+          {toggle ? controlForField(props, id, display) : null}
         </div>
       </div>
-      <div className="iread-reader-settings__control">
-        {controlForField(props, id, display)}
-        {field.control === "color" ? null : (
-          <span className="iread-reader-settings__value">
-            {formatSettingValue(field, value)}
-          </span>
-        )}
-      </div>
+      {!toggle ? (
+        <div className="iread-reader-settings__control">
+          {controlForField(props, id, display)}
+          {!installed && slider ? (
+            <span className="iread-reader-settings__value">
+              {formatSettingValue(field, value)}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       <FieldDescription className="iread-reader-settings__description">
         {field.description}
         {range === null ? "" : ` · ${range}`}

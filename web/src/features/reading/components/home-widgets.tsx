@@ -1,9 +1,7 @@
-import { BookMarked, Clock, Flame, Target } from "lucide-react"
+import { CalendarDays, Clock, Flame, Target } from "lucide-react"
 import { useState, type ReactNode } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link } from "react-router-dom"
 
-import { useBottomNavigation } from "@/app/use-bottom-navigation"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -78,7 +76,6 @@ export function StreakWidget({
   isError: boolean
   today: string
 }) {
-  const days = useBottomNavigation() ? 30 : 365
   if (isPending) {
     return (
       <div className="iread-home-widget" aria-busy="true">
@@ -96,7 +93,7 @@ export function StreakWidget({
   }
   return (
     <WidgetFrame icon={Flame} label="连续阅读">
-      <ReadingCalendar key={today + days} today={today} year={year} days={days} />
+      <ReadingCalendar key={today} today={today} year={year} />
     </WidgetFrame>
   )
 }
@@ -146,7 +143,7 @@ export function WeeklyReadingWidget({
         </span>
       }
     >
-      <p className="iread-home-widget__value" data-home-weekly-seconds={stats.totalSeconds}>
+      <p className="iread-home-widget__value iread-home-widget__value--duration" data-home-weekly-seconds={stats.totalSeconds}>
         {formatReadingDuration(stats.totalSeconds).split(/(\d+)/).map((part, index) => !part ? null
           : <span key={index} className={index % 2 ? undefined : "iread-home-widget__unit"}>{part}</span>)}
       </p>
@@ -425,58 +422,85 @@ export function YearGoalWidget({
   )
 }
 
-export function ShelfCountsWidget({
+export function MonthlyReadingWidget({
   stats,
   isPending,
   isError,
+  today,
 }: {
   stats: ReadingStats | undefined
   isPending: boolean
   isError: boolean
+  today: string
 }) {
   if (isPending) {
     return (
       <div className="iread-home-widget" aria-busy="true">
         <Skeleton className="iread-home-widget__skeleton-label" />
         <Skeleton className="iread-home-widget__skeleton-value" />
+        <Skeleton className="iread-home-widget__skeleton-dots" />
       </div>
     )
   }
   if (isError || stats === undefined) {
     return (
-      <WidgetFrame icon={BookMarked} label="书架">
+      <WidgetFrame icon={CalendarDays} label="本月阅读">
         <StatsUnavailable />
       </WidgetFrame>
     )
   }
+  const month = today.slice(0, 7)
+  const secondsByDate = new Map<string, number>()
+  for (const day of stats.byDay) {
+    if (
+      day.date.slice(0, 7) !== month ||
+      !Number.isFinite(day.seconds) ||
+      day.seconds <= 0
+    ) {
+      continue
+    }
+    secondsByDate.set(
+      day.date,
+      (secondsByDate.get(day.date) ?? 0) + day.seconds,
+    )
+  }
+  const dailySeconds = [...secondsByDate.values()]
+  const totalSeconds = dailySeconds.reduce(
+    (total, seconds) => total + seconds,
+    0,
+  )
+  const longestDaySeconds = Math.max(0, ...dailySeconds)
+  const readingDays = dailySeconds.length
+
   return (
-    <div className="iread-home-widget">
-      <div className="iread-home-widget__header">
-        <BookMarked aria-hidden="true" className="iread-home-widget__icon" />
-        <span className="iread-home-widget__label">书架</span>
-      </div>
-      <div className="iread-home-shelves">
-        <Link
-          className="iread-home-shelves__item"
-          to="/library?scope=reading"
-          aria-label={`在读 ${stats.inProgressBooks} 本，打开书库`}
-        >
-          <span className="iread-home-shelves__value">
-            {stats.inProgressBooks}
-          </span>
-          <span className="iread-home-shelves__label">在读</span>
-        </Link>
-        <Link
-          className="iread-home-shelves__item"
-          to="/library?scope=finished"
-          aria-label={`已读完 ${stats.finishedBooks} 本，打开书库`}
-        >
-          <span className="iread-home-shelves__value">
-            {stats.finishedBooks}
-          </span>
-          <span className="iread-home-shelves__label">已读完</span>
-        </Link>
-      </div>
-    </div>
+    <WidgetFrame
+      icon={CalendarDays}
+      label="本月阅读"
+      footer={
+        <span className="iread-home-widget__hint">
+          {readingDays === 0
+            ? "本月还没有阅读记录"
+            : `阅读 ${readingDays} 天 · 最长一天 ${formatReadingDuration(longestDaySeconds)}`}
+        </span>
+      }
+    >
+      <p
+        className="iread-home-widget__value iread-home-widget__value--duration"
+        data-home-monthly-seconds={totalSeconds}
+      >
+        {formatReadingDuration(totalSeconds)
+          .split(/(\d+)/)
+          .map((part, index) =>
+            !part ? null : (
+              <span
+                key={index}
+                className={index % 2 ? undefined : "iread-home-widget__unit"}
+              >
+                {part}
+              </span>
+            ),
+          )}
+      </p>
+    </WidgetFrame>
   )
 }

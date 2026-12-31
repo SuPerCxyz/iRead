@@ -24,7 +24,7 @@ import {
   type BookSummary,
 } from "@/features/library/types"
 import {
-  ShelfCountsWidget,
+  MonthlyReadingWidget,
   StreakWidget,
   WeeklyReadingWidget,
   YearGoalWidget,
@@ -250,10 +250,11 @@ export function HomePage() {
                   isError={stats.isError}
                   year={year}
                 />
-                <ShelfCountsWidget
-                  stats={stats.data}
-                  isPending={stats.isPending}
-                  isError={stats.isError}
+                <MonthlyReadingWidget
+                  stats={yearStats.data}
+                  isPending={yearStats.isPending}
+                  isError={yearStats.isError}
+                  today={today}
                 />
               </div>
               </div>

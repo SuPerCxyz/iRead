@@ -260,11 +260,15 @@ async function main() {
 
     logStep("EPUB 默认字段、单位/范围与 built-in 来源")
     const epubLabels = await fieldLabels("epub")
-    assert.equal(epubLabels.length, 20)
+    assert.equal(epubLabels.length, 24)
     for (const label of [
       "阅读主题",
       "允许出版方字体",
-      "字体",
+      "排版风格",
+      "中文正文字体",
+      "英文字体",
+      "标题字体",
+      "代码字体",
       "字号",
       "字重",
       "行高",
@@ -292,6 +296,142 @@ async function main() {
         .isVisible(),
     )
     await assertSources("epub", "built-in")
+
+    logStep("全局字段与阅读器设置共用控件布局")
+    const fieldLayout = await page.evaluate(() => {
+      const fieldByPath = (value) =>
+        document.querySelector(`[data-setting-path="${value}"]`)
+      const theme = fieldByPath("reflow.theme")
+      const publisherFont = fieldByPath("reflow.publisherFont")
+      const fontSize = fieldByPath("reflow.fontSize")
+      if (!theme || !publisherFont || !fontSize) return null
+      const themeSelect = theme.querySelector(".iread-reader-settings__select")
+      const themeControl = theme.querySelector(".iread-reader-settings__control")
+      const themeLabel = theme.querySelector('[data-slot="field-label"]')
+      const switchHead = publisherFont.querySelector(
+        ".iread-reader-settings__field-head",
+      )
+      const switchMeta = publisherFont.querySelector(
+        ".iread-reader-defaults__meta",
+      )
+      const switchLabel = publisherFont.querySelector(
+        '[data-slot="field-label"]',
+      )
+      const toggle = publisherFont.querySelector('[role="switch"]')
+      const fontSizeLabel = fontSize.querySelector('[data-slot="field-label"]')
+      const fontSizeControl = fontSize.querySelector(
+        ".iread-reader-settings__control",
+      )
+      const fontSizeSlider = fontSizeControl?.querySelector('[data-slot="slider"]')
+      const fontSizeValue = fontSizeControl?.querySelector(
+        ".iread-reader-settings__value",
+      )
+      if (
+        !themeSelect ||
+        !themeControl ||
+        !themeLabel ||
+        !switchHead ||
+        !switchMeta ||
+        !switchLabel ||
+        !toggle ||
+        !fontSizeLabel ||
+        !fontSizeControl ||
+        !fontSizeSlider ||
+        !fontSizeValue
+      ) {
+        return null
+      }
+      const themeSelectRect = themeSelect.getBoundingClientRect()
+      const themeControlRect = themeControl.getBoundingClientRect()
+      const switchLabelRect = switchLabel.getBoundingClientRect()
+      const toggleRect = toggle.getBoundingClientRect()
+      const fontSizeSliderRect = fontSizeSlider.getBoundingClientRect()
+      const fontSizeValueRect = fontSizeValue.getBoundingClientRect()
+      return {
+        themeSelectWidth: themeSelectRect.width,
+        themeControlWidth: themeControlRect.width,
+        themeSelectHeight: themeSelectRect.height,
+        themeSelectMaxWidth: getComputedStyle(themeSelect).maxWidth,
+        themeDuplicateValues: theme.querySelectorAll(
+          ".iread-reader-settings__value",
+        ).length,
+        themeLabelFlexGrow: getComputedStyle(themeLabel).flexGrow,
+        switchInHead: switchHead.contains(toggle),
+        switchInMeta: switchMeta.contains(toggle),
+        switchRightOfLabel: toggleRect.left >= switchLabelRect.right,
+        switchCenterDelta: Math.abs(
+          toggleRect.top +
+            toggleRect.height / 2 -
+            switchLabelRect.top -
+            switchLabelRect.height / 2,
+        ),
+        switchControlRows: publisherFont.querySelectorAll(
+          ".iread-reader-settings__control",
+        ).length,
+        switchValues: publisherFont.querySelectorAll(
+          ".iread-reader-settings__value",
+        ).length,
+        switchBadges: publisherFont.querySelectorAll(
+          '.iread-reader-defaults__badges > [data-slot="badge"]',
+        ).length,
+        sliderLabelValues: fontSizeLabel.querySelectorAll(
+          ".iread-reader-settings__value",
+        ).length,
+        sliderControlValues: fontSizeControl.querySelectorAll(
+          ".iread-reader-settings__value",
+        ).length,
+        sliderValueRightOfTrack: fontSizeValueRect.left >= fontSizeSliderRect.right,
+      }
+    })
+    assert.ok(fieldLayout !== null, "全局字段布局节点应完整")
+    assert.equal(
+      fieldLayout.themeDuplicateValues,
+      0,
+      "全局下拉字段不得重复显示当前值",
+    )
+    assert.ok(
+      Math.abs(fieldLayout.themeSelectWidth - fieldLayout.themeControlWidth) <= 1,
+      `全局选择框应占满控制列：${fieldLayout.themeSelectWidth}/${fieldLayout.themeControlWidth}`,
+    )
+    assert.equal(
+      fieldLayout.themeSelectMaxWidth,
+      "none",
+      "选择框不得受 16rem 最大宽度限制",
+    )
+    assert.ok(
+      Math.abs(fieldLayout.themeSelectHeight - 36) <= 1,
+      `选择框应保持 36px 高：${fieldLayout.themeSelectHeight}`,
+    )
+    assert.equal(fieldLayout.themeLabelFlexGrow, "1", "字段标签应弹性占宽")
+    assert.equal(fieldLayout.switchInHead, true, "开关应位于字段头")
+    assert.equal(
+      fieldLayout.switchInMeta,
+      true,
+      "开关应与徽标共用右对齐容器",
+    )
+    assert.equal(fieldLayout.switchRightOfLabel, true, "开关应位于标题右侧")
+    assert.ok(
+      fieldLayout.switchCenterDelta <= 1,
+      "开关应与标题垂直居中对齐",
+    )
+    assert.equal(fieldLayout.switchControlRows, 0, "开关不应另起控制行")
+    assert.equal(fieldLayout.switchValues, 0, "开关不应重复显示当前值")
+    assert.equal(fieldLayout.switchBadges, 2, "来源与未保存徽标应保留")
+    assert.equal(
+      fieldLayout.sliderLabelValues,
+      0,
+      "普通网页滑杆值不应进入字段标题",
+    )
+    assert.equal(
+      fieldLayout.sliderControlValues,
+      1,
+      "普通网页滑杆值应位于控制行",
+    )
+    assert.equal(
+      fieldLayout.sliderValueRightOfTrack,
+      true,
+      "普通网页滑杆值应位于滑轨右侧",
+    )
 
     logStep("PDF/漫画字段矩阵不混入文字字段")
     await page.getByRole("tab", { name: "PDF", exact: true }).click()
@@ -340,10 +480,10 @@ async function main() {
       .locator('[data-reader-format="comic"]')
       .waitFor({ state: "visible" })
     const comicLabels = await fieldLabels("comic")
-    assert.equal(comicLabels.length, 5)
+    assert.equal(comicLabels.length, 6)
     assert.deepEqual(
       [...comicLabels].sort(),
-      ["阅读方向", "显示模式", "适应方式", "页距", "页面外背景"].sort(),
+      ["阅读方向", "显示模式", "裁去白边", "适应方式", "页距", "页面外背景"].sort(),
     )
     assert.ok(!comicLabels.includes("字号"), "漫画不应出现文字字段")
     await assertSources("comic", "built-in")
@@ -570,7 +710,7 @@ async function main() {
     await mobile
       .locator('[data-reader-format="comic"]')
       .waitFor({ state: "visible" })
-    assert.equal(await fieldLabelsMobile(mobile, "comic"), 5)
+    assert.equal(await fieldLabelsMobile(mobile, "comic"), 6)
     const overflow = await mobile.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
     )
@@ -584,6 +724,49 @@ async function main() {
       const box = await buttons.nth(index).boundingBox()
       assert.ok(box !== null && box.width > 0, "按钮必须有可点击区域")
     }
+
+    logStep("安装 PWA：滑杆值位于字段标题内")
+    const installedContext = await browser.newContext({
+      baseURL: baseUrl,
+      viewport: { width: 390, height: 844 },
+      locale: "zh-CN",
+      storageState,
+      serviceWorkers: "block",
+      isMobile: true,
+      hasTouch: true,
+    })
+    contexts.push(installedContext)
+    await installedContext.addInitScript(() =>
+      Object.defineProperty(navigator, "standalone", { value: true }),
+    )
+    const installed = await installedContext.newPage()
+    await openSettings(installed, baseUrl)
+    await waitForReaderRevision(installed, "6")
+    const installedSlider = await installed
+      .locator('[data-setting-path="reflow.fontSize"]')
+      .evaluate((field) => {
+        const label = field.querySelector('[data-slot="field-label"]')
+        const control = field.querySelector(".iread-reader-settings__control")
+        const name = label?.querySelector("span")
+        const value = label?.querySelector(".iread-reader-settings__value")
+        if (!label || !control || !name || !value) return null
+        const nameRect = name.getBoundingClientRect()
+        const valueRect = value.getBoundingClientRect()
+        return {
+          text: (value.textContent ?? "").trim(),
+          labelValue: label.contains(value),
+          controlValues: control.querySelectorAll(
+            ".iread-reader-settings__value",
+          ).length,
+          valueRightOfName: valueRect.left >= nameRect.right,
+        }
+      })
+    assert.ok(installedSlider !== null, "安装 PWA 下滑杆字段值应进入标题")
+    assert.equal(installedSlider.labelValue, true)
+    assert.equal(installedSlider.controlValues, 0)
+    assert.match(installedSlider.text, /^\d+px$/)
+    assert.equal(installedSlider.valueRightOfName, true)
+    await installed.close()
 
     logStep("PDF 手动缩放：150% 保存/重开，改回 100% 后无未保存")
     await page.reload({ waitUntil: "domcontentloaded" })
