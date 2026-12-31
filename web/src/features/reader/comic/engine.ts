@@ -185,6 +185,16 @@ export class ComicReaderEngine implements ComicReaderEngineContract {
     return this.lastLocation
   }
 
+  getDocumentScrollPage(): { index: number; count: number } | null {
+    if (this.continuous || this.index === null) {
+      return null
+    }
+    return {
+      index: clampPage(this.page, this.index.pageCount) - 1,
+      count: this.index.pageCount,
+    }
+  }
+
   getReadingCoverageSample(): ReadingCoverageSample | null {
     if (!this.root || !this.index || !this.mounted || this.pinchActive) return null
     const viewport = this.root.getBoundingClientRect()

@@ -132,6 +132,8 @@ import {
 } from "./reader-toolbar"
 import { useReaderGestures } from "./use-reader-gestures"
 import { ReaderScrollbar } from "./reader-scrollbar"
+import type { ReaderDocumentScrollMode } from "./reader-document-scroll"
+import { useReaderDocumentScroll } from "./use-reader-document-scroll"
 import { useReaderViewport } from "./use-reader-viewport"
 import {
   fetchBookReaderOverrides,
@@ -214,6 +216,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
   const readerProfile = useReaderProfile()
   const appearance = useAppearance()
   const stageRef = useRef<HTMLDivElement | null>(null)
+  const documentScrollSpacerRef = useRef<HTMLDivElement | null>(null)
   const {
     shell, dispatch, sidebars, tocOpen, searchOpen, modalOpen, dockedToc, pinned,
     tocTriggerRef, settingsTriggerRef, searchTriggerRef, tocCloseFocusRef, searchCloseFocusRef,
@@ -1796,8 +1799,8 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     setNotice(describeApiError(error, { fallback: "未能保存标注，请检查连接后重试。" }))
   }
 
-  const requestPage = useCallback(
-    (direction: "previous" | "next") => {
+  const advancePage = useCallback(
+    async (direction: "previous" | "next"): Promise<void> => {
       userNavigatedRef.current = true
       setNotice(null)
       if (engine === null) {
@@ -1815,21 +1818,20 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
       }
       if (isComicReaderEngine(engine) || (isPdfReaderEngine(engine) && ["double", "book"].includes(engine.getView().layoutMode))) {
         // 双页模式一次跨页，不能先用页码 ±1 落到伴随页。
-        void engine.advance(direction).then((result) => {
-          if (!result.ok) {
-            if ("superseded" in result) return
-            if (!readOnlyTools && direction === "next" && result.reason === "已经是最后一页。") setShowEnd(true)
-            else setNotice(result.reason)
-            return
-          }
-          setChapterFailure(null)
-          const actual = engine.getLocation()
-          if (actual !== null) {
-            setSessionLocation(actual)
-            rememberLatestLocation(actual)
-            recordProgressLocation(actual)
-          }
-        })
+        const result = await engine.advance(direction)
+        if (!result.ok) {
+          if ("superseded" in result) return
+          if (!readOnlyTools && direction === "next" && result.reason === "已经是最后一页。") setShowEnd(true)
+          else setNotice(result.reason)
+          return
+        }
+        setChapterFailure(null)
+        const actual = engine.getLocation()
+        if (actual !== null) {
+          setSessionLocation(actual)
+          rememberLatestLocation(actual)
+          recordProgressLocation(actual)
+        }
         return
       }
       if (manifest === null || location === null) {
@@ -1838,22 +1840,21 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
       }
       const page = locatorPage(location)
       if (page === null || pageCount === null) {
-        void engine.advance(direction).then((result) => {
-          if (result.ok) {
-            setChapterFailure(null)
-            return
-          }
-          if ("superseded" in result) return
-          if (result.retryable && isEpubReaderEngine(engine)) {
-            setChapterFailure({
-              message: result.reason,
-              retryable: true,
-              index: engine.getFailedChapterIndex() ?? epubLocationSection(location),
-            })
-          } else {
-            setNotice(result.reason)
-          }
-        })
+        const result = await engine.advance(direction)
+        if (result.ok) {
+          setChapterFailure(null)
+          return
+        }
+        if ("superseded" in result) return
+        if (result.retryable && isEpubReaderEngine(engine)) {
+          setChapterFailure({
+            message: result.reason,
+            retryable: true,
+            index: engine.getFailedChapterIndex() ?? epubLocationSection(location),
+          })
+        } else {
+          setNotice(result.reason)
+        }
         return
       }
       const target = Math.min(
@@ -1874,7 +1875,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
         setNotice("目标页码不在当前清单范围内。")
         return
       }
-      void navigateTo(targetLocation)
+      await navigateTo(targetLocation)
     },
     [
       engine,
@@ -1889,6 +1890,38 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
       recordProgressLocation,
       rememberLatestLocation,
     ],
+  )
+
+  const requestPage = useCallback(
+    (direction: "previous" | "next") => {
+      void advancePage(direction)
+    },
+    [advancePage],
+  )
+
+  const advanceSwipePage = useCallback(
+    async (direction: "previous" | "next"): Promise<void> => {
+      if (engine !== null && isEpubReaderEngine(engine)) {
+        userNavigatedRef.current = true
+        setNotice(null)
+        if (!canNavigate) {
+          setNotice(engineReady ? engine.capabilities.unavailableReason || "正文正在排版，请稍后重试。" : "尚未取得可靠的文档页数。")
+          return
+        }
+        if (engine.scrollBy === undefined) {
+          await advancePage(direction)
+          return
+        }
+        // 分页 EPUB 的纵向滑动沿用 pageStep 语义：只翻当前章节的一页，不跨章。
+        const result = await engine.scrollBy(direction === "next" ? 1 : -1)
+        if (!result.ok && !("superseded" in result) && !result.retryable) {
+          setNotice(result.reason)
+        }
+        return
+      }
+      await advancePage(direction)
+    },
+    [advancePage, canNavigate, engine, engineReady],
   )
 
   const jumpToPage = useCallback(
@@ -2352,6 +2385,46 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
     (isEpubReaderEngine(engine) ? epubSettings.pagination === "scroll"
       : isPdfReaderEngine(engine) ? effectivePdfView?.layoutMode === "continuous"
       : isComicReaderEngine(engine) && mobileComicScroll)
+  const browserDocumentScrollMode: ReaderDocumentScrollMode | null =
+    !isMobile || !engineReady || installed || fullscreen || readingFailed
+      ? null
+      : mobileContinuous
+        ? "continuous"
+        : isEpubReaderEngine(engine)
+          ? epubSettings.pagination === "pagination" ? "page" : null
+          : isPdfReaderEngine(engine)
+            ? effectivePdfView !== null && ["single", "double", "book"].includes(effectivePdfView.layoutMode)
+              ? "page"
+              : null
+            : isComicReaderEngine(engine)
+              ? comicSettings.mode === "single" || comicSettings.mode === "double"
+                ? "page"
+                : null
+              : null
+  const resolveDocumentScrollTarget = useCallback(() => {
+    if (engine === null) {
+      return null
+    }
+    if (isEpubReaderEngine(engine)) {
+      return engine.verticalScrollTarget()
+    }
+    return stageRef.current?.querySelector<HTMLElement>(".iread-pdf__viewport, .iread-comic-reader") ?? null
+  }, [engine])
+  useReaderDocumentScroll({
+    active: browserDocumentScrollMode !== null,
+    mode: browserDocumentScrollMode,
+    engine,
+    resolveTarget: resolveDocumentScrollTarget,
+    spacerRef: documentScrollSpacerRef,
+    pageSwipeEnabled: !toolsPaused,
+    onPageSwipe: advanceSwipePage,
+  })
+  useEffect(() => {
+    if (!isEpubReaderEngine(engine)) {
+      return
+    }
+    engine.setBrowserDocumentScroll(browserDocumentScrollMode !== null)
+  }, [browserDocumentScrollMode, engine])
   const activeNotice = (offline ? notice ?? progressSyncMessage : progressSyncMessage ?? notice) ??
     (fontUnavailable && shell.toolbars === "visible" ? "部分自定义字体暂不可用，已使用备用字体。" : null)
   const restartBodyError = bookQuery.isError || manifestQuery.isError || manifest?.readingCapabilities.canRead === false ||
@@ -2359,7 +2432,8 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
 
   return (
     <TooltipProvider delayDuration={0}>
-      <main
+      <>
+        <main
         className="iread-reader-shell"
         data-toolbars={shell.toolbars}
         data-reader-mini-space={miniSpace || undefined}
@@ -2367,6 +2441,7 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
         data-reader-comic-scroll={mobileComicScroll || undefined}
         data-reader-continuous={mobileContinuous || undefined}
         data-browser-continuous={mobileContinuous && !installed && !fullscreen || undefined}
+        data-browser-document-scroll={browserDocumentScrollMode ?? undefined}
         data-installed-reader={installed && isMobile || undefined}
         data-panel={shell.panel ?? (tocOpen ? "toc" : "none")}
         data-reader-toc-docked={dockedToc || undefined}
@@ -2868,7 +2943,16 @@ export function ReaderShell({ searchTarget, bookId, preview = false, documentPre
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-      </main>
+        </main>
+        {browserDocumentScrollMode !== null && (
+          <div
+            ref={documentScrollSpacerRef}
+            className="iread-reader-document-scroll"
+            data-reader-document-scroll={browserDocumentScrollMode}
+            aria-hidden="true"
+          />
+        )}
+      </>
     </TooltipProvider>
   )
 }

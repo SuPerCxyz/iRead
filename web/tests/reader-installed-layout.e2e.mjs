@@ -125,6 +125,10 @@ async function reader(page, format, id, installed) {
   for (const reopen of [false, true]) {
     await page.goto("/read/" + id)
     await page.locator("[data-reader-engine-ready]").waitFor()
+    if (installed) {
+      assert.equal(await page.locator("[data-browser-document-scroll]").count(), 0)
+      assert.equal(await page.evaluate(() => window.scrollY), 0)
+    }
     await button(page, "阅读设置").tap()
     const panel = page.locator('[data-reader-panel="settings"]')
     await panel.locator(".iread-reader-settings__field").first().waitFor()

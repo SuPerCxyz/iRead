@@ -462,36 +462,18 @@ function weekdayIndex(date) {
   return (sundayFirst + 6) % 7
 }
 
-function monthRangeLabelForDates(dates) {
-  const months = []
-  for (const date of dates) {
-    const year = date.slice(0, 4)
-    const month = String(Number(date.slice(5, 7)))
-    const previous = months.at(-1)
-    if (
-      previous === undefined ||
-      previous.year !== year ||
-      previous.month !== month
-    ) {
-      months.push({ year, month })
-    }
-  }
-  const crossYear =
-    months.length > 0 && months.some((item) => item.year !== months[0].year)
-  return months
-    .map(({ year, month }) =>
-      crossYear ? `${year}年${month}月` : `${month}月`,
-    )
-    .join(" · ")
+// 最近 13 个自然周（从周一起）到今天：84 天 + 今天在自然周中的序号 + 1。
+function calendarWindowDays() {
+  return 84 + weekdayIndex(localDateDaysAgo(0)) + 1
 }
 
 async function calendarSnapshot(page) {
   return page.locator(".iread-home-streak").evaluate((root) => {
     const calendar = root.querySelector(".iread-home-streak__calendar")
-    const rows = root.querySelector(".iread-home-streak__rows")
-    if (!calendar || !rows) return null
-    const gridRect = rows.getBoundingClientRect()
-    const style = getComputedStyle(rows)
+    if (!calendar) return null
+    const gridRect = calendar.getBoundingClientRect()
+    const rootRect = root.getBoundingClientRect()
+    const style = getComputedStyle(calendar)
     const cells = [...root.querySelectorAll("[data-home-streak-day]")].map((node) => {
       const rect = node.getBoundingClientRect()
       return {
@@ -524,8 +506,9 @@ async function calendarSnapshot(page) {
     }
     return {
       className: calendar.className ?? "",
-      monthRange: (root.querySelector(".iread-home-streak__month-range")?.textContent ?? "").trim(),
       gridLeft: gridRect.left,
+      gridCenter: gridRect.left + gridRect.width / 2,
+      rootCenter: rootRect.left + rootRect.width / 2,
       rowGap: Number.parseFloat(style.rowGap),
       columnGap: Number.parseFloat(style.columnGap),
       scrollWidth: calendar.scrollWidth,
@@ -534,7 +517,12 @@ async function calendarSnapshot(page) {
       placeholders,
       colors,
       weekdays: [
-        ...root.querySelectorAll(".iread-home-streak__row-weekdays span"),
+        ...root.querySelectorAll(".iread-home-streak__weekday"),
+      ]
+        .map((node) => (node.textContent ?? "").trim())
+        .filter(Boolean),
+      months: [
+        ...root.querySelectorAll(".iread-home-streak__month"),
       ]
         .map((node) => (node.textContent ?? "").trim())
         .filter(Boolean),
@@ -542,31 +530,33 @@ async function calendarSnapshot(page) {
   })
 }
 
-async function assertCalendarLayout(page) {
-  const days = 30
+async function assertCalendarLayout(page, expectedGap = 4) {
+  const days = calendarWindowDays()
   const snapshot = await calendarSnapshot(page)
   assert.ok(snapshot !== null, "热力图容器应存在")
-  assert.equal(snapshot.cells.length, days, "热力图应包含全部自然日")
+  assert.equal(snapshot.cells.length, days, "热力图应覆盖最近 13 个自然周至今的日期")
   assert.ok(snapshot.rowGap > 0, "热力图纵向间距应大于 0")
   assert.ok(
     Math.abs(snapshot.rowGap - snapshot.columnGap) <= 0.01,
     `热力图横纵间距应一致：${snapshot.columnGap}/${snapshot.rowGap}`,
   )
   assert.ok(
-    Math.abs(snapshot.rowGap - 4) <= 0.5 &&
-      Math.abs(snapshot.columnGap - 4) <= 0.5,
-    `热力图横纵间距应约 4px：${snapshot.columnGap}/${snapshot.rowGap}`,
+    Math.abs(snapshot.rowGap - expectedGap) <= 0.5 &&
+      Math.abs(snapshot.columnGap - expectedGap) <= 0.5,
+    `热力图横纵间距应约 ${expectedGap}px：${snapshot.columnGap}/${snapshot.rowGap}`,
   )
   for (const cell of snapshot.cells) {
     assert.ok(
       cell.width > 0 && Math.abs(cell.width - cell.height) <= 0.75,
       `日期块应为正方形：${cell.date} ${cell.width}×${cell.height}`,
     )
-    assert.ok(
-      Math.abs(cell.width - 28) <= 1 && Math.abs(cell.height - 28) <= 1,
-      `日期块应约 28px：${cell.date} ${cell.width}×${cell.height}`,
-    )
+    assert.ok(cell.width <= 25, `日期块不应过大：${cell.date} ${cell.width}px`)
   }
+  const widths = snapshot.cells.map((cell) => cell.width)
+  assert.ok(
+    Math.max(...widths) - Math.min(...widths) <= 1,
+    "同一热力图内日期块尺寸应一致",
+  )
   const unique = (values) => new Set(values.map((value) => Math.round(value)))
   const xs = unique(snapshot.cells.map((cell) => cell.x))
   const ys = unique(snapshot.cells.map((cell) => cell.y))
@@ -574,16 +564,24 @@ async function assertCalendarLayout(page) {
     snapshot.scrollWidth <= snapshot.clientWidth + 1,
     "热力图不得横向滚动",
   )
-  assert.ok(snapshot.className.includes("--rows"), "应使用自然周行布局")
-  assert.ok(!snapshot.className.includes("--columns"), "不应保留 365 天周列布局")
-  assert.equal(
-    snapshot.monthRange,
-    monthRangeLabelForDates(snapshot.cells.map((cell) => cell.date)),
-    "月份标识应与可见 30 天范围一致",
+  assert.ok(snapshot.className.includes("--columns"), "应使用自然周竖列布局")
+  assert.ok(!snapshot.className.includes("--rows"), "不应保留按周行布局")
+  assert.equal(xs.size, 13, "最近 3 个月应占 13 个自然周列")
+  assert.equal(ys.size, 7, "热力图每列应竖排 7 个日期块")
+  assert.deepEqual(snapshot.weekdays, ["一", "三", "五", "日"])
+  assert.ok(snapshot.months.length >= 3, `应显示至少 3 个月份标识：${snapshot.months.join("/")}`)
+  for (const month of snapshot.months) {
+    assert.match(month, /^\d+月$/, `月份标识应带“月”字：${month}`)
+  }
+  assert.ok(
+    Math.abs(snapshot.gridCenter - snapshot.rootCenter) <= 1,
+    `方块图应左右居中：${snapshot.gridCenter}/${snapshot.rootCenter}`,
   )
-  assert.equal(xs.size, 7, "热力图每行应有 7 个日期列")
-  assert.ok(ys.size === 5 || ys.size === 6, `30 天应跨 5–6 行，实际 ${ys.size}`)
-  assert.deepEqual(snapshot.weekdays, ["一", "二", "三", "四", "五", "六", "日"])
+  assert.equal(
+    snapshot.placeholders.length,
+    13 * 7 - days,
+    "末尾不完整周应使用不可见占位补齐 7 行",
+  )
   assert.ok(snapshot.placeholders.length > 0, "首尾不完整周应包含不可见占位")
   for (const placeholder of snapshot.placeholders) {
     assert.equal(placeholder.visibility, "hidden", "自然周占位必须不可见")
@@ -593,14 +591,20 @@ async function assertCalendarLayout(page) {
       "占位块应与日期块同尺寸",
     )
   }
+  const firstX = Math.min(...snapshot.cells.map((cell) => cell.x))
+  const firstY = Math.min(...snapshot.cells.map((cell) => cell.y))
+  const firstDate = snapshot.cells[0].date
   for (const cell of snapshot.cells) {
-    const column = Math.round(
-      (cell.x - snapshot.gridLeft) / (cell.width + snapshot.columnGap),
+    const offset = Math.round(
+      (Date.parse(cell.date) - Date.parse(firstDate)) / 86400000,
     )
+    const column = Math.round((cell.x - firstX) / (cell.width + snapshot.columnGap))
+    const row = Math.round((cell.y - firstY) / (cell.height + snapshot.rowGap))
+    assert.equal(column, Math.floor(offset / 7), `${cell.date} 应落在对应自然周列`)
     assert.equal(
-      column,
+      row,
       weekdayIndex(cell.date),
-      `${cell.date} 应落在周一至周日对应列`,
+      `${cell.date} 应落在周一至周日对应行`,
     )
   }
   const colors = [0, 1, 2, 3, 4].map((level) => snapshot.colors[level])
@@ -632,14 +636,14 @@ async function assertCalendarKeyboard(page) {
   await page.keyboard.press("ArrowLeft")
   assert.equal(
     await activeDate(),
-    dates[dates.length - 2],
+    dates[dates.length - 8],
     "水平方向键应按当前布局移动",
   )
   await cells.last().focus()
   await page.keyboard.press("ArrowUp")
   assert.equal(
     await activeDate(),
-    dates[dates.length - 8],
+    dates[dates.length - 2],
     "垂直方向键应按当前布局移动",
   )
   await page.keyboard.press("Home")
@@ -729,8 +733,8 @@ async function main() {
     )
     assert.equal(
       await desktop.page.locator(".iread-home-streak__day").count(),
-      30,
-      "近 30 天应每日一格",
+      calendarWindowDays(),
+      "最近 3 个月应每日一格",
     )
     assert.equal(
       await desktop.page
@@ -1284,7 +1288,7 @@ async function main() {
         .locator('.iread-home-streak__day[data-active="true"]')
         .count(),
       0,
-      "无记录时 30 天均不应标记为有阅读",
+      "无记录时三个月内均不应标记为有阅读",
     )
     assert.equal(
       await zeroPage.page.locator('[data-home-streak-day][data-active="unknown"]').count(),
@@ -1293,7 +1297,7 @@ async function main() {
     )
     assert.equal(
       await zeroPage.page.locator('[data-home-streak-day][data-level="0"]').count(),
-      30,
+      calendarWindowDays(),
       "无阅读时所有日期色阶为 0",
     )
     assert.equal(

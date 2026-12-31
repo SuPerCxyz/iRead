@@ -736,6 +736,16 @@ export class PdfReaderEngine {
     return this.#pageCount
   }
 
+  getDocumentScrollPage(): { index: number; count: number } | null {
+    if (!this.#paged || this.#pageCount < 1) {
+      return null
+    }
+    return {
+      index: clamp(this.#currentPage, 1, this.#pageCount) - 1,
+      count: this.#pageCount,
+    }
+  }
+
   /**
    * 为页面预览面板渲染低分辨率缩略图。渲染串行排队，避免与正文页争夺
    * PDF worker/内存；signal 取消时立即终止当前任务。

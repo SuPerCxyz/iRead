@@ -3,38 +3,54 @@ import { describe, expect, it } from "vitest"
 
 import { ReadingCalendar } from "../src/features/reading/components/reading-calendar"
 
+function monthLabels(markup: string): string[] {
+  return [...markup.matchAll(/class="iread-home-streak__month"[^>]*>([^<]*)</g)]
+    .map((match) => match[1])
+    .filter((label) => label.length > 0)
+}
+
 describe("ReadingCalendar", () => {
-  it("renders the latest 30 days in natural-week rows", () => {
+  it("renders the latest 13 natural weeks as columns", () => {
     const markup = renderToStaticMarkup(
       <ReadingCalendar today="2026-12-31" />,
     )
     expect(markup).toContain(
-      '<div class="iread-home-streak" data-days="30">',
+      '<div class="iread-home-streak" data-weeks="13">',
     )
-    expect(markup).toContain("iread-home-streak__calendar--rows")
-    expect(markup).not.toContain("iread-home-streak__calendar--columns")
-    expect(markup).not.toContain('class="iread-home-streak__month"')
-    expect(markup).not.toContain("iread-home-streak__weekday")
-    expect(markup).toContain('aria-label="最近 30 天阅读情况"')
-    expect(markup.match(/data-home-streak-day=/g) ?? []).toHaveLength(30)
-    expect(markup).toContain('data-home-streak-day="2026-12-02"')
+    expect(markup).toContain("iread-home-streak__calendar--columns")
+    expect(markup).not.toContain("iread-home-streak__month-range")
+    expect(markup).not.toContain("iread-home-streak__rows")
+    expect(markup).toContain('aria-label="最近 3 个月阅读情况"')
+    expect(markup.match(/data-home-streak-day=/g) ?? []).toHaveLength(88)
+    expect(markup).toContain('data-home-streak-day="2026-10-05"')
     expect(markup).toContain('data-home-streak-day="2026-12-31"')
+    expect(markup).not.toContain('data-home-streak-day="2026-10-04"')
+    expect(markup).not.toContain('data-home-streak-day="2027-01-01"')
     expect(
       markup.match(/class="iread-home-streak__placeholder"/g)?.length ?? 0,
-    ).toBeGreaterThan(0)
+    ).toBe(3)
+    for (const label of ["一", "三", "五", "日"]) {
+      expect(markup).toContain(
+        `<span class="iread-home-streak__weekday" aria-hidden="true">${label}</span>`,
+      )
+    }
   })
 
-  it.each([
-    ["2026-12-31", "12月"],
-    ["2026-11-15", "10月 · 11月"],
-    ["2025-01-02", "2024年12月 · 2025年1月"],
-  ])(
-    "shows the month range for a 30-day calendar ending %s",
-    (today, expected) => {
-      const markup = renderToStaticMarkup(<ReadingCalendar today={today} />)
-      expect(markup).toContain(
-        `<p class="iread-home-streak__month-range">${expected}</p>`,
-      )
-    },
-  )
+  it("labels each month at its first visible week", () => {
+    expect(monthLabels(renderToStaticMarkup(
+      <ReadingCalendar today="2026-12-31" />,
+    ))).toEqual(["10月", "11月", "12月"])
+    expect(monthLabels(renderToStaticMarkup(
+      <ReadingCalendar today="2025-01-02" />,
+    ))).toEqual(["10月", "11月", "12月", "1月"])
+  })
+
+  it("keeps the last month label inside the grid", () => {
+    const markup = renderToStaticMarkup(
+      <ReadingCalendar today="2025-01-02" />,
+    )
+    expect(markup).toMatch(
+      /class="iread-home-streak__month" data-align="end"[^>]*>1月</,
+    )
+  })
 })

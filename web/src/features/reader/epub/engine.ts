@@ -182,6 +182,7 @@ export class EpubEngine implements EpubReaderEngine {
   private mountAbort: AbortController | null = null
   private mounted = false
   private disposed = false
+  private browserDocumentScroll = false
   private viewport: ReaderViewportMetrics | null = null
   private listeners = new Set<(location: ReaderLocation) => void>()
   private contentListeners = new Set<(input: EpubContentInput) => void>()
@@ -670,7 +671,14 @@ export class EpubEngine implements EpubReaderEngine {
         event.stopImmediatePropagation()
         return
       }
-      if (this.zoomEnabled()) {
+      if (this.browserDocumentScroll) {
+        // 文档滚动模式下保留浏览器默认纵向滚动，只阻止 foliate 自己的触摸翻页。
+        if (event.type === "touchmove" && event.isTrusted) {
+          this.cancelReflowRestore()
+          touchScroll.start()
+        }
+        event.stopImmediatePropagation()
+      } else if (this.zoomEnabled()) {
         // 分页模式完全由 Shell 的 pointer 手势驱动；分页不需要原生滚动，
         // 阻断 paginator 的单指 touchmove/snap，防止捏合过程中被它误翻页。
         if (event.type === "touchmove") {
@@ -746,7 +754,8 @@ export class EpubEngine implements EpubReaderEngine {
   }
 
   private applyContentTouchAction(doc: Document): void {
-    doc.documentElement.style.touchAction = this.zoomEnabled() ? "none" : "pan-y"
+    doc.documentElement.style.touchAction =
+      this.browserDocumentScroll || !this.zoomEnabled() ? "pan-y" : "none"
   }
 
   hasChapterError(index: number | null): boolean {
@@ -755,6 +764,42 @@ export class EpubEngine implements EpubReaderEngine {
 
   getSettings(): EpubReaderSettings {
     return { ...this.settings }
+  }
+
+  getDocumentScrollPage(): { index: number; count: number } | null {
+    const renderer = this.view?.renderer
+    if (
+      this.settings.pagination !== "pagination" ||
+      renderer === undefined ||
+      renderer === null ||
+      renderer.scrolled
+    ) {
+      return null
+    }
+    const page = Math.round(Number(renderer.page))
+    const pages = Math.round(Number(renderer.pages))
+    if (!Number.isFinite(page) || !Number.isFinite(pages)) {
+      return null
+    }
+    const count = Math.max(1, pages - 2)
+    return {
+      index: Math.max(0, Math.min(count - 1, page - 1)),
+      count,
+    }
+  }
+
+  setBrowserDocumentScroll(active: boolean): void {
+    if (this.browserDocumentScroll === active) {
+      return
+    }
+    this.browserDocumentScroll = active
+    if (this.disposed) {
+      return
+    }
+    for (const doc of this.contentDocuments.keys()) {
+      this.syncNativeIndicator(doc)
+      this.applyContentTouchAction(doc)
+    }
   }
 
   getLocation(): ReaderLocation | null {
@@ -1447,6 +1492,12 @@ export class EpubEngine implements EpubReaderEngine {
       // 分页器在封闭的 shadow root 内，应用样式无法直接选中此节点。
       container.style.scrollbarWidth = this.settings.pagination === "scroll" &&
         this.host?.closest("[data-reader-mobile]") && !this.horizontalScroll ? "none" : ""
+      if (this.browserDocumentScroll &&
+        this.settings.pagination === "scroll" && !this.horizontalScroll) {
+        container.style.overflow = "hidden"
+      } else if (container.style.overflow === "hidden") {
+        container.style.overflow = ""
+      }
     }
   }
 

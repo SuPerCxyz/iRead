@@ -686,7 +686,6 @@ html:not(.dark):not([data-palette])[data-accent="green"] {
   --iread-control-surface-hover: color-mix(in srgb, var(--foreground) 9%, var(--card));
   --iread-control-border: var(--border);
   --iread-chip-height: calc(var(--spacing) * 8);
-  --iread-streak-cell-size: 1.75rem;
 }
 
 html[data-density="compact"] {
@@ -2749,19 +2748,13 @@ html:has([data-bottom-navigation]) {
   height: 1.5rem;
 }
 
-/* 连续阅读热力图：所有设备统一按自然周行显示最近 30 天。 */
+/* 连续阅读热力图：所有设备按自然周竖列显示最近 3 个月，整图在卡片内居中。 */
 .iread-home-streak {
   --iread-streak-gap: .25rem;
+  --iread-streak-weekday-width: 1.125rem;
+  --iread-streak-label-size: .625rem;
   min-width: 0;
   color: var(--muted-foreground);
-}
-
-.iread-home-streak__month-range {
-  margin: 0 0 var(--iread-streak-gap);
-  color: inherit;
-  font-size: .75rem;
-  line-height: 1.25;
-  white-space: nowrap;
 }
 
 .iread-home-streak__calendar {
@@ -2769,25 +2762,50 @@ html:has([data-bottom-navigation]) {
   min-width: 0;
 }
 
-.iread-home-streak__calendar--rows {
-  width: fit-content;
-  max-width: 100%;
+.iread-home-streak__calendar--columns {
+  width: min(100%, 22.5rem);
+  margin-inline: auto;
+  grid-auto-flow: column;
+  grid-template-rows: 1rem repeat(7, auto);
+  grid-template-columns: var(--iread-streak-weekday-width) repeat(13, minmax(0, 1fr));
+  column-gap: var(--iread-streak-gap);
   row-gap: var(--iread-streak-gap);
 }
 
-.iread-home-streak__row-weekdays {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, var(--iread-streak-cell-size)));
-  column-gap: var(--iread-streak-gap);
-  font-size: .625rem;
-  line-height: 1;
-  text-align: center;
+.iread-home-streak__month,
+.iread-home-streak__month-spacer {
+  height: 1rem;
+  min-width: 0;
+  font-size: var(--iread-streak-label-size);
+  letter-spacing: -.02em;
+  line-height: 1rem;
+  white-space: nowrap;
 }
 
-.iread-home-streak__rows {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, var(--iread-streak-cell-size)));
-  gap: var(--iread-streak-gap);
+.iread-home-streak__month {
+  width: max-content;
+  justify-self: start;
+}
+
+.iread-home-streak__month[data-align="end"] {
+  justify-self: end;
+}
+
+.iread-home-streak__weekday {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--iread-streak-label-size);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+@media (width < 768px) {
+  .iread-home-streak {
+    --iread-streak-gap: .1875rem;
+    --iread-streak-weekday-width: 1rem;
+    --iread-streak-label-size: .5625rem;
+  }
 }
 
 .iread-home-streak__day,
@@ -8458,12 +8476,31 @@ html[data-installed-pwa] :is(
 .iread-reader-pdf-search__snippet { color: var(--muted-foreground); white-space: normal; text-align: start; }
 .iread-reader-pdf-search__result[data-active="true"] { background: var(--accent); }
 
-/* 纵向阅读仅让引擎接管滚动，保留浏览器的原生纵向手势。 */
-.iread-reader-shell[data-browser-continuous],
-.iread-reader-shell[data-browser-continuous] :is(.iread-reader-shell__stage, .iread-pdf__viewport, .iread-comic-reader) {
+/* 移动浏览器由文档根部承载阅读滚动，固定外壳只负责呈现和手势。 */
+.iread-reader-document-scroll {
+  width: 1px;
+  height: 0;
+  flex: none;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+html:has(.iread-reader-document-scroll) { overscroll-behavior-y: none; }
+
+.iread-reader-shell[data-browser-document-scroll],
+.iread-reader-shell[data-browser-document-scroll] :is(.iread-reader-shell__stage, .iread-pdf__viewport, .iread-comic-reader) {
   overscroll-behavior-y: auto;
 }
-.iread-reader-shell[data-browser-continuous] .iread-reader-shell__stage { overflow: visible; }
+
+.iread-reader-shell[data-browser-document-scroll] .iread-reader-shell__stage {
+  overflow: hidden;
+}
+
+/* 连续阅读禁用内部纵向滚动，让原生手势驱动文档根滚动；横向缩放平移仍保留。 */
+.iread-reader-shell[data-browser-document-scroll="continuous"] :is(.iread-pdf__viewport, .iread-comic-reader) {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
 
 /* 移动阅读进度栏。浮层尺寸变化不参与阅读引擎的排版。 */
 .iread-reader-shell[data-installed-reader] {

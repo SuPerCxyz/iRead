@@ -11,19 +11,9 @@ const browser = await ({ chromium, webkit })[engine].launch()
 const options = { baseURL: base.origin, locale: "zh-CN", timezoneId: "Asia/Shanghai" }
 const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
 const day = offset => new Date(Date.parse(today) - offset * 86400000).toISOString().slice(0, 10)
-function monthRangeLabel(endDate, days) {
-  const months = []
-  for (let offset = days - 1; offset >= 0; offset -= 1) {
-    const date = new Date(Date.parse(endDate) - offset * 86400000).toISOString().slice(0, 10)
-    const year = date.slice(0, 4)
-    const month = String(Number(date.slice(5, 7)))
-    const previous = months.at(-1)
-    if (!previous || previous.year !== year || previous.month !== month) months.push({ year, month })
-  }
-  const crossYear = months.length > 0 && months.some(item => item.year !== months[0].year)
-  return months.map(({ year, month }) =>
-    crossYear ? `${year}年${month}月` : `${month}月`).join(" · ")
-}
+const weekdayIndex = date => (new Date(date + "T00:00:00Z").getUTCDay() + 6) % 7
+// 最近 13 个自然周（从周一起）到今天：84 天 + 今天在自然周中的序号 + 1。
+const calendarWindowDays = endDate => 84 + weekdayIndex(endDate) + 1
 const readingSessions = [365, 364, 210, 190, 92, 91, 90, 89, 24, 19, 14, 11, 10, 7, 6, 4, 2, 1, 0]
   .map((offset, index) => ({
     offset,
@@ -150,11 +140,17 @@ async function calendar(page, api, name) {
   assert.equal(await page.locator(".iread-home-streak__summary, .iread-home-streak__status").count(), 0)
   assert.equal(await page.getByText("最长 4 天", { exact: true }).count(), 0)
   const cells = page.locator("[data-home-streak-day]")
-  await cells.nth(29).waitFor()
-  assert.equal(await cells.count(), 30)
-  const monthRange = page.locator(".iread-home-streak__month-range")
-  await monthRange.waitFor({ state: "visible" })
-  assert.equal((await monthRange.textContent())?.trim(), monthRangeLabel(today, 30))
+  const windowDays = calendarWindowDays(today)
+  await cells.last().waitFor()
+  assert.equal(await cells.count(), windowDays)
+  assert.equal(await page.locator(".iread-home-streak__month-range").count(), 0)
+  const months = await page.locator(".iread-home-streak__month").evaluateAll(nodes =>
+    nodes.map(node => (node.textContent ?? "").trim()).filter(Boolean))
+  assert.ok(months.length >= 3, `应显示至少 3 个月份标识：${months.join("/")}`)
+  for (const month of months) assert.match(month, /^\d+月$/)
+  const weekdays = await page.locator(".iread-home-streak__weekday").evaluateAll(nodes =>
+    nodes.map(node => (node.textContent ?? "").trim()).filter(Boolean))
+  assert.deepEqual(weekdays, ["一", "三", "五", "日"])
   const layout = await cells.evaluateAll(nodes => nodes.map(n => {
     const r = n.getBoundingClientRect()
     return {
@@ -169,40 +165,42 @@ async function calendar(page, api, name) {
       height: r.height,
     }
   }))
-  assert.deepEqual(layout.map(row => row.date), Array.from({ length: 30 }, (_, n) => day(29 - n)))
+  assert.deepEqual(layout.map(row => row.date),
+    Array.from({ length: windowDays }, (_, n) => day(windowDays - 1 - n)))
   assert.deepEqual(
     layout.filter(row => row.active === "true").map(row => row.date),
-    readingSessions.filter(item => item.offset < 30 && item.seconds > 0).map(item => day(item.offset)),
+    readingSessions.filter(item => item.offset < windowDays && item.seconds > 0).map(item => day(item.offset)),
   )
-  const grid = page.locator(".iread-home-streak__rows")
+  const grid = page.locator(".iread-home-streak__calendar")
   const gridInfo = await grid.evaluate(el => {
     const style = getComputedStyle(el)
     const rect = el.getBoundingClientRect()
     return {
       left: rect.left,
+      width: rect.width,
       rowGap: Number.parseFloat(style.rowGap),
       columnGap: Number.parseFloat(style.columnGap),
       scrollWidth: el.scrollWidth,
       clientWidth: el.clientWidth,
     }
   })
+  const calendarClass = await grid.getAttribute("class")
+  assert.ok(calendarClass.includes("--columns"), "热力图应使用自然周竖列布局")
   assert.ok(gridInfo.rowGap > 0 && Math.abs(gridInfo.rowGap - gridInfo.columnGap) <= 0.01,
     `热力图横纵间距应一致：${gridInfo.columnGap}/${gridInfo.rowGap}`)
   assert.ok(gridInfo.scrollWidth <= gridInfo.clientWidth + 1, "热力图不得横向滚动")
   for (const cell of layout) {
     assert.ok(cell.width > 0 && Math.abs(cell.width - cell.height) <= 0.75,
       `日期块应为正方形：${cell.date} ${cell.width}×${cell.height}`)
+    assert.ok(cell.width <= 25, `日期块不应过大：${cell.date} ${cell.width}×${cell.height}`)
   }
   const xs = new Set(layout.map(row => Math.round(row.left)))
   const ys = new Set(layout.map(row => Math.round(row.top)))
-  assert.equal(xs.size, 7)
-  assert.ok([5, 6].includes(ys.size))
-  assert.ok(Math.abs(gridInfo.columnGap - 4) <= .5 && Math.abs(gridInfo.rowGap - 4) <= .5,
-    `30 天热力图横纵间距应约 4px：${gridInfo.columnGap}/${gridInfo.rowGap}`)
-  for (const cell of layout) {
-    assert.ok(Math.abs(cell.width - 28) <= 1 && Math.abs(cell.height - 28) <= 1,
-      `30 天日期块应约 28px：${cell.date} ${cell.width}×${cell.height}`)
-  }
+  assert.equal(xs.size, 13, "最近 3 个月应占 13 个自然周列")
+  assert.equal(ys.size, 7, "每列应竖排 7 个日期块")
+  const expectedGap = page.viewportSize().width < 768 ? 3 : 4
+  assert.ok(Math.abs(gridInfo.columnGap - expectedGap) <= .5 && Math.abs(gridInfo.rowGap - expectedGap) <= .5,
+    `热力图横纵间距应约 ${expectedGap}px：${gridInfo.columnGap}/${gridInfo.rowGap}`)
   const placeholders = await page.locator(".iread-home-streak__placeholder").evaluateAll(nodes => nodes.map(node => {
     const rect = node.getBoundingClientRect()
     return {
@@ -211,16 +209,26 @@ async function calendar(page, api, name) {
       visibility: getComputedStyle(node).visibility,
     }
   }))
-  assert.ok(placeholders.length > 0, "首尾不完整周应使用不可见占位")
+  assert.equal(placeholders.length, 13 * 7 - windowDays, "末尾不完整周应补齐不可见占位")
   for (const placeholder of placeholders) {
     assert.equal(placeholder.visibility, "hidden")
     assert.ok(Math.abs(placeholder.width - placeholder.height) <= 0.75)
   }
+  const firstX = Math.min(...layout.map(row => row.left))
+  const firstY = Math.min(...layout.map(row => row.top))
   for (const cell of layout) {
-    const column = Math.round((cell.left - gridInfo.left) / (cell.width + gridInfo.columnGap))
-    const weekday = (new Date(cell.date + "T00:00:00Z").getUTCDay() + 6) % 7
-    assert.equal(column, weekday, `${cell.date} 应位于自然周对应列`)
+    const offset = Math.round((Date.parse(cell.date) - Date.parse(layout[0].date)) / 86400000)
+    const column = Math.round((cell.left - firstX) / (cell.width + gridInfo.columnGap))
+    const row = Math.round((cell.top - firstY) / (cell.height + gridInfo.rowGap))
+    assert.equal(column, Math.floor(offset / 7), `${cell.date} 应位于对应自然周列`)
+    assert.equal(row, weekdayIndex(cell.date), `${cell.date} 应位于对应星期行`)
   }
+  const rootCenter = await page.locator(".iread-home-streak").evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    return rect.left + rect.width / 2
+  })
+  assert.ok(Math.abs(gridInfo.left + gridInfo.width / 2 - rootCenter) <= 1,
+    "方块图应在卡片内左右居中")
   const levelColors = await page.locator(".iread-home-streak").evaluate(root => {
     const colors = {}
     for (const level of [0, 1, 2, 3, 4]) {
@@ -257,16 +265,16 @@ async function calendar(page, api, name) {
   await cells.last().focus()
   await page.keyboard.press("ArrowLeft")
   await page.waitForFunction(date => document.activeElement?.dataset.homeStreakDay === date,
-    day(1))
+    day(7))
   await cells.last().focus()
   await page.keyboard.press("ArrowUp")
   await page.waitForFunction(date => document.activeElement?.dataset.homeStreakDay === date,
-    day(7))
+    day(1))
   await page.keyboard.press("Home")
-  await page.waitForFunction(date => document.activeElement?.dataset.homeStreakDay === date, day(29))
+  await page.waitForFunction(date => document.activeElement?.dataset.homeStreakDay === date, day(windowDays - 1))
   await page.keyboard.press("End")
   await page.waitForFunction(date => document.activeElement?.dataset.homeStreakDay === date, today)
-  console.log("PASS", name, "30 天自然周日历、正方形、间距、色阶、键盘与无障碍")
+  console.log("PASS", name, "3 个月自然周竖列日历、正方形、居中、色阶、键盘与无障碍")
 }
 
 async function view(page, api, mode, columns, ratio) {
@@ -614,12 +622,13 @@ async function yearBoundary(page) {
       await route.fulfill({ response, json })
     })
     await page.goto("/")
-    const monthRange = page.locator(".iread-home-streak__month-range")
-    await monthRange.waitFor({ state: "visible" })
-    assert.equal((await monthRange.textContent())?.trim(), monthRangeLabel(end, 30))
     const daysShown = page.locator("[data-home-streak-day]")
-    await daysShown.nth(29).waitFor()
-    assert.equal(await daysShown.count(), 30)
+    const days = calendarWindowDays(end)
+    await daysShown.last().waitFor()
+    assert.equal(await daysShown.count(), days)
+    const months = await page.locator(".iread-home-streak__month").evaluateAll(nodes =>
+      nodes.map(node => (node.textContent ?? "").trim()).filter(Boolean))
+    assert.ok(months.includes(Number(end.slice(5, 7)) + "月"), `月份标识应含结束月：${months.join("/")}`)
     const marked = page.locator('[data-home-streak-day][data-active="true"]')
     await marked.nth(1).waitFor()
     assert.deepEqual(await marked.evaluateAll(days => days.map(el => el.dataset.homeStreakDay)), [earlier, end])

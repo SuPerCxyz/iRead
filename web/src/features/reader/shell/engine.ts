@@ -3,7 +3,7 @@ import type { BookFormat } from "@/features/library/types"
 import type { ComicReaderEngineContract, ComicReaderEngineOptions } from "../comic"
 import type { EpubReaderEngine } from "../epub"
 import type { PdfReaderEngine, PdfMountOptions, PdfReaderEngineOptions } from "../pdf"
-import type { ReadingCoverageSample } from "../reading-tools"
+import type { ReaderSelection, ReadingCoverageSample } from "../reading-tools"
 import type { ReaderFormat, ReaderLocation, ReaderManifest } from "../types"
 
 /**
@@ -54,6 +54,9 @@ export interface ReaderEngine {
   navigateTo(location: ReaderLocation): Promise<ReaderEngineResult>
   advance(direction: "previous" | "next"): Promise<ReaderEngineResult>
   getLocation?(): ReaderLocation | null
+  getSelection?(): ReaderSelection | null
+  /** 分页模式用于映射文档滚动页槽；连续模式返回 null。 */
+  getDocumentScrollPage?(): { index: number; count: number } | null
   getReadingCoverageSample?(): ReadingCoverageSample | null
   subscribeLocation(listener: (location: ReaderLocation) => void): () => void
   handleViewportChange(metrics: ReaderViewportMetrics): void

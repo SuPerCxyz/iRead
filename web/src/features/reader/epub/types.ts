@@ -147,6 +147,8 @@ export interface EpubReaderEngine extends ReaderEngine {
   applySettings(settings: Partial<EpubReaderSettings>): void
   getSettings(): EpubReaderSettings
   getScrollExtent(): number
+  getDocumentScrollPage(): { index: number; count: number } | null
+  setBrowserDocumentScroll(active: boolean): void
   hasChapterError(index: number | null): boolean
   getFailedChapterIndex(): number | null
   /** 最近一次 relocate 上报的稳定位置；尚未渲染时为 null。 */
