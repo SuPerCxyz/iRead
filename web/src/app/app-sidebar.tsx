@@ -1,3 +1,4 @@
+import { usePaper } from "@/features/appearance/paper"
 import { X } from "lucide-react"
 import { Link } from "react-router-dom"
 
@@ -18,6 +19,7 @@ import { useAppDrawer } from "./use-app-drawer"
 import { useSidebarFocusReturn } from "./use-sidebar-focus-return"
 
 export function AppSidebar() {
+  const paper=usePaper()
   const drawer = useAppDrawer()
   const { openMobile, setOpenMobile } = useSidebar()
   const onCloseAutoFocus = useSidebarFocusReturn()
@@ -27,9 +29,9 @@ export function AppSidebar() {
       <SidebarMenu>
         <SidebarMenuItem>
           <SidebarMenuButton asChild size="lg">
-            <Link to="/" aria-label="iRead" onClick={close}>
-              <img className="iread-sidebar-brand-icon" src="/pwa-64x64.png" alt="" width={32} height={32} />
-              <span className="iread-sidebar-brand-label">iRead</span>
+            <Link to="/" aria-label={paper.name} onClick={close}>
+              <img className="iread-sidebar-brand-icon" src={paper.icon||"/pwa-64x64.png"} alt="" width={32} height={32} />
+              <span className="iread-sidebar-brand-label">{paper.name}</span>
             </Link>
           </SidebarMenuButton>
         </SidebarMenuItem>

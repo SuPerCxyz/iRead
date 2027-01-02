@@ -1,3 +1,4 @@
+import { useScheduledTone } from "./paper"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   useCallback,
@@ -91,6 +92,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   const [initial] = useState(readInitialState)
   const [value, setValue] = useState<AppearanceValue>(initial.value)
   const [prefersDark, setPrefersDark] = useState(getPrefersDark)
+  const scheduled=useScheduledTone()
   const [status, setStatusState] = useState<AppearanceSaveStatus>(
     initial.mirror.pending === null ? "saved" : "pending",
   )
@@ -355,7 +357,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     const appliedCss = applyAppearance(
       document.documentElement,
-      value,
+      scheduled ? {...value, themeMode: scheduled} : value,
       prefersDark,
     )
     const current = mirrorRef.current
@@ -366,7 +368,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     ) {
       persistMirror({ ...current, appliedCss })
     }
-  }, [persistMirror, prefersDark, value])
+  }, [persistMirror, prefersDark, value,scheduled])
 
   useEffect(() => {
     const server = query.data
@@ -469,7 +471,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     () => ({
       value,
       prefersDark,
-      resolvedMode: resolveThemeMode(value.themeMode, prefersDark),
+      resolvedMode: scheduled ?? resolveThemeMode(value.themeMode, prefersDark),
       update,
       reset,
       status,
@@ -490,7 +492,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       loadServerSettings,
       keepLocalAndResave,
       online,
-      prefersDark,
+      prefersDark,scheduled,
       reset,
       retry,
       retryLoad,

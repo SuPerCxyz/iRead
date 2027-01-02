@@ -38,13 +38,13 @@ async function navigation(page, mobile) {
   const menu = page.locator(mobile ? ".iread-mobile-nav" : '[data-sidebar="content"] [data-sidebar="menu"]').first()
   await menu.waitFor()
   const links = menu.locator(':scope > ul > li > a, :scope > li > a')
-  const routes = ["/", "/library", "/excerpts", "/settings"]
+  const routes = ["/", "/library", "/discover", "/excerpts", "/settings"]
   assert.deepEqual(await links.evaluateAll(items => items.map(item => item.pathname)), routes)
-  assert.deepEqual(await links.allInnerTexts(), ["首页", "书库", "书摘", "设置"])
+  assert.deepEqual(await links.allInnerTexts(), ["首页", "书库", "发现", "书摘", "设置"])
   if (mobile) {
     const boxes = await links.evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()))
     const width = page.viewportSize().width
-    assert.ok(boxes.every(box => Math.abs(box.width - boxes[0].width) <= 1 && box.width >= width / 4 - 8 &&
+    assert.ok(boxes.every(box => Math.abs(box.width - boxes[0].width) <= 1 && box.width >= width / routes.length - 8 &&
       box.x >= 0 && box.right <= width + 1 && box.y === boxes[0].y), JSON.stringify(boxes))
   }
   for (const path of routes.slice(1)) {

@@ -1,3 +1,4 @@
+import { MiniPlayer } from "@/features/hub/audio"
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react"
 import { Outlet, useLocation, useNavigate } from "react-router-dom"
 
@@ -107,7 +108,7 @@ export function AuthGate() {
     if (target !== currentTarget) {
       return <AuthLoadingScreen label="正在打开页面" />
     }
-    return <Outlet />
+    return <><Outlet /><MiniPlayer /></>
   }
 
   return (

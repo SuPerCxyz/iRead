@@ -1,6 +1,6 @@
-import type { ReactNode } from "react"
+import type { ReactNode, MouseEvent } from "react"
 import { Heart } from "lucide-react"
-import { Link, useLocation } from "react-router-dom"
+import { Link, useLocation, useNavigate } from "react-router-dom"
 
 import { Progress } from "@/components/ui/progress"
 import type { LibraryCoverRatio } from "../settings/model"
@@ -48,7 +48,39 @@ export function BookCard({
   const authors = bookAuthorsFor(book).join("、")
   const subtitle = bookSubtitleFor(book)
   const location = useLocation()
-  const detailLink = bookDetailLink(book.bookId, from, location.key, libraryDetail)
+  const navigate = useNavigate()
+  const target = bookDetailLink(book.bookId, from, location.key, libraryDetail)
+  const detailLink = {
+    ...target,
+    onClick(event: MouseEvent<HTMLAnchorElement>) {
+      target.onClick?.(event)
+      if (selection || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+          event.altKey || event.shiftKey || !document.startViewTransition ||
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches) return
+      const cover = event.currentTarget.closest("article")?.querySelector(".iread-book-cover")
+      if (!cover) return
+      event.preventDefault()
+      cover.setAttribute("data-turn-cover", "")
+      const transition = document.startViewTransition(async () => {
+        navigate(target.to, { state: target.state })
+        // 目标详情可能仍在懒加载。超时后沿用常规页面切换。
+        await new Promise<void>(resolve => {
+          const finish = () => {
+            observer.disconnect()
+            clearTimeout(timer)
+            resolve()
+          }
+          const observer = new MutationObserver(() => {
+            if (document.querySelector(".iread-book__cover .iread-book-cover--detail")) finish()
+          })
+          const timer = setTimeout(finish, 450)
+          observer.observe(document.body, { childList: true, subtree: true })
+        })
+        cover.removeAttribute("data-turn-cover")
+      })
+      void transition.finished.catch(() => {}).finally(() => cover.removeAttribute("data-turn-cover"))
+    },
+  }
   const coverLabel = `《${book.title}》封面，查看详情`
   const detailLabel = `查看《${book.title}》详情`
 

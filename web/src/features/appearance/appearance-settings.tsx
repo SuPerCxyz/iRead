@@ -1,3 +1,4 @@
+import { PaperSettings } from "./paper-settings"
 import { Check, Info } from "lucide-react"
 import {
   useEffect,
@@ -274,6 +275,7 @@ export function AppearanceSettings() {
 
   return (
     <div className="iread-appearance" data-settings-status={status}>
+      <PaperSettings />
       <p className="iread-sr-only" role="status" aria-live="polite">{statusText}</p>
 
       <FieldSet>

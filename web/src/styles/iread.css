@@ -1328,7 +1328,7 @@ html:has([data-bottom-navigation]) {
 
 .iread-mobile-nav__list {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: calc(var(--spacing) * 1);
   margin: 0;
   padding: calc(var(--spacing) * 1);
@@ -10375,4 +10375,125 @@ html:has(.iread-document-preview__text[data-reader-mobile])::-webkit-scrollbar {
 @media (max-height: 26rem) {
   .iread-excerpt-filter header { min-height: 2.75rem; }
   .iread-excerpt-filter footer { padding-block-start: .5rem; }
+}
+
+.iread-hub {
+  display: grid;
+  min-inline-size: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  align-content: start;
+  overflow-wrap: anywhere;
+}
+.iread-hub h1 { font-size: clamp(1.5rem, 2vw, 1.75rem); font-weight: 600; }
+.iread-hub h2 { font-size: 1.125rem; font-weight: 600; }
+.iread-hub article, .iread-daily { background: var(--card); border-radius: var(--radius-xl); padding: clamp(.875rem, 2vw, 1.5rem); }
+.iread-hub blockquote { border-inline-start: 3px solid var(--primary); padding-inline: 1rem; font: 1.15rem/1.9 ui-serif, "Songti SC", serif; }
+.iread-hub p { color: var(--muted-foreground); line-height: 1.7; }
+.iread-hub :where(form, .iread-hub-row), .iread-hub-row { display: flex; align-items: center; gap: .625rem; flex-wrap: wrap; min-inline-size: 0; }
+.iread-hub form { align-items: end; }
+.iread-hub :where(label, input, select, textarea, img, audio, progress) { max-inline-size: 100%; }
+.iread-hub label { display: grid; gap: .375rem; font-size: .875rem; }
+.iread-hub :where(input, select, textarea) { background: var(--background); color: var(--foreground); border: 1px solid var(--input); border-radius: var(--radius-md); padding: .4rem .65rem; min-block-size: 2.25rem; min-inline-size: 0; }
+.iread-hub progress { accent-color: var(--primary); }
+.iread-hub summary { cursor: pointer; margin-block-end: .75rem; }
+.iread-hub a:hover { text-decoration: underline; }
+.iread-mini {
+  position: fixed; z-index: 40; inset-inline: 1rem; margin-inline: auto;
+  inset-block-end: calc(var(--iread-mobile-nav-height, 3.5rem) + env(safe-area-inset-bottom) + .75rem);
+  max-inline-size: 54rem; padding: .625rem; border-radius: var(--radius-xl);
+  background: var(--popover); color: var(--popover-foreground); box-shadow: 0 4px 32px color-mix(in oklab,var(--foreground) 14%,transparent);
+}
+.iread-mini a { max-inline-size: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iread-mini audio { min-inline-size: 0; flex: 1 1 14rem; max-inline-size: 100%; block-size: 2.25rem; }
+body:has(.iread-mini) .iread-page { padding-block-end: 12rem; }
+
+/* 书房视觉。沿用系统调色板与阅读器独立正文设置。 */
+.iread-answer { white-space: pre-wrap; }
+.iread-hub label.iread-paper-check { display:flex; align-items:center; gap:.5rem; }
+.iread-paper-check input { min-block-size: 1.25rem; accent-color:var(--primary); }
+.iread-hub fieldset { flex-basis:100%; min-inline-size:0; }
+.iread-hub fieldset label { flex: 1; }
+.iread-hub a:not([data-slot="button"]) { color:var(--iread-active-text, var(--primary)); text-decoration: underline; text-decoration-color:color-mix(in oklab,currentColor 25%, transparent); text-underline-offset:.22em; }
+.iread-hub :where([role="status"],[role="alert"]):empty { display:none; }
+.iread-hub :where([role="status"],[role="alert"]) { font-size:.875rem; color:var(--muted-foreground); }
+.iread-hub mark { background:var(--accent); color:var(--accent-foreground); line-height:1.85; }
+.iread-hub-row > * { min-inline-size:0; max-inline-size:100%; overflow-wrap:anywhere; }
+.iread-hub :is(button,a) { white-space: normal; height:auto; min-block-size:2.25rem; }
+.iread-hub .iread-hub-row { padding-block:.3rem; }
+.iread-hub-row + .iread-hub-row { border-block-start:1px solid var(--border); }
+.iread-hub form { gap:1rem; padding-block:.75rem; }
+.iread-hub form label:not(.iread-paper-check) { flex:1 1 12rem; min-inline-size:0; }
+.iread-hub form input[type="file"] { width:100%; }
+.iread-hub > nav { border-bottom:1px solid var(--border); padding-block-end:1rem; }
+.iread-hub > nav a { min-height:2.5rem; }
+.iread-home__content > [data-module-order]:is([hidden],:empty) { display:none; }
+[data-module-order="0"] { order:0; }
+[data-module-order="1"] { order:1; }
+[data-module-order="2"] { order:2; }
+[data-module-order="3"] { order:3; }
+[data-module-order="4"] { order:4; }
+.iread-sidebar-brand-label { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.iread-home__content { gap:clamp(1.25rem, 2.7vw, 2.5rem); }
+.iread-home__section-header, .iread-library__scope { align-items:baseline; }
+.iread-home__section h2, .iread-hub h2 { font-size:clamp(1.125rem, 1.35vw, 1.25rem); font-weight:600; letter-spacing:.015em; }
+.iread-home__continue-title, .iread-book__title-text, .iread-annotation-list blockquote { font-family: ui-serif, "Songti SC", "SimSun", serif; }
+.iread-home__continue-progress, .iread-home-widget, .iread-hub progress, .iread-mini { font-variant-numeric:tabular-nums; }
+html[data-palette] :is(.iread-book__summary,.iread-book__activity,.iread-book__metadata,.iread-book__files,.iread-home-widget,.iread-home__continue) {
+  box-shadow:none; border:1px solid color-mix(in oklab,var(--border) 65%,transparent);
+}
+html[data-palette] .iread-book__summary { border-color:transparent; background:transparent; padding-inline:0; }
+.iread-book__prose { max-inline-size:65ch; line-height:1.9; }
+.iread-book__activity .iread-hub { margin-block:1rem; }
+.iread-book__activity .iread-hub summary { color:var(--primary); }
+html[data-palette] .iread-excerpts__content .iread-annotation-list > li { box-shadow:none; border:0; border-radius:var(--radius-md); background:color-mix(in oklab,var(--card) 68%,transparent); }
+.iread-excerpts__content .iread-annotation-list blockquote { font-size:1.0625rem; line-height:1.95; padding:1rem; border-radius:0 var(--radius-md) var(--radius-md) 0; }
+.iread-excerpts__content .iread-annotation-list p.iread-reading-entry__note { background:transparent; line-height:1.8; }
+.iread-shell .iread-library__toolbar-end [data-variant="ghost"] { color:var(--muted-foreground); }
+.iread-shell .iread-library__toolbar-end [data-variant="ghost"]:hover { color:var(--foreground); }
+html[data-paper-spine="true"] .iread-book-cover:not(.iread-book-cover--list) { box-shadow:0 2px 3px color-mix(in oklab,var(--foreground) 9%,transparent),0 5px 10px color-mix(in oklab,var(--foreground) 5%,transparent); }
+html[data-paper-spine="true"] .iread-book-cover:not(.iread-book-cover--list)::after {
+  position:absolute; content:""; pointer-events:none; inset:0; border-radius:inherit;
+  background:linear-gradient(90deg, #0002, #fff2 1%,transparent 2.25%,#0002 3%,#fff1 4%,transparent 5.5%);
+  box-shadow:inset 0 0 0 1px #0001;
+}
+html[data-paper-template="ink"] .iread-book-cover__title { writing-mode:vertical-rl; font-family:ui-serif,"Songti SC",serif; line-height:1.6; }
+html[data-paper-template="ink"] .iread-book-cover__art { border:1px solid currentColor; inset:6%; background:none; }
+html[data-paper-template="type"] .iread-book-cover__art { display:none; }
+html[data-paper-template="type"] .iread-book-cover__title { text-align:left; font-weight:600; }
+html[data-paper-template="journal"] .iread-book-cover__title { border-block:2px solid currentColor; align-self:start; }
+html[data-paper-tint="true"] :is(.iread-home__continue,.iread-book__layout):has([data-cover-hue="sea"]) { --cover-tone:#3284ac; }
+html[data-paper-tint="true"] :is(.iread-home__continue,.iread-book__layout):has([data-cover-hue="leaf"]) { --cover-tone:#519675; }
+html[data-paper-tint="true"] :is(.iread-home__continue,.iread-book__layout):has([data-cover-hue="clay"]) { --cover-tone:#c47e52; }
+html[data-paper-tint="true"] :is(.iread-home__continue,.iread-book__layout):has([data-cover-hue="plum"]) { --cover-tone:#a66896; }
+html[data-paper-tint="true"] .iread-home__continue[data-primary="true"],html[data-paper-tint="true"] .iread-book__layout {
+ background-image:linear-gradient(112deg,color-mix(in oklab,var(--cover-tone,var(--primary)) 10%,transparent),transparent 67%);
+ border-radius:var(--radius-xl);
+}
+html[data-paper-grain="true"] .iread-reader-shell__stage::after {
+ content:""; pointer-events:none; position: absolute; inset:0; z-index:1; opacity:.045;
+ background:repeating-linear-gradient(17deg,transparent 0 3px,#7b6a52 3px 4px),repeating-linear-gradient(-21deg,transparent 0 5px,#896a47 5px 6px);
+}
+@media (prefers-reduced-motion: no-preference) {
+ .iread-book-cover--grid, .iread-shell [data-slot="button"], .iread-home__continue { transition: transform 180ms ease, background-color 150ms ease, box-shadow 180ms ease; }
+ .iread-shell [data-slot="button"]:active { transform:scale(.985); }
+ .iread-home__continue-progress > span { transition:width 200ms ease; }
+ .iread-book-cover__image { animation:iread-appear .18s ease; }
+ @keyframes iread-appear { from { opacity:.4; } to { opacity:1; } }
+}
+@media (hover:hover) and (prefers-reduced-motion: no-preference) {
+ .iread-book-cover--grid:hover { transform:translateY(-2px); }
+}
+@media(max-width:42rem) {
+ .iread-hub :is(select,input,textarea) { font-size:1rem; }
+ .iread-hub :is(button,a) { min-height:2.5rem; }
+ .iread-hub > nav { gap:.25rem; }
+ .iread-mini { inset-inline:.5rem; gap:.25rem; }
+ .iread-mini a { max-inline-size:6rem; }
+}
+.iread-home__content:has(> :is(.iread-home__section:not([hidden]), div[data-module-order]:not([hidden],:empty), .iread-empty)) > .iread-home-fallback { display:none; }
+@media (prefers-reduced-motion: no-preference) {
+  .iread-book-cover[data-turn-cover], .iread-book__cover .iread-book-cover--detail { view-transition-name: iread-cover; }
+  ::view-transition-group(iread-cover) { animation-duration: 240ms; animation-timing-function: ease-out; }
+  ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 150ms; }
 }

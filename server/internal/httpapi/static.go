@@ -56,7 +56,7 @@ func isKnownClientPath(escaped string) bool {
 	}
 	escaped = strings.TrimRight(escaped, "/")
 	switch escaped {
-	case "", "/library", "/excerpts", "/settings", "/settings/metadata-sources":
+	case "", "/discover", "/library", "/excerpts", "/settings", "/settings/metadata-sources":
 		return true
 	}
 

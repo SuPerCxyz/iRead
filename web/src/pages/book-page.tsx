@@ -1,3 +1,4 @@
+import { Versions } from "@/features/hub/daily"
 import { reflowableFormat } from "@/features/library/formats"
 import { BookOpen } from "lucide-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
@@ -583,6 +584,8 @@ function BookDetails({ bookId }: { bookId: string | undefined }) {
                 <BookReview book={book} onSaved={() => feedback.report(book, { action: "review", message: "已保存个人评价。" })} />
               </div>
               <div className="iread-book__activity">
+                <Versions book={book.bookId} />
+                <Link to={"/discover?tab=assistant&book="+book.bookId}>朗读与 AI 助手</Link>
                 <BookActivity book={book} />
                 {book.status === "ready" ? <ReadingCoverageBar key={book.bookId} bookId={book.bookId} epub={reflowableFormat(book.format)} /> : null}
               </div>

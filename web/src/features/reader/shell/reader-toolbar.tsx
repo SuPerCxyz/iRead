@@ -1,3 +1,4 @@
+import { ReaderAssistant } from "@/features/hub/assistant"
 import { useRef, useState } from "react"
 import type { FormEvent, RefObject } from "react"
 import {
@@ -733,6 +734,7 @@ export function ReaderBottomToolbar({
             </SheetDescription>
           </SheetHeader>
           <div className="iread-reader-more__body">
+            <ReaderAssistant number={location && "spineIndex" in location.locatorPayload ? location.locatorPayload.spineIndex+1 : page??1}/>
             {mobile && <>
               <div className="iread-reader-more__group">
                 <label className="iread-reader-more__toggle">

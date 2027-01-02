@@ -20,6 +20,20 @@ function coverPalette(bookId: string) {
   return COVER_PALETTES[hash % COVER_PALETTES.length]
 }
 
+// 只读取同源封面的缩略像素，跨域或不可读图片保留主题色。
+function sampleCover(img:HTMLImageElement){
+ if(!img.closest(".iread-book__layout,.iread-home__continue"))return
+ try{
+ const canvas=document.createElement("canvas")
+ canvas.width=canvas.height=8
+ const ctx=canvas.getContext("2d");if(!ctx)return
+ ctx.drawImage(img,0,0,8,8)
+ const data=ctx.getImageData(0,0,8,8).data
+ let r=0,g=0,b=0
+ for(let i=0;i<data.length;i+=4){r+=data[i];g+=data[i+1];b+=data[i+2]}
+ img.dataset.coverHue=r>b&&r>g?(b>g?"plum":"clay"):g>b?"leaf":"sea"
+ }catch{return}
+}
 export function BookCover({
   book,
   variant,
@@ -46,6 +60,7 @@ export function BookCover({
           alt={`${book.title} 封面`}
           loading={variant === "detail" ? "eager" : "lazy"}
           decoding="async"
+          onLoad={e=>sampleCover(e.currentTarget)}
           onError={() => setFailedHref(href)}
         />
       ) : (

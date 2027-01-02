@@ -1,3 +1,6 @@
+import { usePaper, type Module } from "@/features/appearance/paper"
+import { Updates } from "@/features/hub/publications"
+import { Daily } from "@/features/hub/daily"
 import { ArrowUpRight, BookOpen } from "lucide-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useSyncExternalStore } from "react"
@@ -99,6 +102,8 @@ function ContinueReading({ book, lastClosedAt, primary }: RecentReadingBook & { 
 }
 
 export function HomePage() {
+  const paper=usePaper()
+  const moduleProps=(id:Module)=>({"data-module-order":paper.order.indexOf(id),hidden:paper.hidden.includes(id)})
   const { openUpload } = useUploads()
   const queryClient = useQueryClient()
   const localCloses = useSyncExternalStore(onReadingClosesChange, knownReadingCloses)
@@ -133,7 +138,7 @@ export function HomePage() {
       yearStats.error,
   )
 
-  const books = recentAdded.data?.books.slice(0, RECENT_LIMIT) ?? []
+  const books = recentAdded.data?.books.slice(0, paper.count||RECENT_LIMIT) ?? []
 
   return (
     <div className="iread-page iread-home">
@@ -142,8 +147,11 @@ export function HomePage() {
       </h1>
 
       <div className="iread-page__content iread-home__content">
+        <div {...moduleProps("updates")}><Updates /></div>
+        <div {...moduleProps("daily")}><Daily compact /></div>
+        <p className="iread-home-fallback">没有可显示的模块。<Link to="/settings?group=appearance">调整首页</Link></p>
         {recentRead.isPending || recentRead.isError || recentReading.length > 0 ? (
-          <section className="iread-home__section" aria-labelledby="home-continue-title">
+          <section className="iread-home__section" {...moduleProps("continue")} aria-labelledby="home-continue-title">
             <h2 className="iread-home__section-title" id="home-continue-title">最近阅读</h2>
             {recentRead.isError ? (
               <QueryError title="无法加载最近阅读" error={recentRead.error} onRetry={() => { void recentRead.refetch() }} />
@@ -206,7 +214,7 @@ export function HomePage() {
           />
         ) : (
           <>
-            <section aria-labelledby="home-stats-title" className="iread-home__section">
+            <section {...moduleProps("stats")} aria-labelledby="home-stats-title" className="iread-home__section">
               <div className="iread-home__section-header">
                 <h2 id="home-stats-title">阅读统计</h2>
                 {(stats.isError || yearStats.isError) && <Button variant="outline" size="sm"
@@ -253,7 +261,7 @@ export function HomePage() {
 
             <section
               className="iread-home__section"
-              aria-labelledby="home-recent-title"
+              {...moduleProps("recent")} aria-labelledby="home-recent-title"
             >
               <div className="iread-home__section-header">
                 <h2

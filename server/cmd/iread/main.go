@@ -134,6 +134,7 @@ func run() error {
 	}()
 
 	api, err := httpapi.New(httpapi.Options{
+		Assistant:       httpapi.AssistantConfig{Endpoint: os.Getenv("IREAD_AI_URL"), Model: os.Getenv("IREAD_AI_MODEL"), Token: os.Getenv("IREAD_AI_TOKEN")},
 		Store:           database,
 		WebDir:          cfg.WebDir,
 		Version:         version,
@@ -163,6 +164,8 @@ func run() error {
 		}
 	}()
 
+	stopUpdates := api.StartUpdates(ctx)
+	defer stopUpdates()
 	if cfg.BackupDir != "" {
 		stopBackups := libraryService.EnableBackups(ctx, cfg.BackupDir, cfg.DBDir)
 		defer stopBackups()

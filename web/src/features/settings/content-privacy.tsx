@@ -6,7 +6,7 @@ import { QueryError } from "@/features/library/components/query-error"
 import { describeApiError } from "@/features/library/errors"
 import { apiGet, apiPut, isRecord } from "@/lib/api"
 
-const activityLabels = { siyuan: "思源", translation: "翻译", cover: "封面", metadata: "元数据", candidates: "候选书目" }
+const activityLabels = { assistant: "AI 阅读", siyuan: "思源", translation: "翻译", cover: "封面", metadata: "元数据", candidates: "候选书目" }
 interface Activity {
   action: keyof typeof activityLabels
   allowed: boolean
@@ -28,7 +28,7 @@ export function ContentPrivacy({ bookId }: { bookId?: string }) {
   })
   const update = useMutation({
     mutationFn: async (next: boolean) => parse(await apiPut(path, { [flag]: next })),
-    onSuccess: value => client.setQueryData(key, value),
+    onSuccess: value => {client.setQueryData(key, value); client.removeQueries({queryKey:["hub"]})},
     onError: () => setting.refetch(),
   })
   return <section className="iread-settings-section">

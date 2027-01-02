@@ -49,6 +49,7 @@ function buildCrumbs(pathname: string, search: string): Crumb[] {
     ]
   }
 
+  if (path === "/discover") return [{label:"首页", to:"/"}, {label:"发现"}]
   if (path === "/excerpts") {
     return [{ label: "首页", to: "/" }, { label: "书摘" }]
   }

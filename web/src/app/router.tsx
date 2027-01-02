@@ -13,6 +13,7 @@ import { ReadingRunContext } from "@/features/reader/session/reading-run"
 import { isReaderPreview, isShellPath, SHELL_PATHS } from "@/lib/path"
 import { isDownloadedLibrary } from "@/features/offline/routes"
 
+const DiscoverPage = lazy(() => import("@/pages/discover-page"))
 const OrganizePage = lazy(() => import("@/pages/organize-page").then(module => ({ default: module.OrganizePage })))
 const TextSearchPage = lazy(() => import("@/pages/text-search-page").then(module => ({ default: module.TextSearchPage })))
 const ExcerptsPage = lazy(() => import("@/pages/excerpts-page").then(module => ({ default: module.ExcerptsPage })))
@@ -45,6 +46,7 @@ export function AppRoutes() {
         <Route element={<AppShell />}>
           {knownPath ? <>
             <Route caseSensitive path={SHELL_PATHS.home} element={<HomePage />} />
+            <Route caseSensitive path={SHELL_PATHS.discover} element={<DiscoverPage />} />
             <Route caseSensitive path={SHELL_PATHS.library} element={<LibraryRoute />} />
             <Route caseSensitive path={SHELL_PATHS.book} element={<BookPage />} />
             <Route caseSensitive path={SHELL_PATHS.excerpts} element={<ExcerptsPage />} />

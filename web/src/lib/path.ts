@@ -8,6 +8,7 @@ export function normalizePathname(pathname: string): string {
 
 export const SHELL_PATHS = {
   home: "/",
+  discover: "/discover",
   library: "/library",
   book: "/books/:id",
   documentPreview: "/books/:id/preview",

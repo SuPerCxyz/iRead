@@ -16,6 +16,7 @@ import (
 	"iread/server/internal/jobs"
 	"iread/server/internal/library"
 	"iread/server/internal/metadataservice"
+	"iread/server/internal/publications"
 	"iread/server/internal/reader/pdf"
 	"iread/server/internal/store"
 )
@@ -24,6 +25,7 @@ const defaultPublicOrigin = "http://127.0.0.1:8080"
 
 // Options 是构造 Server 所需的依赖。
 type Options struct {
+	Assistant       AssistantConfig
 	Store           *store.Store
 	WebDir          string
 	Version         string
@@ -52,6 +54,8 @@ type Options struct {
 
 // Server 是阶段2 HTTP 处理器集合。
 type Server struct {
+	fetchPublic      publications.Fetcher
+	assistant        AssistantConfig
 	siyuan           siyuanConfig
 	store            *store.Store
 	webDir           string
@@ -109,6 +113,8 @@ func New(options Options) (*Server, error) {
 	}
 
 	server := &Server{
+		fetchPublic:     publications.Fetch,
+		assistant:       options.Assistant,
 		store:           options.Store,
 		webDir:          options.WebDir,
 		version:         version,
@@ -311,6 +317,11 @@ func (s *Server) Handler() http.Handler {
 	// body 或轮换令牌，因此不会产生重复 401/403。
 	if s.libraryHandlers != nil {
 		s.libraryHandlers.RegisterLibraryRoutes(mux)
+		mux.HandleFunc("/api/v1/hub", s.readingHub)
+		mux.HandleFunc("/api/v1/assistant", s.assistantAPI)
+		mux.HandleFunc("/api/v1/audio", s.audioAPI)
+		mux.HandleFunc("/api/v1/audio/{track}", s.audioAPI)
+		mux.HandleFunc("/api/v1/publications", s.publicationAPI)
 		mux.HandleFunc("/api/v1/notes/siyuan", s.siyuanNotes)
 		mux.HandleFunc("/api/v1/devices", s.manageDevices)
 		mux.HandleFunc("/api/v1/devices/{id}", s.manageDevices)

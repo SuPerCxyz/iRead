@@ -464,3 +464,12 @@ BASE_URL="$test_origin" PDF_BOOK_ID="$sample_book_id" PDF_PAGE_COUNT="$sample_pa
 ## 当前未完整覆盖
 
 实体 iPhone Safari、主屏幕 PWA、Android Chrome 的安装、旋转、后台恢复和更新尚无整套证据。浏览器窄视口与安全区模拟用于复验布局。300 MB PDF 连续阅读覆盖 30 分钟的单一合成样本。千本书库走真实接口，但只使用小型 TXT，万本书库使用模拟响应。未测 3000 本混合格式的真实书库。设备限制和可选功能保留在 OpenSpec 账本，正式发布状态以对应镜像和工作流为准。
+
+## 个人书房
+
+使用全新的回环实例，不可复用日常书库。以下测试会创建图书、音频和阅读记录。
+
+- 在 `server` 运行 `go test ./internal/httpapi ./internal/store ./internal/publications -run 'TestHub|TestExtract|TestArticle' -count=1`。覆盖从 0035 升级、目录换源、受控图文来源、文档版本、漫画、小说搜索追更、音频 Range 和快照、模型隔离与跳章回顾。
+- 使用已构建的 `web/dist` 和独立空目录运行开发实例。为 `web/tests/hub.e2e.mjs` 单独配置 `IREAD_DEV_NO_AUTH=1`、`IREAD_AI_MODEL=fixture`、`IREAD_AI_URL=http://127.0.0.1:19878/chat`，关闭自动元数据查询。端口 19878 需可用，脚本会启动本地模型替身。进入 `web`，设置 `IREAD_HUB_TEST_URL` 为该实例的回环地址，执行 `node tests/hub.e2e.mjs`。检查计划、文章、EPUB、书摘、版本、索引、引用、语音接口、播放器、外观和移动导航。
+- 另建开启登录的空实例，使用同名 URL 环境变量执行 `node tests/hub-offline.e2e.mjs`，验证已下载剪藏在断网下冷开。使用 `IREAD_LAYOUT_URL` 指向另一独立空实例并执行 `node tests/reader-installed-layout.e2e.mjs` 验证手机、独立窗口与桌面导航。
+- 上述测试不会访问第三方书源或真实模型，设备语音使用模拟接口。实际站点结构、浏览器后台音频策略、系统分享、语音质量和已安装客户端升级需在目标设备核对。
