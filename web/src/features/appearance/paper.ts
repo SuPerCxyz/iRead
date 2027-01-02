@@ -13,7 +13,6 @@ export interface Paper {
   start: string
   end: string
   schedule: boolean
-  spine: boolean
   tint: boolean
   grain: boolean
   template: string
@@ -27,7 +26,6 @@ export const defaults: Paper = {
   start: "20:00",
   end: "07:00",
   schedule: false,
-  spine: true,
   tint: true,
   grain: false,
   template: "classic",
@@ -51,6 +49,7 @@ function load(): Paper {
       !Array.isArray(p.hidden)
     )
       return defaults
+    if ("spine" in p) delete p.spine
     return { ...defaults, ...p }
   } catch {
     return defaults
@@ -85,7 +84,6 @@ export function useScheduledTone() {
   useEffect(() => {
     const root = document.documentElement
     document.title = p.name
-    root.dataset.paperSpine = String(p.spine)
     root.dataset.paperTint = String(p.tint)
     root.dataset.paperGrain = String(p.grain)
     root.dataset.paperTemplate = p.template

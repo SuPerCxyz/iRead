@@ -10451,12 +10451,6 @@ html[data-palette] .iread-excerpts__content .iread-annotation-list > li { box-sh
 .iread-excerpts__content .iread-annotation-list p.iread-reading-entry__note { background:transparent; line-height:1.8; }
 .iread-shell .iread-library__toolbar-end [data-variant="ghost"] { color:var(--muted-foreground); }
 .iread-shell .iread-library__toolbar-end [data-variant="ghost"]:hover { color:var(--foreground); }
-html[data-paper-spine="true"] .iread-book-cover:not(.iread-book-cover--list) { box-shadow:0 2px 3px color-mix(in oklab,var(--foreground) 9%,transparent),0 5px 10px color-mix(in oklab,var(--foreground) 5%,transparent); }
-html[data-paper-spine="true"] .iread-book-cover:not(.iread-book-cover--list)::after {
-  position:absolute; content:""; pointer-events:none; inset:0; border-radius:inherit;
-  background:linear-gradient(90deg, #0002, #fff2 1%,transparent 2.25%,#0002 3%,#fff1 4%,transparent 5.5%);
-  box-shadow:inset 0 0 0 1px #0001;
-}
 html[data-paper-template="ink"] .iread-book-cover__title { writing-mode:vertical-rl; font-family:ui-serif,"Songti SC",serif; line-height:1.6; }
 html[data-paper-template="ink"] .iread-book-cover__art { border:1px solid currentColor; inset:6%; background:none; }
 html[data-paper-template="type"] .iread-book-cover__art { display:none; }

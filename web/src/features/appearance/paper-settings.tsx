@@ -83,10 +83,10 @@ export function PaperSettings() {
           </select>
         </label>
         <div className="iread-hub-row">
-          {(["spine", "tint", "grain", "schedule"] as const).map((k, i) => (
+          {(["tint", "grain", "schedule"] as const).map((k, i) => (
             <label className="iread-paper-check" key={k}>
               <input type="checkbox" checked={p[k]} onChange={(e) => patch({ [k]: e.target.checked })} />
-              {["书脊质感", "封面取色", "阅读器纸纹", "定时明暗"][i]}
+              {["封面取色", "阅读器纸纹", "定时明暗"][i]}
             </label>
           ))}
         </div>
