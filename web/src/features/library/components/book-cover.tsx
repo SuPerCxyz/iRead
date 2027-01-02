@@ -8,7 +8,6 @@ interface BookCoverProps {
   book: Pick<BookSummary, "bookId" | "title" | "cover">
   variant: "grid" | "detail" | "list"
   ratio?: LibraryCoverRatio
-  onSize?: (size: { href: string; width: number; height: number }) => void
 }
 
 const COVER_PALETTES = ["linen", "pine", "navy", "wine"] as const
@@ -25,7 +24,6 @@ export function BookCover({
   book,
   variant,
   ratio = "original",
-  onSize,
 }: BookCoverProps) {
   // 服务端派生封面可能被缓存清理删除，而 DTO 仍返回旧 href；按 href 记录失败，
   // 只回退当前地址，避免换书或重新整理后把旧失败状态带到新封面。
@@ -48,12 +46,6 @@ export function BookCover({
           alt={`${book.title} 封面`}
           loading={variant === "detail" ? "eager" : "lazy"}
           decoding="async"
-          onLoad={event => {
-            const { naturalWidth: width, naturalHeight: height } = event.currentTarget
-            if (width && height && book.cover && (width !== book.cover.width || height !== book.cover.height)) {
-              onSize?.({ href: book.cover.href, width, height })
-            }
-          }}
           onError={() => setFailedHref(href)}
         />
       ) : (

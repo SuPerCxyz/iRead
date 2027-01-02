@@ -518,23 +518,14 @@ async function main() {
       0,
       "封面 Link 内不得嵌套链接",
     )
-    const cardActions = firstCard.locator(".iread-book-card__actions")
-    assert.equal(await cardActions.count(), 1, "书库卡片应提供操作区")
-    assert.equal(
-      await cardActions.locator("a").count(),
-      1,
-      "操作区应提供下载链接",
-    )
-    assert.equal(
-      await cardActions.locator("button").count(),
-      2,
-      "操作区应提供编辑按钮与加入书架按钮",
-    )
-    assert.equal(
-      await cardActions.evaluate((node) => node.closest("a") === null),
-      true,
-      "操作区必须是详情 Link 的兄弟，不得嵌套在链接内",
-    )
+    const cardActions = firstCard.locator(".iread-book-card__badges [data-book-actions-trigger]")
+    assert.equal(await cardActions.count(), 1, "书库卡片信息行应提供唯一更多操作")
+    assert.equal(await firstCard.locator("[data-book-actions-trigger]").count(), 1)
+    assert.equal(await cardActions.evaluate(node => node.closest("a")), null)
+    await cardActions.press("Enter")
+    await page.getByRole("menuitem", { name: "管理书架" }).waitFor()
+    await page.keyboard.press("Escape")
+    await page.getByRole("menu").waitFor({ state: "hidden" })
     const firstCover = firstCard.locator(".iread-book-cover")
     const firstCoverImage = firstCard.locator(".iread-book-cover__image")
     await waitUntil(
@@ -1210,10 +1201,8 @@ async function main() {
       await route.continue()
     })
 
-    await firstCard.hover()
-    const downloadLink = firstCard.getByRole("link", {
-      name: `下载《${firstDetail.title}》`,
-    })
+    await cardActions.click()
+    const downloadLink = page.getByRole("menuitem", { name: "下载原件", exact: true })
     await downloadLink.waitFor({ state: "visible", timeout: 5000 })
     assert.match(
       (await downloadLink.getAttribute("href")) ?? "",
@@ -1242,9 +1231,8 @@ async function main() {
       "实际点击应请求同源下载端点",
     )
 
-    const editButton = firstCard.getByRole("button", {
-      name: `编辑《${firstDetail.title}》名称`,
-    })
+    const editButton = page.getByRole("menuitem", { name: "修改书名", exact: true })
+    await cardActions.click()
     await editButton.click()
     const editDialog = page.getByRole("dialog")
     await editDialog.waitFor({ state: "visible", timeout: 5000 })
@@ -1263,7 +1251,7 @@ async function main() {
     )
 
     patchFailure = true
-    await firstCard.hover()
+    await cardActions.click()
     await editButton.click()
     await editDialog.waitFor({ state: "visible", timeout: 5000 })
     await titleInput.fill("失败书名")
@@ -1287,7 +1275,7 @@ async function main() {
 
     patchFailure = false
     const savedTitle = "重命名后的书名"
-    await firstCard.hover()
+    await cardActions.click()
     await editButton.click()
     await editDialog.waitFor({ state: "visible", timeout: 5000 })
     await titleInput.fill(savedTitle)

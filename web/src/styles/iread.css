@@ -1981,22 +1981,6 @@ html:has([data-bottom-navigation]) {
   overflow-wrap: anywhere;
 }
 
-.iread-book-card:has(.iread-book-card__actions) .iread-book-cover__fallback {
-  --iread-cover-art-height: 43%;
-}
-
-.iread-book-card:has(.iread-book-card__actions) .iread-book-cover__title {
-  --iread-cover-title-top: clamp(9cqh, 1.9375rem, 24cqh);
-}
-
-.iread-book-card:has(.iread-book-card__actions) .iread-book-cover__title::before {
-  /* 只在浮动菜单所在的右上角留空，下方标题仍可用整行。 */
-  float: right;
-  inline-size: max(0px, calc(2.75rem - 9cqi));
-  block-size: max(0px, calc(2.75rem - var(--iread-cover-title-top)));
-  content: "";
-}
-
 @container iread-book-cover (aspect-ratio > 4 / 5) {
   .iread-book-cover__title {
     -webkit-line-clamp: 3;
@@ -2129,11 +2113,21 @@ html:has([data-bottom-navigation]) {
 
 .iread-book-card__badges {
   display: flex;
-  min-height: calc(var(--spacing) * 5);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.iread-book-card__labels {
+  display: flex;
+  min-width: 0;
   flex-wrap: wrap;
   align-items: center;
-  gap: calc(var(--spacing) * 1);
-  margin-top: auto;
+  gap: .125rem .375rem;
+  overflow-wrap: anywhere;
+}
+
+.iread-book-card__actions {
+  flex: none;
 }
 
 .iread-book-card__favorite svg {
@@ -2157,37 +2151,6 @@ html:has([data-bottom-navigation]) {
   flex-shrink: 0;
 }
 
-.iread-book-card__frame {
-  position: relative;
-}
-
-.iread-book-card__anchor {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-  z-index: 1;
-}
-.iread-book-card__anchor > svg { display: block; }
-.iread-book-card__anchor[data-fit="width"],
-.iread-book-card__anchor[data-fit="width"] > svg { width: 100%; }
-.iread-book-card__anchor[data-fit="height"],
-.iread-book-card__anchor[data-fit="height"] > svg { height: 100%; }
-.iread-book-card__anchor[data-fit="height"] { width: max-content; }
-.iread-book-card__frame:has([data-cover-state="fallback"]) .iread-book-card__anchor {
-  width: 100%;
-  height: 100%;
-}
-.iread-book-card__frame:has([data-cover-state="fallback"]) .iread-book-card__anchor > svg { display: none; }
-
-.iread-book-card__actions {
-  position: absolute;
-  top: min(0px, 50% - 1rem);
-  right: min(0px, 50% - 1rem);
-  pointer-events: auto;
-}
-
 .iread-book-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2203,19 +2166,6 @@ html:has([data-bottom-navigation]) {
 .iread-book-actions--overlay .iread-book-actions__button {
   background: transparent;
   box-shadow: none;
-}
-
-/* 深浅封面上均有对比，只描绘三点本身。 */
-.iread-book-card__actions .iread-book-actions__button svg {
-  width: 1.375rem;
-  height: 1.375rem;
-}
-
-.iread-book-card__actions .iread-book-actions__button circle {
-  r: 2.5px;
-  fill: white;
-  stroke: rgb(0 0 0 / 78%);
-  stroke-width: 1.2;
 }
 
 .iread-book-actions__label {
@@ -7558,9 +7508,8 @@ html[data-installed-pwa] :is(
 }
 
 .iread-library .iread-book-card__badges {
-  min-height: 0;
-  margin: 0;
-  gap: .375rem;
+  min-height: 2rem;
+  gap: .125rem;
   color: var(--muted-foreground);
   font-size: .75rem;
   line-height: 1.35;

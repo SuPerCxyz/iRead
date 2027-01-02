@@ -384,16 +384,15 @@ async function covers(page, list, ratio) {
       const rect = row.getBoundingClientRect()
       const box = el.getBoundingClientRect()
       const css = getComputedStyle(el)
-      const anchor = row.querySelector(".iread-book-card__anchor")?.getBoundingClientRect()
+      const badges = row.querySelector(".iread-book-card__badges")?.getBoundingClientRect()
+      const labels = row.querySelector(".iread-book-card__labels")?.getBoundingClientRect()
       const dots = row.querySelector(".iread-book-card__actions button")?.getBoundingClientRect()
       const t = getComputedStyle(title)
       return {
         top: rect.top, left: rect.left, right: rect.right, bottom: rect.bottom, width: box.width, height: box.height,
-        centered: anchor && dots && Math.abs((anchor.left + anchor.right - box.left - box.right) / 2) < 1 &&
-          Math.abs((anchor.top + anchor.bottom - box.top - box.bottom) / 2) < 1 &&
-          Math.abs(dots.x + dots.width / 2 - (anchor.left + anchor.width / 2)) <= anchor.width / 2 &&
-          Math.abs(dots.y + dots.height / 2 - (anchor.top + anchor.height / 2)) <= anchor.height / 2,
-        drawing: anchor && [anchor.width, anchor.height],
+        aligned: badges && labels && dots && dots.top >= box.bottom && labels.right <= dots.left &&
+          Math.abs(dots.right - rect.right) < 1 && dots.width >= 32 && dots.height >= 32 &&
+          Math.abs((dots.top + dots.bottom - badges.top - badges.bottom) / 2) < 1,
         image: !!img, ratio: img?.naturalWidth ? img.naturalHeight / img.naturalWidth : null,
         imageWidth: img?.getBoundingClientRect().width, imageHeight: img?.getBoundingClientRect().height,
         bare: css.boxShadow === "none" && css.borderLeftWidth === "0px" &&
@@ -410,13 +409,7 @@ async function covers(page, list, ratio) {
     assert.ok(item.single, JSON.stringify(item))
     assert.ok(Math.abs(item.width - geometry[0].width) < 1 && Math.abs(item.height - geometry[0].height) < 1, JSON.stringify(item))
     assert.ok(Math.abs(item.height / item.width - ratio) < 0.03, JSON.stringify(item))
-    if (!list) {
-      assert.ok(item.centered, JSON.stringify(item))
-      if (item.ratio) {
-        const width = Math.min(item.width, item.height / item.ratio)
-        assert.ok(Math.abs(item.drawing[0] - width) < 1.5 && Math.abs(item.drawing[1] - width * item.ratio) < 1.5, JSON.stringify(item))
-      }
-    }
+    if (!list) assert.ok(item.aligned, JSON.stringify(item))
     if (item.ratio) {
       assert.ok(item.bare && Math.abs(item.imageWidth - item.width) < 1 &&
         item.fit === "contain" && item.position === "50% 50%" && Math.abs(item.height - item.imageHeight) < 1, JSON.stringify(item))
@@ -526,12 +519,26 @@ async function library(page, api, name) {
   await shot(page, name + "-grid")
   const first = page.locator(".iread-book-card").first()
   await assertVerticalActions(first.locator("[data-book-actions-trigger]"), "网格卡片更多操作")
-  const actions = first.locator(".iread-book-card__actions button")
+  const actions = first.locator(".iread-book-card__badges [data-book-actions-trigger]")
+  assert.equal(await first.locator("[data-book-actions-trigger]").count(), 1)
   if (mobile) await actions.tap()
   else await actions.click()
   await page.getByRole("menuitem", { name: "下载原件" }).waitFor()
   await page.keyboard.press("Escape")
   await page.getByRole("menu").waitFor({ state: "hidden" })
+  const favorite = first.locator(".iread-book-card__favorite")
+  const wasFavorite = await favorite.isVisible()
+  for (const selected of [!wasFavorite, wasFavorite]) {
+    await actions.click()
+    await page.getByRole("menuitem", { name: selected ? "收藏" : "取消收藏", exact: true }).click()
+    await favorite.waitFor({ state: selected ? "visible" : "hidden" })
+    assert.ok(await actions.evaluate(button => {
+      const bounds = button.getBoundingClientRect()
+      const row = button.closest(".iread-book-card__badges")
+      const labels = row.querySelector(".iread-book-card__labels")
+      return labels.getBoundingClientRect().right <= bounds.left && row.scrollWidth <= row.clientWidth + 1
+    }))
+  }
   await first.locator(".iread-book-card__cover-link").click()
   await page.waitForURL(url => url.pathname.startsWith("/books/"))
   await page.goBack()
