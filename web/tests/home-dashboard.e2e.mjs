@@ -12,6 +12,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { chromium } from "playwright"
+import { calendarWeekCount } from "./reading-calendar-layout.mjs"
 
 const WEB_DIR = fileURLToPath(new URL("..", import.meta.url))
 const DIST_DIR = path.join(WEB_DIR, "dist")
@@ -462,9 +463,8 @@ function weekdayIndex(date) {
   return (sundayFirst + 6) % 7
 }
 
-// 最近 13 个自然周（从周一起）到今天：84 天 + 今天在自然周中的序号 + 1。
-function calendarWindowDays() {
-  return 84 + weekdayIndex(localDateDaysAgo(0)) + 1
+function calendarWindowDays(weeks) {
+  return (weeks - 1) * 7 + weekdayIndex(localDateDaysAgo(0)) + 1
 }
 
 async function calendarSnapshot(page) {
@@ -530,11 +530,13 @@ async function calendarSnapshot(page) {
   })
 }
 
-async function assertCalendarLayout(page, expectedGap = 4) {
-  const days = calendarWindowDays()
+async function assertCalendarLayout(page) {
+  const expectedGap = 3
+  const weeks = await calendarWeekCount(page)
+  const days = calendarWindowDays(weeks)
   const snapshot = await calendarSnapshot(page)
   assert.ok(snapshot !== null, "热力图容器应存在")
-  assert.equal(snapshot.cells.length, days, "热力图应覆盖最近 13 个自然周至今的日期")
+  assert.equal(snapshot.cells.length, days, "热力图应从最早可见周的周一显示到今天")
   assert.ok(snapshot.rowGap > 0, "热力图纵向间距应大于 0")
   assert.ok(
     Math.abs(snapshot.rowGap - snapshot.columnGap) <= 0.01,
@@ -550,7 +552,7 @@ async function assertCalendarLayout(page, expectedGap = 4) {
       cell.width > 0 && Math.abs(cell.width - cell.height) <= 0.75,
       `日期块应为正方形：${cell.date} ${cell.width}×${cell.height}`,
     )
-    assert.ok(cell.width <= 25, `日期块不应过大：${cell.date} ${cell.width}px`)
+    assert.ok(Math.abs(cell.width - 13) <= 0.5, `日期块应约 13px：${cell.date} ${cell.width}px`)
   }
   const widths = snapshot.cells.map((cell) => cell.width)
   assert.ok(
@@ -566,7 +568,7 @@ async function assertCalendarLayout(page, expectedGap = 4) {
   )
   assert.ok(snapshot.className.includes("--columns"), "应使用自然周竖列布局")
   assert.ok(!snapshot.className.includes("--rows"), "不应保留按周行布局")
-  assert.equal(xs.size, 13, "最近 3 个月应占 13 个自然周列")
+  assert.equal(xs.size, weeks, "周列应按可用宽度显示")
   assert.equal(ys.size, 7, "热力图每列应竖排 7 个日期块")
   assert.deepEqual(snapshot.weekdays, ["一", "三", "五", "日"])
   assert.ok(snapshot.months.length >= 3, `应显示至少 3 个月份标识：${snapshot.months.join("/")}`)
@@ -579,10 +581,9 @@ async function assertCalendarLayout(page, expectedGap = 4) {
   )
   assert.equal(
     snapshot.placeholders.length,
-    13 * 7 - days,
+    weeks * 7 - days,
     "末尾不完整周应使用不可见占位补齐 7 行",
   )
-  assert.ok(snapshot.placeholders.length > 0, "首尾不完整周应包含不可见占位")
   for (const placeholder of snapshot.placeholders) {
     assert.equal(placeholder.visibility, "hidden", "自然周占位必须不可见")
     assert.ok(
@@ -733,8 +734,8 @@ async function main() {
     )
     assert.equal(
       await desktop.page.locator(".iread-home-streak__day").count(),
-      calendarWindowDays(),
-      "最近 3 个月应每日一格",
+      calendarWindowDays(await calendarWeekCount(desktop.page)),
+      "可见窗口应每日一格",
     )
     assert.equal(
       await desktop.page
@@ -939,7 +940,11 @@ async function main() {
     }
 
     logStep("手机 390：纵向紧凑 + 最近添加横向一行")
+    const chosen = desktop.page.locator(`[data-home-streak-day="${localDateDaysAgo(2)}"]`)
+    await chosen.click()
     await desktop.page.setViewportSize({ width: 390, height: 844 })
+    await assertCalendarLayout(desktop.page)
+    assert.equal(await chosen.getAttribute("aria-pressed"), "true", "缩放后保留可见的选中日期")
     await desktop.page.waitForTimeout(150)
     assert.equal(await continueCard.locator(".iread-home__continue-content").count(), 0, "最近阅读卡不再显示底部按钮")
     assert.ok(await continueCard.isVisible(), "手机仍可点击最近阅读容器")
@@ -1288,7 +1293,7 @@ async function main() {
         .locator('.iread-home-streak__day[data-active="true"]')
         .count(),
       0,
-      "无记录时三个月内均不应标记为有阅读",
+      "无记录时可见窗口内均不应标记为有阅读",
     )
     assert.equal(
       await zeroPage.page.locator('[data-home-streak-day][data-active="unknown"]').count(),
@@ -1297,7 +1302,7 @@ async function main() {
     )
     assert.equal(
       await zeroPage.page.locator('[data-home-streak-day][data-level="0"]').count(),
-      calendarWindowDays(),
+      calendarWindowDays(await calendarWeekCount(zeroPage.page)),
       "无阅读时所有日期色阶为 0",
     )
     assert.equal(

@@ -2748,10 +2748,8 @@ html:has([data-bottom-navigation]) {
   height: 1.5rem;
 }
 
-/* 连续阅读热力图：所有设备按自然周竖列显示最近 3 个月，整图在卡片内居中。 */
+/* 连续阅读热力图：按卡片可用宽度显示最近若干自然周，整图在卡片内居中。 */
 .iread-home-streak {
-  --iread-streak-gap: .25rem;
-  --iread-streak-weekday-width: 1.125rem;
   --iread-streak-label-size: .625rem;
   min-width: 0;
   color: var(--muted-foreground);
@@ -2763,13 +2761,13 @@ html:has([data-bottom-navigation]) {
 }
 
 .iread-home-streak__calendar--columns {
-  width: min(100%, 22.5rem);
+  width: max-content;
   margin-inline: auto;
   grid-auto-flow: column;
   grid-template-rows: 1rem repeat(7, auto);
-  grid-template-columns: var(--iread-streak-weekday-width) repeat(13, minmax(0, 1fr));
-  column-gap: var(--iread-streak-gap);
-  row-gap: var(--iread-streak-gap);
+  grid-template-columns: 16px;
+  grid-auto-columns: 13px;
+  gap: 3px;
 }
 
 .iread-home-streak__month,
@@ -2802,8 +2800,6 @@ html:has([data-bottom-navigation]) {
 
 @media (width < 768px) {
   .iread-home-streak {
-    --iread-streak-gap: .1875rem;
-    --iread-streak-weekday-width: 1rem;
     --iread-streak-label-size: .5625rem;
   }
 }
@@ -2863,7 +2859,7 @@ html:has([data-bottom-navigation]) {
 }
 
 .iread-home-streak__day:is(:hover, [aria-pressed="true"]) {
-  box-shadow: inset 0 0 0 1px var(--iread-active-text, var(--foreground));
+  box-shadow: 0 0 0 1px var(--iread-active-text, var(--foreground));
 }
 
 .iread-home-streak__day:focus-visible {

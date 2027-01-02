@@ -10,6 +10,7 @@ import { ContentPrivacy } from "@/features/settings/content-privacy"
 import { BookOfflinePanel } from "@/features/offline/book-offline-panel"
 import { formatReadingDuration } from "@/features/reading/types"
 
+import { useRemainingTime } from "../use-remaining-time"
 import { fetchRelatedBooks } from "../api"
 import { useLoginOnAuthError } from "../hooks"
 import { libraryQueryKeys } from "../query-keys"
@@ -54,6 +55,7 @@ export function BookFilePanel({ book }: { book: BookDetail }) {
 }
 
 export function BookActivity({ book }: { book: BookDetail }) {
+  const estimate = useRemainingTime(book)
   const progress = book.progress?.progressPercent
   const total = book.readingActivity?.totalSeconds ?? 0
   return (
@@ -67,8 +69,8 @@ export function BookActivity({ book }: { book: BookDetail }) {
       )}
       <div className="iread-book__reading-estimate">
         <p>{total > 0 ? <>累计阅读 <strong>{formatDuration(total)}</strong></> : "暂无累计时长"}</p>
-        {total >= 60 && progress !== undefined && progress > 0 && progress < 100 && !book.finished &&
-          <p>按当前阅读速度，预计还需 <strong>{formatDuration(Math.ceil(total * (100 - progress) / progress))}</strong></p>}
+        {estimate &&
+          <p>按当前阅读速度，预计还需 <strong>{estimate}</strong></p>}
       </div>
     </section>
   )

@@ -40,8 +40,10 @@ export function labelSemantics(doc: Document) {
   for (const el of doc.querySelectorAll("[data-iread-callout], [data-iread-note], [data-iread-code-copy], [data-iread-language], [data-iread-snippet], [data-iread-figure]")) {
     for (const key of ["callout", "note", "code-copy", "language", "snippet", "figure"]) el.removeAttribute("data-iread-" + key)
   }
-  for (const image of doc.querySelectorAll("p > img:only-child, div > img:only-child")) {
-    image.toggleAttribute("data-iread-figure", !image.parentElement?.textContent?.trim())
+  for (const image of doc.querySelectorAll("img:only-child")) {
+    const parent = image.parentElement
+    const box = parent?.matches("a:only-child") ? parent.parentElement : parent
+    if (box?.matches("p, div, figure") && !box.textContent?.trim()) image.setAttribute("data-iread-figure", "")
   }
   for (const node of doc.querySelectorAll("aside, section, div, blockquote, p, li")) {
     if (node.closest("svg, math, pre")) continue

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { chromium, webkit } from "playwright"
 import { AuthedApi, ensureAdmin } from "./auth-helpers.mjs"
+import { calendarWeekCount } from "./reading-calendar-layout.mjs"
 import { zipReaderFixture } from "./reader-improvements-fixtures.mjs"
 
 const base = new URL(process.env.IREAD_LAYOUT_URL ?? "http://127.0.0.1")
@@ -12,8 +13,7 @@ const options = { baseURL: base.origin, locale: "zh-CN", timezoneId: "Asia/Shang
 const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
 const day = offset => new Date(Date.parse(today) - offset * 86400000).toISOString().slice(0, 10)
 const weekdayIndex = date => (new Date(date + "T00:00:00Z").getUTCDay() + 6) % 7
-// 最近 13 个自然周（从周一起）到今天：84 天 + 今天在自然周中的序号 + 1。
-const calendarWindowDays = endDate => 84 + weekdayIndex(endDate) + 1
+const calendarWindowDays = (endDate, weeks) => (weeks - 1) * 7 + weekdayIndex(endDate) + 1
 const readingSessions = [365, 364, 210, 190, 92, 91, 90, 89, 24, 19, 14, 11, 10, 7, 6, 4, 2, 1, 0]
   .map((offset, index) => ({
     offset,
@@ -140,7 +140,8 @@ async function calendar(page, api, name) {
   assert.equal(await page.locator(".iread-home-streak__summary, .iread-home-streak__status").count(), 0)
   assert.equal(await page.getByText("最长 4 天", { exact: true }).count(), 0)
   const cells = page.locator("[data-home-streak-day]")
-  const windowDays = calendarWindowDays(today)
+  const weeks = await calendarWeekCount(page)
+  const windowDays = calendarWindowDays(today, weeks)
   await cells.last().waitFor()
   assert.equal(await cells.count(), windowDays)
   assert.equal(await page.locator(".iread-home-streak__month-range").count(), 0)
@@ -192,13 +193,13 @@ async function calendar(page, api, name) {
   for (const cell of layout) {
     assert.ok(cell.width > 0 && Math.abs(cell.width - cell.height) <= 0.75,
       `日期块应为正方形：${cell.date} ${cell.width}×${cell.height}`)
-    assert.ok(cell.width <= 25, `日期块不应过大：${cell.date} ${cell.width}×${cell.height}`)
+    assert.ok(Math.abs(cell.width - 13) <= .5, `日期块应约 13px：${cell.date} ${cell.width}×${cell.height}`)
   }
   const xs = new Set(layout.map(row => Math.round(row.left)))
   const ys = new Set(layout.map(row => Math.round(row.top)))
-  assert.equal(xs.size, 13, "最近 3 个月应占 13 个自然周列")
+  assert.equal(xs.size, weeks, "周列应按可用宽度显示")
   assert.equal(ys.size, 7, "每列应竖排 7 个日期块")
-  const expectedGap = page.viewportSize().width < 768 ? 3 : 4
+  const expectedGap = 3
   assert.ok(Math.abs(gridInfo.columnGap - expectedGap) <= .5 && Math.abs(gridInfo.rowGap - expectedGap) <= .5,
     `热力图横纵间距应约 ${expectedGap}px：${gridInfo.columnGap}/${gridInfo.rowGap}`)
   const placeholders = await page.locator(".iread-home-streak__placeholder").evaluateAll(nodes => nodes.map(node => {
@@ -209,7 +210,7 @@ async function calendar(page, api, name) {
       visibility: getComputedStyle(node).visibility,
     }
   }))
-  assert.equal(placeholders.length, 13 * 7 - windowDays, "末尾不完整周应补齐不可见占位")
+  assert.equal(placeholders.length, weeks * 7 - windowDays, "末尾不完整周应补齐不可见占位")
   for (const placeholder of placeholders) {
     assert.equal(placeholder.visibility, "hidden")
     assert.ok(Math.abs(placeholder.width - placeholder.height) <= 0.75)
@@ -274,7 +275,7 @@ async function calendar(page, api, name) {
   await page.waitForFunction(date => document.activeElement?.dataset.homeStreakDay === date, day(windowDays - 1))
   await page.keyboard.press("End")
   await page.waitForFunction(date => document.activeElement?.dataset.homeStreakDay === date, today)
-  console.log("PASS", name, "3 个月自然周竖列日历、正方形、居中、色阶、键盘与无障碍")
+  console.log("PASS", name, "自适应自然周竖列日历、正方形、居中、色阶、键盘与无障碍")
 }
 
 async function view(page, api, mode, columns, ratio) {
@@ -357,6 +358,7 @@ async function run() {
     }
     if (touch) {
       await page.setViewportSize({ width: height, height: width })
+      await calendarWeekCount(page)
       await page.locator('[data-home-streak-day]').last().scrollIntoViewIfNeeded()
       assert.ok(await page.locator(".iread-home-streak__calendar").evaluate(el => el.scrollWidth <= el.clientWidth + 1))
     }
@@ -623,7 +625,7 @@ async function yearBoundary(page) {
     })
     await page.goto("/")
     const daysShown = page.locator("[data-home-streak-day]")
-    const days = calendarWindowDays(end)
+    const days = calendarWindowDays(end, await calendarWeekCount(page))
     await daysShown.last().waitFor()
     assert.equal(await daysShown.count(), days)
     const months = await page.locator(".iread-home-streak__month").evaluateAll(nodes =>

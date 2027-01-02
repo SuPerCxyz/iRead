@@ -451,7 +451,7 @@ export function buildReaderCss(settings: EpubReaderSettings): string {
 /** 生成章节自包含文档的最小结构样式，避免首帧无样式。 */
 export function buildBaselineCss(): string {
   return [
-    "@layer iread-reader;",
+    "@layer iread-reader { img[data-iread-figure], figure > img { max-width: 100% !important; height: auto !important; } }",
     "html { -webkit-text-size-adjust: 100%; }",
     "body { margin: 0; }",
     "img, image, svg { max-width: 100%; height: auto; }",

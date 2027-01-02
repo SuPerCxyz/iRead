@@ -26,10 +26,11 @@ try {
     assert.equal(result.status, 200)
   }
   await save(2)
+  assert.equal((await api.put(path + "/reading-coverage", { fileVersion, total: 3, ranges: [[1, 2]] })).status, 200)
   const now = Date.now()
   const session = await api.post("/api/v1/reading/sessions", {
     bookId: id, profile: "web", startedAt: new Date(now - 120_000).toISOString(), endedAt: new Date(now).toISOString(),
-    durationSeconds: 120, pagesDelta: 1,
+    durationSeconds: 120, pagesDelta: 2, runId: randomUUID(), startPage: 1, endPage: 3,
   })
   assert.ok(session.status < 300, session.payload.error?.message)
   page = await context.newPage()
@@ -37,7 +38,7 @@ try {
   const click = name => page.getByRole("button", { name, exact: true }).click()
   await page.goto("/books/" + id)
   await page.waitForFunction(() => !!navigator.serviceWorker.controller)
-  await page.getByText("按当前阅读速度，预计还需 2 分钟").waitFor()
+  await page.getByText("按当前阅读速度，预计还需 1 分钟").waitFor()
   assert.equal((await api.put(path + "/completion", { manualFinished: true })).status, 200)
   await page.reload()
   await click("下载到本机")

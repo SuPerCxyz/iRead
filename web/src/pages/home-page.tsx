@@ -7,7 +7,8 @@ import { PageEmpty } from "@/components/app/page-empty"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
-import { fetchBookDetail, fetchBookListPage } from "@/features/library/api"
+import { useRemainingTime } from "@/features/library/use-remaining-time"
+import { fetchBookListPage } from "@/features/library/api"
 import { BookCard } from "@/features/library/components/book-card"
 import { BookCover } from "@/features/library/components/book-cover"
 import { BookGridSkeleton } from "@/features/library/components/book-grid-skeleton"
@@ -35,7 +36,6 @@ import {
   useHomeYearReadingStats,
 } from "@/features/reading/home-stats"
 import {
-  formatReadingDuration,
   readingDateInTimeZone,
   readingYearInTimeZone,
 } from "@/features/reading/types"
@@ -65,16 +65,7 @@ function ContinueReading({ book, lastClosedAt, primary }: RecentReadingBook & { 
   const readAction = progress === null ? "开始阅读" : "继续阅读"
   const readPath = `/read/${encodeURIComponent(book.bookId)}`
   const source = { from: "/", scrollY: 0 }
-  const percent = progress?.progressPercent ?? 0
-  const estimate = primary && !book.finished && percent > 0 && percent < 100
-  const detail = useQuery({
-    queryKey: libraryQueryKeys.book(book.bookId),
-    queryFn: ({ signal }) => fetchBookDetail(book.bookId, signal),
-    enabled: estimate,
-    staleTime: 30_000,
-    retry: false,
-  })
-  const total = detail.data?.readingActivity?.totalSeconds ?? 0
+  const estimate = useRemainingTime(book, primary)
 
   return (
     <Link className="iread-home__continue" to={readPath} state={source}
@@ -91,8 +82,8 @@ function ContinueReading({ book, lastClosedAt, primary }: RecentReadingBook & { 
             <span>{formatProgressPercent(progress.progressPercent)}</span>
           </div>
         ) : <p className="iread-home__continue-unrecorded">未保存进度</p>}
-        {estimate && total >= 60 && <span className="iread-home__estimate">
-          预计还需 {formatReadingDuration(Math.ceil(total * (100 - percent) / percent))}
+        {estimate && <span className="iread-home__estimate">
+          预计还需 {estimate}
         </span>}
         <dl className="iread-home__continue-closed">
           <dt>最后关闭</dt>

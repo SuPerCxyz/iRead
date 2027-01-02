@@ -10,7 +10,7 @@ function monthLabels(markup: string): string[] {
 }
 
 describe("ReadingCalendar", () => {
-  it("renders the latest 13 natural weeks as columns", () => {
+  it("renders natural weeks through today before measuring the container", () => {
     const markup = renderToStaticMarkup(
       <ReadingCalendar today="2026-12-31" />,
     )
@@ -20,7 +20,7 @@ describe("ReadingCalendar", () => {
     expect(markup).toContain("iread-home-streak__calendar--columns")
     expect(markup).not.toContain("iread-home-streak__month-range")
     expect(markup).not.toContain("iread-home-streak__rows")
-    expect(markup).toContain('aria-label="最近 3 个月阅读情况"')
+    expect(markup).toContain('aria-label="最近 13 周阅读情况"')
     expect(markup.match(/data-home-streak-day=/g) ?? []).toHaveLength(88)
     expect(markup).toContain('data-home-streak-day="2026-10-05"')
     expect(markup).toContain('data-home-streak-day="2026-12-31"')
@@ -43,6 +43,12 @@ describe("ReadingCalendar", () => {
     expect(monthLabels(renderToStaticMarkup(
       <ReadingCalendar today="2025-01-02" />,
     ))).toEqual(["10月", "11月", "12月", "1月"])
+  })
+
+  it("omits a partial first month when the next month starts one column later", () => {
+    expect(monthLabels(renderToStaticMarkup(
+      <ReadingCalendar today="2026-12-14" />,
+    ))).toEqual(["10月", "11月", "12月"])
   })
 
   it("keeps the last month label inside the grid", () => {

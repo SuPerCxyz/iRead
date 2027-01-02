@@ -33,6 +33,7 @@ function epubSample() {
           margin: 40px !important; text-align: right !important; text-indent: 80px !important; }
       #wrap span { margin:0 !important; }
       body { padding: 17px !important; }
+      #wide { width: 1152px; height: 289px; }
       #picture { margin: 7px; text-align:center; }
       </style></head><body><div id="wrap"><div id="nested">
       <p class="prose" id="first">段落甲</p>
@@ -40,7 +41,9 @@ function epubSample() {
       <div class="prose" id="third"><span>段落丙</span></div>
       <p class="prose" id="mixed">随文小图${image}<a id="jump" href="#p35">跳转</a></p></div>
       <p id="picture">${image}</p><figure><figcaption><div id="caption">图注</div></figcaption></figure>
-      ${long}</div></body></html>`],
+      ${long}
+      <div><a><img id="wide" alt="独立插图" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAIAAAB2XpiaAAAAC0lEQVR4nGNgQAIAAA0AATBGj/4AAAAASUVORK5CYII=" /></a></div>
+      </div></body></html>`],
   ])
 }
 
@@ -306,6 +309,18 @@ try {
       const vertical = page.getByRole("slider", { name: "上下页边距", exact: true })
       const hint = page.getByText(/当前正文宽度受上限限制/)
       await ready.waitFor()
+      if (!fixture && width < 768) {
+        const picture = await page.evaluate(async () => {
+          const { doc } = document.querySelector("foliate-view").renderer.getContents()[0]
+          const image = doc.getElementById("wide")
+          await image.decode()
+          const rect = image.getBoundingClientRect()
+          return { width: rect.width, height: rect.height, inline: doc.querySelector("#mixed img").width }
+        })
+        assert.ok(picture.width > 0 && picture.width <= width)
+        assert.ok(Math.abs(picture.height - picture.width / 4) < 1, "缩窄时不能保留出版方的固定高度")
+        assert.equal(picture.inline, 8)
+      }
       if (!fixture && width === 1440) await checkLink(page)
       if (width < 768 && !(await panel.isVisible())) {
         await page.touchscreen.tap(width / 2, 450)
