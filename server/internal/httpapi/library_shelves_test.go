@@ -182,9 +182,14 @@ func TestReadingSessionEndpointValidationAndStats(t *testing.T) {
 
 func TestReadingGoalEndpointAndYearGoalWidget(t *testing.T) {
 	env := newLibraryHTTPEnv(t, readableTestValidator(), allowAllMiddleware, allowAllMiddleware)
+	location, err := time.LoadLocation(defaultReadingTimezone)
+	if err != nil {
+		t.Fatal(err)
+	}
 	env.clock.mu.Lock()
-	env.clock.now = time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC)
+	env.clock.now = time.Now()
 	env.clock.mu.Unlock()
+	year := env.clock.Now().In(location).Year()
 
 	recorder := env.request(http.MethodGet, "/api/v1/reading/goals", nil, "")
 	if recorder.Code != http.StatusOK {
@@ -194,15 +199,19 @@ func TestReadingGoalEndpointAndYearGoalWidget(t *testing.T) {
 		t.Fatalf("未设置目标 data = %v，期望 null", data)
 	}
 
-	recorder = env.request(http.MethodPut, "/api/v1/reading/goals",
-		[]byte(`{"year":2026,"targetBooks":10}`), "application/json")
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("PUT goals status = %d，body=%s", recorder.Code, recorder.Body.String())
+	setGoal := func(year int) {
+		t.Helper()
+		recorder := env.request(http.MethodPut, "/api/v1/reading/goals",
+			[]byte(fmt.Sprintf(`{"year":%d,"targetBooks":10}`, year)), "application/json")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("PUT goals status = %d，body=%s", recorder.Code, recorder.Body.String())
+		}
+		goal := decodeLibraryData[readingGoalDTO](t, recorder)
+		if goal.Year != year || goal.TargetBooks != 10 || goal.UpdatedAt == "" {
+			t.Fatalf("goal = %+v", goal)
+		}
 	}
-	goal := decodeLibraryData[readingGoalDTO](t, recorder)
-	if goal.Year != 2026 || goal.TargetBooks != 10 || goal.UpdatedAt == "" {
-		t.Fatalf("goal = %+v", goal)
-	}
+	setGoal(year)
 	// 统计的 yearGoal 使用已完成书籍数与目标数；没有进度时为 0%。
 	stats := decodeLibraryData[readingStatsResponse](t, env.request(http.MethodGet, "/api/v1/reading/stats?range=year", nil, ""))
 	if stats.YearGoal == nil || stats.YearGoal.Target != 10 || stats.YearGoal.Finished != 0 || stats.YearGoal.Percent != 0 {
@@ -210,7 +219,14 @@ func TestReadingGoalEndpointAndYearGoalWidget(t *testing.T) {
 	}
 	// 完成一本书且进度时间落在当年：percent 四舍五入为 10。
 	stored := env.upload("finished.epub", []byte("finished-bytes"))
-	env.putBookProgress(*stored.BookID, 0, 100, "epub-cfi", `{"spineIndex":1}`)
+	progress := env.putBookProgress(*stored.BookID, 0, 100, "epub-cfi", `{"spineIndex":1}`)
+	// Store 以真实时间写入完成事件。即使设置目标后恰好跨年，也按实际完成年度查询。
+	env.clock.mu.Lock()
+	env.clock.now = progress.UpdatedAt
+	env.clock.mu.Unlock()
+	if finishedYear := progress.UpdatedAt.In(location).Year(); finishedYear != year {
+		setGoal(finishedYear)
+	}
 	stats = decodeLibraryData[readingStatsResponse](t, env.request(http.MethodGet, "/api/v1/reading/stats?range=year", nil, ""))
 	if stats.YearGoal == nil || stats.YearGoal.Finished != 1 || stats.YearGoal.Percent != 10 {
 		t.Fatalf("完成后 yearGoal = %+v", stats.YearGoal)
@@ -219,10 +235,10 @@ func TestReadingGoalEndpointAndYearGoalWidget(t *testing.T) {
 		t.Fatalf("finishedBooks = %d，期望 1", stats.FinishedBooks)
 	}
 	for _, body := range []string{
-		`{"year":2026,"targetBooks":-1}`,
+		fmt.Sprintf(`{"year":%d,"targetBooks":-1}`, year),
 		`{"year":1969,"targetBooks":10}`,
 		`{"targetBooks":10}`,
-		`{"year":2026}`,
+		fmt.Sprintf(`{"year":%d}`, year),
 	} {
 		if recorder := env.request(http.MethodPut, "/api/v1/reading/goals", []byte(body), "application/json"); recorder.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("body %s status = %d，期望 422", body, recorder.Code)
