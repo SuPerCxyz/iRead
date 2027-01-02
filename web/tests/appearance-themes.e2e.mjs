@@ -75,6 +75,7 @@ async function inspect(page, id, tone) {
 
 async function verifyReading(page, api) {
   const base = new URL(baseURL)
+  const txt = await uploadFixture(base, api, "txt", Buffer.from("文档预览\n\n纸页"))
   const epub = await uploadFixture(base, api, "epub", buildReaderEpub())
   const pdf = await uploadFixture(base, api, "pdf", pdfFixture())
   await page.goto("/library")
@@ -106,6 +107,16 @@ async function verifyReading(page, api) {
   await page.locator('[data-settings-status="saved"]').waitFor()
   await page.goto("/read/" + epub)
   await waitForColor("rgb(245, 241, 232)")
+  await page.emulateMedia({ colorScheme: "dark" })
+  await page.waitForFunction(() => document.documentElement.classList.contains("dark"))
+  const background = async selector => {
+    await page.locator(selector).waitFor()
+    assert.equal(await page.evaluate(() => getComputedStyle(document.body, "::before").backgroundImage), "none")
+    assert.notEqual(await page.locator(selector).evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)")
+  }
+  await background(".iread-reader-shell")
+  await page.goto("/books/" + txt + "/preview")
+  await background(".iread-document-preview")
   await page.goto("/read/" + pdf)
   await page.locator('[data-pdf-page="1"][data-canvas-ready] canvas').waitFor()
   assert.equal(await page.locator('[data-pdf-page="1"] canvas').first().evaluate(el => getComputedStyle(el).filter), "none")
@@ -133,6 +144,7 @@ try {
   await page.goto("/settings")
   await page.locator(".iread-theme-previews").waitFor()
   const minimums = Array(8).fill(Infinity)
+  const washes = new Set()
   for (const accent of ["默认", "蓝色", "绿色", "自定义颜色"]) {
     if (accent !== "默认") {
       await page.locator("#accent").click()
@@ -148,7 +160,8 @@ try {
         if (mode === "light") assert.equal(result.background, expected)
         assert.equal(result.themeColor, true)
         assert.equal(result.wash, result.previewWash)
-        assert.equal(result.wash.match(/radial-gradient/g)?.length ?? 0, id === "pearl" && mode === "light" ? 5 : 0)
+        assert.equal(result.wash.match(/radial-gradient/g)?.length, 5)
+        washes.add(result.wash)
         assert.deepEqual(result.preview, result.surface, id + mode + accent)
         for (const [index, value] of result.ratios.entries()) {
           assert.ok(value >= 4.5, [id, mode, accent, index, value].join(" "))
@@ -157,6 +170,7 @@ try {
       }
     }
   }
+  assert.equal(washes.size, 18)
   console.log("9 × 2 × 4 对比度最低值", minimums.map(v => v.toFixed(2)).join(", "))
   await page.locator('[data-settings-status="saved"]').waitFor()
   const selected = await get()

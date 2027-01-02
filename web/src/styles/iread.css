@@ -308,7 +308,7 @@ html:not(.dark)[data-palette="pearl"],
   --iread-theme-page: #fcfcfd;
   --iread-theme-panel: #ffffff;
   --iread-theme-sidebar: #f1f3f6;
-  --iread-pearl-wash:
+  --iread-theme-wash:
     radial-gradient(ellipse 72% 76% at 3% 2%, rgb(97 175 253 / 12%), transparent 100%),
     radial-gradient(ellipse 74% 70% at 97% 0%, rgb(166 129 245 / 11%), transparent 100%),
     radial-gradient(ellipse 74% 75% at 2% 100%, rgb(243 185 85 / 12%), transparent 100%),
@@ -321,6 +321,11 @@ html:not(.dark)[data-palette="pearl"],
 
 html.dark[data-palette="pearl"],
 [data-theme-preview="pearl"][data-tone="dark"] {
+  --iread-wash-1: #45619224;
+  --iread-wash-2: #69538c20;
+  --iread-wash-3: #72523820;
+  --iread-wash-4: #7139521b;
+  --iread-wash-5: #36655f14;
   --iread-theme-page: #1b1d21;
   --iread-theme-panel: #25282e;
   --iread-theme-sidebar: #16181c;
@@ -331,6 +336,11 @@ html.dark[data-palette="pearl"],
 
 html:not(.dark)[data-palette="mist"],
 [data-theme-preview="mist"][data-tone="light"] {
+  --iread-wash-1: #739db824;
+  --iread-wash-2: #a59dd120;
+  --iread-wash-3: #d3b69220;
+  --iread-wash-4: #78afaa1b;
+  --iread-wash-5: #b2c9ed14;
   --iread-theme-page: #f5f6f8;
   --iread-theme-panel: #fdfdfe;
   --iread-theme-sidebar: #ebedf1;
@@ -341,6 +351,11 @@ html:not(.dark)[data-palette="mist"],
 
 html.dark[data-palette="mist"],
 [data-theme-preview="mist"][data-tone="dark"] {
+  --iread-wash-1: #38668324;
+  --iread-wash-2: #574b7e20;
+  --iread-wash-3: #61524320;
+  --iread-wash-4: #35605f1b;
+  --iread-wash-5: #36487014;
   --iread-theme-page: #191c21;
   --iread-theme-panel: #22262d;
   --iread-theme-sidebar: #14161b;
@@ -351,6 +366,11 @@ html.dark[data-palette="mist"],
 
 html:not(.dark)[data-palette="rice"],
 [data-theme-preview="rice"][data-tone="light"] {
+  --iread-wash-1: #e4b15a24;
+  --iread-wash-2: #e68c6820;
+  --iread-wash-3: #a7bb7520;
+  --iread-wash-4: #d6a6ab1b;
+  --iread-wash-5: #ffeac314;
   --iread-theme-page: #f6f3ec;
   --iread-theme-panel: #fffdf8;
   --iread-theme-sidebar: #eee9df;
@@ -361,6 +381,11 @@ html:not(.dark)[data-palette="rice"],
 
 html.dark[data-palette="rice"],
 [data-theme-preview="rice"][data-tone="dark"] {
+  --iread-wash-1: #96612424;
+  --iread-wash-2: #84433320;
+  --iread-wash-3: #485b3020;
+  --iread-wash-4: #7247511b;
+  --iread-wash-5: #885e3014;
   --iread-theme-page: #201d19;
   --iread-theme-panel: #2c2823;
   --iread-theme-sidebar: #191714;
@@ -371,6 +396,11 @@ html.dark[data-palette="rice"],
 
 html:not(.dark)[data-palette="sage"],
 [data-theme-preview="sage"][data-tone="light"] {
+  --iread-wash-1: #61ad8724;
+  --iread-wash-2: #bcc76c20;
+  --iread-wash-3: #6da6ad20;
+  --iread-wash-4: #d4b7771b;
+  --iread-wash-5: #b6d69714;
   --iread-theme-page: #eff4f0;
   --iread-theme-panel: #fafcf9;
   --iread-theme-sidebar: #e4ede6;
@@ -381,6 +411,11 @@ html:not(.dark)[data-palette="sage"],
 
 html.dark[data-palette="sage"],
 [data-theme-preview="sage"][data-tone="dark"] {
+  --iread-wash-1: #22674424;
+  --iread-wash-2: #58652620;
+  --iread-wash-3: #2d5b6820;
+  --iread-wash-4: #7357301b;
+  --iread-wash-5: #36582514;
   --iread-theme-page: #171f1c;
   --iread-theme-panel: #222d28;
   --iread-theme-sidebar: #111915;
@@ -391,6 +426,11 @@ html.dark[data-palette="sage"],
 
 html:not(.dark)[data-palette="ink"],
 [data-theme-preview="ink"][data-tone="light"] {
+  --iread-wash-1: #558bda24;
+  --iread-wash-2: #8e78ce20;
+  --iread-wash-3: #43b9bb20;
+  --iread-wash-4: #77a4d81b;
+  --iread-wash-5: #c3dcef14;
   --iread-theme-page: #eff4f9;
   --iread-theme-panel: #fbfdff;
   --iread-theme-sidebar: #e3ebf3;
@@ -401,6 +441,11 @@ html:not(.dark)[data-palette="ink"],
 
 html.dark[data-palette="ink"],
 [data-theme-preview="ink"][data-tone="dark"] {
+  --iread-wash-1: #275bad24;
+  --iread-wash-2: #593f8620;
+  --iread-wash-3: #1b747420;
+  --iread-wash-4: #355a8c1b;
+  --iread-wash-5: #29426214;
   --iread-theme-page: #171e2a;
   --iread-theme-panel: #212c3b;
   --iread-theme-sidebar: #121823;
@@ -411,6 +456,11 @@ html.dark[data-palette="ink"],
 
 html:not(.dark)[data-palette="wisteria"],
 [data-theme-preview="wisteria"][data-tone="light"] {
+  --iread-wash-1: #9e75d824;
+  --iread-wash-2: #dc89c220;
+  --iread-wash-3: #7796d520;
+  --iread-wash-4: #ae99cd1b;
+  --iread-wash-5: #d7c7ff14;
   --iread-theme-page: #f4f2f8;
   --iread-theme-panel: #fdfcff;
   --iread-theme-sidebar: #ece8f4;
@@ -421,6 +471,11 @@ html:not(.dark)[data-palette="wisteria"],
 
 html.dark[data-palette="wisteria"],
 [data-theme-preview="wisteria"][data-tone="dark"] {
+  --iread-wash-1: #5e369124;
+  --iread-wash-2: #813e6620;
+  --iread-wash-3: #364f9120;
+  --iread-wash-4: #5945751b;
+  --iread-wash-5: #684b8314;
   --iread-theme-page: #1e1b26;
   --iread-theme-panel: #2a2634;
   --iread-theme-sidebar: #17151f;
@@ -431,6 +486,11 @@ html.dark[data-palette="wisteria"],
 
 html:not(.dark)[data-palette="rose"],
 [data-theme-preview="rose"][data-tone="light"] {
+  --iread-wash-1: #e5849c24;
+  --iread-wash-2: #e9ad7020;
+  --iread-wash-3: #be85b920;
+  --iread-wash-4: #e69d941b;
+  --iread-wash-5: #f4c3d314;
   --iread-theme-page: #f8f1f2;
   --iread-theme-panel: #fffbfc;
   --iread-theme-sidebar: #f2e6e9;
@@ -441,6 +501,11 @@ html:not(.dark)[data-palette="rose"],
 
 html.dark[data-palette="rose"],
 [data-theme-preview="rose"][data-tone="dark"] {
+  --iread-wash-1: #922d4924;
+  --iread-wash-2: #91532920;
+  --iread-wash-3: #733e6820;
+  --iread-wash-4: #853b391b;
+  --iread-wash-5: #74405214;
   --iread-theme-page: #231b20;
   --iread-theme-panel: #31262c;
   --iread-theme-sidebar: #1c1519;
@@ -451,6 +516,11 @@ html.dark[data-palette="rose"],
 
 html:not(.dark)[data-palette="oat"],
 [data-theme-preview="oat"][data-tone="light"] {
+  --iread-wash-1: #c48d5924;
+  --iread-wash-2: #c0aa8320;
+  --iread-wash-3: #de976820;
+  --iread-wash-4: #a4aa741b;
+  --iread-wash-5: #e7c09314;
   --iread-theme-page: #f5f1ec;
   --iread-theme-panel: #fdfbf9;
   --iread-theme-sidebar: #ece5dc;
@@ -461,6 +531,11 @@ html:not(.dark)[data-palette="oat"],
 
 html.dark[data-palette="oat"],
 [data-theme-preview="oat"][data-tone="dark"] {
+  --iread-wash-1: #7b482524;
+  --iread-wash-2: #65513420;
+  --iread-wash-3: #86482920;
+  --iread-wash-4: #5359311b;
+  --iread-wash-5: #7a552d14;
   --iread-theme-page: #221e1b;
   --iread-theme-panel: #2f2924;
   --iread-theme-sidebar: #1a1715;
@@ -471,6 +546,11 @@ html.dark[data-palette="oat"],
 
 html:not(.dark)[data-palette="celadon"],
 [data-theme-preview="celadon"][data-tone="light"] {
+  --iread-wash-1: #49b2a724;
+  --iread-wash-2: #75a9d120;
+  --iread-wash-3: #83bc8320;
+  --iread-wash-4: #62b5c81b;
+  --iread-wash-5: #b0f0d314;
   --iread-theme-page: #edf5f5;
   --iread-theme-panel: #f9fdfd;
   --iread-theme-sidebar: #dfeded;
@@ -481,12 +561,28 @@ html:not(.dark)[data-palette="celadon"],
 
 html.dark[data-palette="celadon"],
 [data-theme-preview="celadon"][data-tone="dark"] {
+  --iread-wash-1: #17685e24;
+  --iread-wash-2: #325b8320;
+  --iread-wash-3: #32633820;
+  --iread-wash-4: #2164791b;
+  --iread-wash-5: #356a5914;
   --iread-theme-page: #152021;
   --iread-theme-panel: #202d2e;
   --iread-theme-sidebar: #11191a;
   --iread-theme-text: #e0eeed;
   --iread-theme-accent: #9ed2cf;
   --iread-theme-selection: #315a5a;
+}
+
+/* 主界面与缩略预览共享柔光色层，浅色珠光白沿用原有构图。 */
+html[data-palette]:not([data-palette="pearl"]:not(.dark)),
+.iread-theme-preview:not([data-theme-preview="pearl"][data-tone="light"]) {
+  --iread-theme-wash:
+    radial-gradient(ellipse 79% 70% at 5% 4%, var(--iread-wash-1), transparent),
+    radial-gradient(ellipse 69% 77% at 96% 1%, var(--iread-wash-2), transparent),
+    radial-gradient(ellipse 72% 66% at 1% 97%, var(--iread-wash-3), transparent),
+    radial-gradient(ellipse 76% 77% at 95% 98%, var(--iread-wash-4), transparent),
+    radial-gradient(ellipse 61% 58% at 48% 56%, var(--iread-wash-5), transparent);
 }
 
 html[data-palette] {
@@ -7573,6 +7669,12 @@ html[data-installed-pwa] :is(
   contain-intrinsic-size: auto 20rem;
 }
 
+/* 首页横排数量有限，离屏卡片的 20rem 占位会把整行撑高。 */
+.iread-home__recent > .iread-book-card {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
+}
+
 .iread-book-card__subtitle {
   display: -webkit-box;
   min-height: 1.4em;
@@ -9067,7 +9169,7 @@ html:has(.iread-reader-document-scroll) { overscroll-behavior-y: none; }
 
 /* 只为九组全站预设添加层次；阅读器正文和旧版单侧预设保持原样。 */
 html[data-palette] .iread-topbar {
-  background: color-mix(in srgb, var(--card) 70%, var(--background));
+  background: color-mix(in srgb, var(--card) 45%, transparent);
   box-shadow: inset 0 -1px var(--border);
 }
 
@@ -9099,7 +9201,7 @@ html[data-palette] :is(.iread-shell, .iread-auth)
   background: var(--card);
 }
 
-html[data-palette] :is(.iread-shell, .iread-navigation-drawer, .iread-auth) :focus-visible:not(:where(select, [data-slot="select-trigger"], .iread-shelf-nav__item)) {
+html[data-palette] :is(.iread-shell, .iread-navigation-drawer, .iread-auth) :focus-visible:not(:where(h1[data-route-heading], select, [data-slot="select-trigger"], .iread-shelf-nav__item)) {
   outline: 2px solid var(--iread-active-text);
   outline-offset: 2px;
 }
@@ -9177,22 +9279,31 @@ html[data-palette] :is(.iread-book__summary, .iread-book__activity, .iread-book_
   }
 }
 
-/* 浅色珠光白的静态色层跟随视口，长书库滚动时仍保留五个方向的柔和色差。 */
-html:not(.dark)[data-palette="pearl"] body {
+/* 静态色层跟随视口，阅读器和文档预览不参与。 */
+html[data-palette] body {
   isolation: isolate;
 }
 
-html:not(.dark)[data-palette="pearl"] body:not(:has(.iread-reader-shell, .iread-document-preview))::before {
+html[data-palette] body:not(:has(.iread-reader-shell, .iread-document-preview))::before {
   content: "";
   position: fixed;
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  background-image: var(--iread-pearl-wash);
+  background-image: var(--iread-theme-wash);
 }
 
-html:not(.dark)[data-palette="pearl"] :is(.iread-inset, .iread-auth) {
+html[data-palette] :is(.iread-inset, .iread-auth) {
   background: transparent;
+}
+
+html[data-palette] [data-slot="sidebar-inner"],
+.iread-theme-preview .iread-theme-preview__sidebar {
+  background: color-mix(in srgb, var(--iread-theme-sidebar) 40%, transparent);
+}
+
+html[data-palette] .iread-document-preview {
+  background-color: var(--background);
 }
 
 html:not(.dark)[data-palette="pearl"] [data-slot="sidebar-inner"] {
@@ -9204,8 +9315,8 @@ html:not(.dark)[data-palette="pearl"] .iread-topbar {
   box-shadow: inset 0 -1px rgb(65 74 98 / 8%);
 }
 
-.iread-theme-preview[data-theme-preview="pearl"][data-tone="light"] {
-  background-image: var(--iread-pearl-wash);
+.iread-theme-preview {
+  background-image: var(--iread-theme-wash);
 }
 
 .iread-theme-preview[data-theme-preview="pearl"][data-tone="light"] .iread-theme-preview__sidebar {
@@ -10432,7 +10543,7 @@ body:has(.iread-mini) .iread-page { padding-block-end: 12rem; }
 [data-module-order="1"] { order:1; }
 [data-module-order="2"] { order:2; }
 [data-module-order="3"] { order:3; }
-[data-module-order="4"] { order:4; }
+
 .iread-sidebar-brand-label { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .iread-home__content { gap:clamp(1.25rem, 2.7vw, 2.5rem); }
 .iread-home__section-header, .iread-library__scope { align-items:baseline; }

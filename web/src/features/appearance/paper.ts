@@ -1,9 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react"
 export const modules = {
   continue: "最近阅读",
-  updates: "追更",
+  updates: "今日更新",
   recent: "最近添加",
-  daily: "计划与回顾",
   stats: "阅读统计",
 }
 export type Module = keyof typeof modules
@@ -29,7 +28,7 @@ export const defaults: Paper = {
   tint: true,
   grain: false,
   template: "classic",
-  order: ["continue", "updates", "recent", "daily", "stats"],
+  order: ["continue", "updates", "recent", "stats"],
   hidden: [],
   count: 0,
 }
@@ -43,14 +42,15 @@ function load(): Paper {
       typeof p.icon !== "string" ||
       (p.icon && !/^data:image\/(png|jpeg|webp);base64,/.test(p.icon)) ||
       !Array.isArray(p.order) ||
-      p.order.length !== 5 ||
-      new Set(p.order).size !== 5 ||
-      !p.order.every((k) => Object.hasOwn(modules, k)) ||
       !Array.isArray(p.hidden)
     )
       return defaults
     if ("spine" in p) delete p.spine
-    return { ...defaults, ...p }
+    // 旧版五项配置去掉 daily，不改变其余模块顺序和可见性。
+    const known = (id: string): id is Module => Object.hasOwn(modules, id)
+    const order = [...new Set(p.order.filter(known))]
+    const hidden = [...new Set(p.hidden.filter(known))]
+    return { ...defaults, ...p, order: order.length === defaults.order.length ? order : defaults.order, hidden }
   } catch {
     return defaults
   }

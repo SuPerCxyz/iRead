@@ -309,6 +309,7 @@ export function LibraryPage() {
             onSelectShelf={selectShelf} />
         </> : toolbar}
         <nav aria-label="书库工具" className="iread-hub-row">
+          <Button size="sm" variant="outline" asChild><ToolLink to="?tab=daily">阅读计划</ToolLink></Button>
           <Button size="sm" variant="outline" asChild><ToolLink to="?tab=content">剪藏与追更</ToolLink></Button>
           <Button size="sm" variant="outline" asChild><ToolLink to="?tab=audio">有声书</ToolLink></Button>
           <Button size="sm" variant="outline" asChild><ToolLink to="?tab=works">作品版本</ToolLink></Button>

@@ -4,8 +4,8 @@ import { APP_NAV_ITEMS } from "../src/app/nav-items"
 
 describe("阅读工具归属", () => {
   it.each([
-    ["", "/", "daily", "首页"],
-    ["?tab=daily", "/", "daily", "首页"],
+    ["", "/library", "daily", "书库"],
+    ["?tab=daily", "/library", "daily", "书库"],
     ["?tab=content&id=42", "/library", "content", "书库"],
     ["?tab=works", "/library", "works", "书库"],
     ["?tab=audio", "/library", "audio", "书库"],

@@ -49,7 +49,7 @@ export function AppRoutes() {
       <Route element={<ReadingRunContext.Provider value={runId}><AuthGate /></ReadingRunContext.Provider>}>
         <Route element={<AppShell />}>
           {knownPath ? <>
-            <Route caseSensitive path={SHELL_PATHS.home} element={subpage ?? <HomePage />} />
+            <Route caseSensitive path={SHELL_PATHS.home} element={new URLSearchParams(search).get("tab") === "daily" ? <Navigate replace to={"/library" + search} /> : <HomePage />} />
             <Route caseSensitive path={SHELL_PATHS.discover} element={<Navigate replace to={legacyDestination(search)} />} />
             <Route caseSensitive path={SHELL_PATHS.library} element={subpage ?? <LibraryRoute />} />
             <Route caseSensitive path={SHELL_PATHS.book} element={subpage ?? <BookPage />} />

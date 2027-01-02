@@ -52,7 +52,7 @@ export function Updates() {
   if (!updated?.length) return null
   return (
     <section className="iread-hub">
-      <h2>待阅读与追更</h2>
+      <h2>今日更新</h2>
       <div className="iread-hub-row">
         {updated.slice(0, 5).map((s) => (
           <Link key={s.id} to={"/library?tab=content&id=" + s.id}>
