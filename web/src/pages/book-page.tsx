@@ -585,7 +585,7 @@ function BookDetails({ bookId }: { bookId: string | undefined }) {
               </div>
               <div className="iread-book__activity">
                 <Versions book={book.bookId} />
-                <Link to={"/discover?tab=assistant&book="+book.bookId}>朗读与 AI 助手</Link>
+                <Link state={{from: location.pathname + location.search, scrollY: 0}} to="?tab=assistant">朗读与 AI 助手</Link>
                 <BookActivity book={book} />
                 {book.status === "ready" ? <ReadingCoverageBar key={book.bookId} bookId={book.bookId} epub={reflowableFormat(book.format)} /> : null}
               </div>

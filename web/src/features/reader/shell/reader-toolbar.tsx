@@ -388,7 +388,6 @@ export function ReaderBottomToolbar({
         : formatProgressPercent(location.progressPercent)
   const isPdf = format === "pdf" && pdfView !== null
   const jumpAvailable = isPaged && pageCount !== null
-  const showMore = mobile || isPdf || jumpAvailable
   // 加载态与 ready 共用同一底栏结构：状态只附在 position 文案尾部，
   // 不新增会改变 flex 行的子项；ready 后若仍不可翻页则说明具体原因。
   const wideStatus = failed ? "暂不可阅读" : !engineReady ? "正在读取…" : navigationUnavailableReason
@@ -696,22 +695,20 @@ export function ReaderBottomToolbar({
       ) : null}
 
       </>}
-      {showMore ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          className="iread-reader-shell__more"
-          aria-label="更多阅读工具"
-          aria-haspopup="dialog"
-          aria-expanded={moreOpen}
-          ref={moreTrigger}
-          data-reader-more-trigger
-          onClick={() => setMoreOpen(true)}
-        >
-          <EllipsisVertical aria-hidden="true" />
-        </Button>
-      ) : null}
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        className="iread-reader-shell__more"
+        aria-label="更多阅读工具"
+        aria-haspopup="dialog"
+        aria-expanded={moreOpen}
+        ref={moreTrigger}
+        data-reader-more-trigger
+        onClick={() => setMoreOpen(true)}
+      >
+        <EllipsisVertical aria-hidden="true" />
+      </Button>
 
       <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
         <SheetContent
@@ -748,11 +745,6 @@ export function ReaderBottomToolbar({
                 <Button variant="outline" disabled={!canNavigate} onClick={() => { setMoreOpen(false); onNextPage() }}>下一页</Button>
               </div>}
             </>}
-            {!mobile && !zoomAvailable && !isPdf && !jumpAvailable ? (
-              <p className="iread-reader-more__label">
-                当前模式暂无可调工具。
-              </p>
-            ) : null}
             {zoomAvailable && (mobile || isPdf) ? (
               <div className="iread-reader-more__group">
                 <p className="iread-reader-more__label">缩放</p>

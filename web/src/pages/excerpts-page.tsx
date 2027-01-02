@@ -1,3 +1,4 @@
+import { ToolLink } from "@/features/hub/tool-link"
 import { useEffect, useState } from "react"
 import { X } from "lucide-react"
 import { useLocation, useSearchParams } from "react-router-dom"
@@ -65,6 +66,9 @@ export function ExcerptsPage() {
     <section className="iread-page iread-excerpts" aria-labelledby="excerpts-title">
       <h1 id="excerpts-title" className="iread-sr-only" data-route-heading tabIndex={-1}>书摘</h1>
       <div className="iread-page__content iread-excerpts__content">
+        <nav aria-label="书摘工具" className="iread-hub-row">
+          <Button size="sm" variant="outline" asChild><ToolLink to="?tab=review">每日回顾</ToolLink></Button>
+        </nav>
         <header className="iread-excerpts__toolbar iread-panel">
           <SearchControl value={input} onValueChange={setInput}
             inputProps={{ "aria-label": "搜索书摘内容", placeholder: "搜索原文、笔记或章节", maxLength: 500 }} />

@@ -1,3 +1,4 @@
+import { ToolLink } from "@/features/hub/tool-link"
 import { usePaper, type Module } from "@/features/appearance/paper"
 import { Updates } from "@/features/hub/publications"
 import { Daily } from "@/features/hub/daily"
@@ -147,6 +148,9 @@ export function HomePage() {
       </h1>
 
       <div className="iread-page__content iread-home__content">
+        <nav aria-label="首页工具" className="iread-hub-row">
+          <Button size="sm" variant="outline" asChild><ToolLink to="?tab=daily">计划与回顾</ToolLink></Button>
+        </nav>
         <div {...moduleProps("updates")}><Updates /></div>
         <div {...moduleProps("daily")}><Daily compact /></div>
         <p className="iread-home-fallback">没有可显示的模块。<Link to="/settings?group=appearance">调整首页</Link></p>

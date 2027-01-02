@@ -1,7 +1,7 @@
 import { path, useHub } from "./use-hub"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { Link } from "react-router-dom"
+import { ToolLink as Link } from "./tool-link"
 import { Button } from "@/components/ui/button"
 import { apiPost } from "@/lib/api"
 
@@ -19,17 +19,18 @@ function Feedback({ edit }: { edit: ReturnType<typeof useEdit> }) {
     </span>
   )
 }
-export function Daily({ compact = false }: { compact?: boolean }) {
-  const { data } = useHub(!compact)
+export function Daily({ compact = false, reviewOnly = false }: { compact?: boolean; reviewOnly?: boolean }) {
+  const { data, error, refetch } = useHub(!compact && !reviewOnly)
   const edit = useEdit()
   const [undo, setUndo] = useState<number>()
   const [book, select] = useState("")
   const plan = data?.plans.find((p) => p.book === book)
+  if (!compact && error) return <p role="alert">{error.message}<Button onClick={() => void refetch()}>重试</Button></p>
   if (!data || (compact && !data.plans.length && !data.reviews.length && !undo)) return null
   const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date())
   return (
     <section className="iread-hub iread-daily">
-      {(!compact || data.plans.length > 0) && (
+      {!reviewOnly && (!compact || data.plans.length > 0) && (
         <>
           <h2>阅读计划</h2>
           {!compact && (
@@ -142,7 +143,7 @@ export function Daily({ compact = false }: { compact?: boolean }) {
           撤销回顾
         </Button>
       )}
-      {compact && <Link to="/discover?tab=daily">管理计划和回顾</Link>}
+      {compact && <Link to="/?tab=daily">管理计划和回顾</Link>}
       <Feedback edit={edit} />
     </section>
   )

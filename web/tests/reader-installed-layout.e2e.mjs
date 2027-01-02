@@ -38,9 +38,9 @@ async function navigation(page, mobile) {
   const menu = page.locator(mobile ? ".iread-mobile-nav" : '[data-sidebar="content"] [data-sidebar="menu"]').first()
   await menu.waitFor()
   const links = menu.locator(':scope > ul > li > a, :scope > li > a')
-  const routes = ["/", "/library", "/discover", "/excerpts", "/settings"]
+  const routes = ["/", "/library", "/excerpts", "/settings"]
   assert.deepEqual(await links.evaluateAll(items => items.map(item => item.pathname)), routes)
-  assert.deepEqual(await links.allInnerTexts(), ["首页", "书库", "发现", "书摘", "设置"])
+  assert.deepEqual(await links.allInnerTexts(), ["首页", "书库", "书摘", "设置"])
   if (mobile) {
     const boxes = await links.evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()))
     const width = page.viewportSize().width
@@ -154,6 +154,20 @@ try {
   await ensureAdmin(api, base.origin)
   const epub = await uploadFixture(base, api, "epub", buildReaderEpub({ title: "潮汐来信", translationSample: "灯塔亮起。" + Date.now() }))
   const pdf = await uploadFixture(base, api, "pdf", pdfFixture(false, 3))
+  const desktop = await setup.newPage()
+  desktop.setDefaultTimeout(7000)
+  for (const width of [1152, 1380]) {
+    await desktop.setViewportSize({ width, height: 850 })
+    await desktop.goto("/read/" + pdf)
+    await desktop.locator("[data-reader-engine-ready]").waitFor()
+    const bar = desktop.locator(".iread-reader-shell__bottombar")
+    assert.ok(await bar.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "PDF 底栏横向溢出")
+    await button(desktop, "更多阅读工具").click()
+    await desktop.getByText("朗读与 AI 助手", { exact: true }).click()
+    await desktop.getByRole("heading", { name: "AI 阅读助手" }).waitFor()
+    console.log(width, "desktop PDF assistant OK")
+  }
+  await desktop.close()
   const storageState = await setup.storageState()
   for (const [width, height, installed] of [[382, 827, true], [720, 320, true], [1380, 850, false], [390, 820, false]]) {
     const page = await browser.newPage({ baseURL: base.origin, storageState, viewport: { width, height },

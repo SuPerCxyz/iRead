@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from "react"
 import { useMutation, useQuery } from "@tanstack/react-query"
-import { Link, useParams } from "react-router-dom"
+import { ToolLink as Link } from "./tool-link"
+import { useParams } from "react-router-dom"
 import { Button } from "@/components/ui/button"
 import { apiGet, apiPost } from "@/lib/api"
 import { reflowableFormat } from "@/features/library/formats"

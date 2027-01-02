@@ -1,3 +1,4 @@
+import { readingTool } from "@/features/hub/routes"
 import { ArrowLeft, PanelLeft, Upload } from "lucide-react"
 import type { ReactNode } from "react"
 import { useLocation, useMatch } from "react-router-dom"
@@ -30,7 +31,8 @@ export function AppTopbar({ children, compact = false }: { children: ReactNode; 
   const fromLibrary = typeof navigationState?.fromLibrary === "string"
     ? navigationState.fromLibrary
     : ""
-  const returnFallback = organizeRoute
+  const tool = readingTool(pathname, location.search)
+  const returnFallback = tool ? tool.parent : organizeRoute
     ? libraryReturnPath(location.search)
     : textSearchRoute && fromLibrary
       ? "/library?" + fromLibrary
@@ -38,7 +40,7 @@ export function AppTopbar({ children, compact = false }: { children: ReactNode; 
         ? SHELL_PATHS.settings
         : SHELL_PATHS.library
   const returnNavigation = useReturnNavigation(returnFallback)
-  const showReturn = detailRoute !== null || textSearchRoute || organizeRoute || downloadedRoute || metadataRoute
+  const showReturn = tool !== null || detailRoute !== null || textSearchRoute || organizeRoute || downloadedRoute || metadataRoute
   const bottomNavigationOnly = useBottomNavigation()
   const { isMobile, openMobile, setOpenMobile } = useSidebar()
   const drawer = useAppDrawer()

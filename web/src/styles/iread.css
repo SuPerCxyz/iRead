@@ -1328,7 +1328,7 @@ html:has([data-bottom-navigation]) {
 
 .iread-mobile-nav__list {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: calc(var(--spacing) * 1);
   margin: 0;
   padding: calc(var(--spacing) * 1);
@@ -5200,7 +5200,7 @@ html[data-palette] .iread-shell .iread-home-streak__day:focus-visible {
 }
 
 .iread-reader-shell__more {
-  display: none;
+  display: inline-flex;
   flex-shrink: 0;
 }
 

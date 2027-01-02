@@ -1,5 +1,5 @@
 import { lazy, useMemo } from "react"
-import { Route, Routes, useLocation, useMatch } from "react-router-dom"
+import { Navigate, Route, Routes, useLocation, useMatch } from "react-router-dom"
 
 import { AppShell } from "./app-shell"
 import { AuthGate } from "@/features/auth/auth-gate"
@@ -13,7 +13,9 @@ import { ReadingRunContext } from "@/features/reader/session/reading-run"
 import { isReaderPreview, isShellPath, SHELL_PATHS } from "@/lib/path"
 import { isDownloadedLibrary } from "@/features/offline/routes"
 
-const DiscoverPage = lazy(() => import("@/pages/discover-page"))
+import { legacyDestination, readingTool } from "@/features/hub/routes"
+
+const ReadingToolPage = lazy(() => import("@/pages/reading-tool-page"))
 const OrganizePage = lazy(() => import("@/pages/organize-page").then(module => ({ default: module.OrganizePage })))
 const TextSearchPage = lazy(() => import("@/pages/text-search-page").then(module => ({ default: module.TextSearchPage })))
 const ExcerptsPage = lazy(() => import("@/pages/excerpts-page").then(module => ({ default: module.ExcerptsPage })))
@@ -39,17 +41,19 @@ export function AppRoutes() {
     ? undefined : reader?.params.id
   const runId = useMemo(() => readingBook ? newClientSessionId() : undefined, [readingBook])
   const knownPath = isShellPath(pathname)
+  const tool = readingTool(pathname, search)
+  const subpage = tool && <ReadingToolPage tool={tool} />
 
   return (
     <Routes>
       <Route element={<ReadingRunContext.Provider value={runId}><AuthGate /></ReadingRunContext.Provider>}>
         <Route element={<AppShell />}>
           {knownPath ? <>
-            <Route caseSensitive path={SHELL_PATHS.home} element={<HomePage />} />
-            <Route caseSensitive path={SHELL_PATHS.discover} element={<DiscoverPage />} />
-            <Route caseSensitive path={SHELL_PATHS.library} element={<LibraryRoute />} />
-            <Route caseSensitive path={SHELL_PATHS.book} element={<BookPage />} />
-            <Route caseSensitive path={SHELL_PATHS.excerpts} element={<ExcerptsPage />} />
+            <Route caseSensitive path={SHELL_PATHS.home} element={subpage ?? <HomePage />} />
+            <Route caseSensitive path={SHELL_PATHS.discover} element={<Navigate replace to={legacyDestination(search)} />} />
+            <Route caseSensitive path={SHELL_PATHS.library} element={subpage ?? <LibraryRoute />} />
+            <Route caseSensitive path={SHELL_PATHS.book} element={subpage ?? <BookPage />} />
+            <Route caseSensitive path={SHELL_PATHS.excerpts} element={subpage ?? <ExcerptsPage />} />
             <Route caseSensitive path={SHELL_PATHS.settings} element={<SettingsPage />} />
             <Route caseSensitive path={SHELL_PATHS.metadataSources} element={<MetadataSourcesPage />} />
           </> : null}

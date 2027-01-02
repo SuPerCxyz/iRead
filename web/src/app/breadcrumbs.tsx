@@ -1,3 +1,4 @@
+import { readingTool } from "@/features/hub/routes"
 import { Fragment } from "react"
 import { Link, useLocation } from "react-router-dom"
 
@@ -21,6 +22,12 @@ interface Crumb {
 
 function buildCrumbs(pathname: string, search: string): Crumb[] {
   const path = normalizePathname(pathname)
+  const tool = readingTool(path, search)
+  if (tool) {
+    const crumbs = buildCrumbs(tool.parent, "")
+    crumbs[crumbs.length - 1].to = tool.parent
+    return [...crumbs, { label: tool.title }]
+  }
 
   if (path === "/") {
     return [{ label: "首页" }]
@@ -49,7 +56,6 @@ function buildCrumbs(pathname: string, search: string): Crumb[] {
     ]
   }
 
-  if (path === "/discover") return [{label:"首页", to:"/"}, {label:"发现"}]
   if (path === "/excerpts") {
     return [{ label: "首页", to: "/" }, { label: "书摘" }]
   }

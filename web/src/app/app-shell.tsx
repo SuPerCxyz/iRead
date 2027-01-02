@@ -1,3 +1,4 @@
+import { readingTool } from "@/features/hub/routes"
 import { Search } from "lucide-react"
 import { useLayoutEffect } from "react"
 import { Link, Outlet, useLocation, useMatch } from "react-router-dom"
@@ -53,7 +54,7 @@ function AppShellFrame() {
   const { pathname, search } = useLocation()
   const installed = useInstalledPwa()
   const params = new URLSearchParams(search)
-  const librarySubpage = params.has("manage") || params.get("scope") === "text"
+  const librarySubpage = readingTool(pathname, search) || params.has("manage") || params.get("scope") === "text"
   const hasLibraryHeader = (isMobile || bottomNavigationOnly) && libraryRoute !== null &&
     isShellPath(pathname) && !isDownloadedLibrary(pathname, search) && !librarySubpage
 

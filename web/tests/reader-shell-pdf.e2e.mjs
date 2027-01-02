@@ -677,7 +677,7 @@ async function assertBottomBarLayout(page) {
         )
         assert.equal(metrics.jumpVisible, false, `${prefix}：窄屏跳页应收进菜单`)
       } else {
-        assert.equal(metrics.moreVisible, false, `${prefix}：宽屏不得显示“⋯ 更多”`)
+        assert.equal(metrics.moreVisible, true, `${prefix}：宽屏应保留朗读与 AI 工具入口`)
         assert.equal(
           metrics.pdfControlsVisible,
           true,

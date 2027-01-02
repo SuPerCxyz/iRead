@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
-import { Link } from "react-router-dom"
+import { ToolLink as Link } from "./tool-link"
 import { Button } from "@/components/ui/button"
 import { apiGet, apiPost } from "@/lib/api"
 
@@ -223,7 +223,7 @@ function Player({
   }, [track.id, client, audio])
   return (
     <aside className="iread-hub-row iread-mini" aria-label="有声书播放器">
-      <Link to="/discover?tab=audio">{track.title}</Link>
+      <Link to="/library?tab=audio">{track.title}</Link>
       <audio
         ref={audio}
         src={path + "/" + track.id}

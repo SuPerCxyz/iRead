@@ -1,3 +1,4 @@
+import { ToolLink } from "@/features/hub/tool-link"
 import {
   BookmarkPlus,
   Heart,
@@ -307,6 +308,11 @@ export function LibraryPage() {
           <ShelfShortcuts query={shelvesQuery} current={currentShelf} scopeTitle={shelfTitleText} showManagement={bottomNavigationOnly}
             onSelectShelf={selectShelf} />
         </> : toolbar}
+        <nav aria-label="书库工具" className="iread-hub-row">
+          <Button size="sm" variant="outline" asChild><ToolLink to="?tab=content">剪藏与追更</ToolLink></Button>
+          <Button size="sm" variant="outline" asChild><ToolLink to="?tab=audio">有声书</ToolLink></Button>
+          <Button size="sm" variant="outline" asChild><ToolLink to="?tab=works">作品版本</ToolLink></Button>
+        </nav>
 
         {(!showEmptyLibrary || selecting) && <div className="iread-library-scope">
           {chips.map(({ key, label }) => <Button key={key} variant="secondary" size="sm" className="iread-chip"

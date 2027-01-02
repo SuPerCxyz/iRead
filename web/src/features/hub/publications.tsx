@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { Link, useSearchParams } from "react-router-dom"
+import { ToolLink as Link } from "./tool-link"
+import { useLocation, useSearchParams } from "react-router-dom"
 import { Button } from "@/components/ui/button"
 import { apiGet, apiPost } from "@/lib/api"
 const path = "/api/v1/publications"
@@ -54,16 +55,17 @@ export function Updates() {
       <h2>待阅读与追更</h2>
       <div className="iread-hub-row">
         {updated.slice(0, 5).map((s) => (
-          <Link key={s.id} to={"/discover?tab=content&id=" + s.id}>
+          <Link key={s.id} to={"/library?tab=content&id=" + s.id}>
             {s.title} · {s.unread} 未读
           </Link>
         ))}
-        <Link to="/discover?tab=content">全部内容</Link>
+        <Link to="/library?tab=content">全部内容</Link>
       </div>
     </section>
   )
 }
 export function Publications() {
+  const location = useLocation()
   const [params, set] = useSearchParams()
   const id = Number(params.get("id") || 0)
   const list = useSources()
@@ -77,7 +79,7 @@ export function Publications() {
   const [keyword, filter] = useState("")
   const client = useQueryClient()
   function open(n: number) {
-    set({ tab: "content", id: String(n) })
+    set({ tab: "content", id: String(n) }, {replace:true, state:location.state})
     change({})
     select([])
     showBook("")

@@ -56,7 +56,7 @@ export default defineConfig({
         description: "本机优先的个人阅读库。",
         lang: "zh-CN",
         start_url: "/",
-        share_target: {action: "/discover", method:"GET", params:{url:"url", title:"title", text:"text"}},
+        share_target: {action: "/library", method:"GET", params:{url:"url", title:"title", text:"text"}},
         scope: "/",
         display: "standalone",
         // 启动画布使用默认珠光白，实际页面按本机镜像和系统配色同步。

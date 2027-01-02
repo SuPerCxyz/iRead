@@ -6,10 +6,11 @@
 ## What Changes
 - 支持网页、教程、连载和音频，跟踪阅读计划和书摘，按作品组织不同版本。
 - 支持可选的基于原文的 AI 助手、统一设计和个性化首页。
+- 首页、书库、书摘、设置统一为四栏，原发现功能回到各自页面，兼容旧链接与分享。
 
 ## Capabilities
 ### New Capabilities
-- `reading-hub` — 个人内容发现、组织与阅读。
+- `reading-hub` — 个人内容收集、组织与阅读。
 ### Modified Capabilities
 
 ## Impact
